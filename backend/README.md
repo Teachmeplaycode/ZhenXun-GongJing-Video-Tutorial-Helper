@@ -307,6 +307,6 @@ B 站自带字幕匿名拿不到（字幕列表为空或要求登录），所以
 
 ### 本机 Qwen3-ASR 试用
 
-Apple Silicon 安装 `cd backend && uv sync --frozen --extra qwen-mlx`。Linux / Windows CPU 安装 `cd backend && uv sync --frozen --extra cloud --extra qwen-cpu`。启动时保留已安装的 extra，例如使用 `.venv` 中的 Python 或给 `uv run` 传相同的 extra。两套运行时分别锁定依赖。
+Apple Silicon 安装 `cd backend && uv sync --frozen --extra qwen-mlx`。Linux CPU 安装 `cd backend && uv sync --frozen --extra cloud --extra qwen-cpu`。Windows CPU 请按[本机启动指南](../docs/WINDOWS_LOCAL.md#试用本机-qwen3-asr)选择 ASCII 虚拟环境路径。启动时保留已安装的 extra，例如使用虚拟环境中的 Python 或给 `uv run` 传相同的 extra。两套运行时分别锁定依赖。
 
 在「设置 → 本地运行」选择「本机 Qwen3-ASR」，或设置 `ASR_BACKEND=qwen`。加载 0.6B ASR 与 0.6B ForcedAligner 模型后，局部识别与对齐均在本机运行。首次启动可下载模型。离线部署时用 `QWEN_ASR_LOCAL_MODEL` 和 `QWEN_ASR_ALIGNER` 分别指向两份模型目录。Apple Silicon 使用 MLX 量化权重，Linux 和 Windows 使用 PyTorch CPU 权重。支持的对齐语言见[模型说明](https://github.com/QwenLM/Qwen3-ASR)。长音频在多个短窗口内逐段对齐，时间戳换算为原片时间。现有默认引擎继续服役，默认切换需要跨平台对照和华为 ARM 负载验收。

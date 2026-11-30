@@ -105,6 +105,10 @@ jobs:
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
       - name: Install ffmpeg
         run: choco install ffmpeg --no-progress -y
+      - name: Set an ASCII path for the native Qwen dependencies
+        run: |
+          $qwenVenv = Join-Path $env:RUNNER_TEMP 'gongjing-qwen-venv'
+          "UV_PROJECT_ENVIRONMENT=$qwenVenv" >> $env:GITHUB_ENV
       - name: Install locked Windows ASR and OCR dependencies including optional Qwen CPU
         run: |
           Push-Location backend
@@ -119,13 +123,14 @@ jobs:
       - name: Verify native imports and targeted backend behavior
         run: |
           Push-Location backend
-          .venv/Scripts/python.exe -c "import faster_whisper, rapidocr_onnxruntime, cv2, torch; from qwen_asr import Qwen3ASRModel; assert not torch.cuda.is_available(); print('Windows ASR/OCR and Qwen CPU imports OK')"
+          $backendPython = Join-Path $env:UV_PROJECT_ENVIRONMENT 'Scripts/python.exe'
+          & $backendPython -c "import faster_whisper, rapidocr_onnxruntime, cv2, torch; from qwen_asr import Qwen3ASRModel; assert not torch.cuda.is_available(); print('Windows ASR/OCR and Qwen CPU imports OK')"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          .venv/Scripts/python.exe -m pytest -q tests/test_settings_api.py tests/test_settings_acceptance.py tests/test_accounts.py tests/test_launcher.py tests/test_transcript.py tests/test_qwen_local.py tests/test_qwen_cloud.py tests/test_zoom_attachment_order.py tests/test_prelook_attachment_edges.py
+          & $backendPython -m pytest -q tests/test_settings_api.py tests/test_settings_acceptance.py tests/test_accounts.py tests/test_launcher.py tests/test_transcript.py tests/test_qwen_local.py tests/test_qwen_cloud.py tests/test_zoom_attachment_order.py tests/test_prelook_attachment_edges.py
           exit $LASTEXITCODE
       - name: Start real local services and upload a Unicode-path video
         run: |
-          backend/.venv/Scripts/python.exe scripts/local_launcher_smoke.py
+          & (Join-Path $env:UV_PROJECT_ENVIRONMENT 'Scripts/python.exe') scripts/local_launcher_smoke.py
           exit $LASTEXITCODE
 
   docker-smoke:

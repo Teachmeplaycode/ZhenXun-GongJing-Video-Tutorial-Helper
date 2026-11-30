@@ -57,3 +57,17 @@ CI 的 Windows job 使用带中文和空格的真实工作目录，检查 start.
 ### 选择千问云端转写
 
 启动后打开「设置 → 本地运行」，将「语音转写」设为「千问云端」，填入对应地域的千问转写 API Key 后保存。启用时音轨会上传给服务商。只使用云端转写时可以跳过下载 Whisper 权重。云端失败时会尝试已安装的本机转写引擎。地域和配置见[后端说明](../backend/README.md#千问云端转写)。
+
+### 试用本机 Qwen3-ASR
+
+先按常规流程安装前端依赖。在 PowerShell 中选择一个可写的 ASCII 路径来安装可选 CPU 依赖。Qwen 的依赖 Nagisa/DyNet 在部分 Windows 系统上无法从带中文的路径读取附带的模型文件。仓库和要导入的视频可以继续放在中文路径下。
+
+```powershell
+$env:UV_PROJECT_ENVIRONMENT = 'C:\venvs\gongjing-qwen'
+Push-Location backend
+uv sync --frozen --python 3.12 --extra cloud --extra qwen-cpu
+Pop-Location
+python start.py --skip-install
+```
+
+保持在同一终端启动，随后在「设置 → 本地运行」选择「本机 Qwen3-ASR」。用 `--skip-install` 保留已安装的可选依赖。首次识别需要 ASR 和 ForcedAligner 两份权重，离线配置见[后端说明](../backend/README.md#本机-qwen3-asr-试用)。

@@ -173,7 +173,8 @@ def check_ports() -> None:
 # ── dependency installation ──────────────────────────────────────────────
 
 def backend_python() -> Path:
-    return BACKEND / ".venv" / ("Scripts/python.exe" if IS_WIN else "bin/python")
+    environment = BACKEND / (os.environ.get("UV_PROJECT_ENVIRONMENT") or ".venv")
+    return environment / ("Scripts/python.exe" if IS_WIN else "bin/python")
 
 
 def child_environment() -> dict[str, str]:
