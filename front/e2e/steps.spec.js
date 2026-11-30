@@ -75,3 +75,18 @@ test('steps: while the video is still being read they wait, then come by themsel
   await expect(tab.locator('.steps-review')).toContainText('可能漏了 1 步 · 1 处缺参数')
   expect(api.autoAsked).toBe(1)
 })
+
+test('steps: nothing is built until the steps tab is shown (it costs a question)', async ({ page }) => {
+  const api = new MockApi(page)
+  await api.install()
+  await page.goto('/')
+  await page.locator('.import-control__link').fill(LINK)
+  await page.locator('.import-control__submit').click()
+  await page.locator('.btn--next:not(.btn--early)').click({ timeout: 30_000 })
+  await openBench(page, '章节')
+  await page.waitForTimeout(1500)
+  expect(api.autoAsked).toBeUndefined()
+  await page.getByRole('tab', { name: '步骤' }).click()
+  await expect(page.locator('.steps-tab .step-card')).toHaveCount(2)
+  expect(api.autoAsked).toBe(1)
+})

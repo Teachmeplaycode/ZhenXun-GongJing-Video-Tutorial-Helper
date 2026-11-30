@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { buildStepComments, buildSteps, getStepComments, getStepsAuto, linkFrameUrl, startStepsAuto, stepShotUrl } from '../../api/client'
 import { fmtClock } from '../../lib/format'
 import { IconFilm } from '../Icons'
@@ -101,9 +101,20 @@ export default function StepsTab({ video, onSeek = null, onStuck = null, onBusy 
   const [reading, setReading] = useState(false)
   const [open, setOpen] = useState(null) // the step whose viewers' words are unfolded
   const [attempt, setAttempt] = useState(0) // a retry after a failed run starts it again
+  const root = useRef(null)
+  const [seen, setSeen] = useState(false) // the tab has been on screen: bench panels stay mounted while hidden
 
-  // Opening the tab starts the run (nothing new if it's already going or done) and follows it until done:
-  // no button to press, no page to refresh.
+  useEffect(() => {
+    const el = root.current
+    if (!el || seen || typeof IntersectionObserver === 'undefined') return undefined
+    const watch = new IntersectionObserver((entries) => { if (entries.some((e) => e.isIntersecting)) setSeen(true) })
+    watch.observe(el)
+    return () => watch.disconnect()
+  }, [seen, jobId])
+  useEffect(() => { setSeen(false) }, [jobId])
+
+  // Showing the tab starts the run (nothing new if it's already going or done) and follows it until done:
+  // no button to press, no page to refresh. Hidden, it only reads what is there (a run costs a question).
   useEffect(() => {
     if (!jobId) return undefined
     const ctrl = new AbortController()
@@ -115,14 +126,17 @@ export default function StepsTab({ video, onSeek = null, onStuck = null, onBusy 
       if (RUNNING.has(answer.run?.stage)) timer = setTimeout(follow, 2000)
     }
     const follow = () => getStepsAuto(jobId, { signal: ctrl.signal }).then(take).catch(() => { if (!ctrl.signal.aborted) timer = setTimeout(follow, 5000) })
-    startStepsAuto(jobId, { signal: ctrl.signal }).then(take).catch((err) => {
-      if (err.name === 'AbortError') return
-      setError(err.message)
-      getStepsAuto(jobId, { signal: ctrl.signal }).then(take).catch(() => {})
-    })
+    if (!seen) follow()
+    else {
+      startStepsAuto(jobId, { signal: ctrl.signal }).then(take).catch((err) => {
+        if (err.name === 'AbortError') return
+        setError(err.message)
+        follow()
+      })
+    }
     getStepComments(jobId, { signal: ctrl.signal }).then(setVoices).catch(() => {})
     return () => { ctrl.abort(); clearTimeout(timer) }
-  }, [jobId, attempt])
+  }, [jobId, attempt, seen])
 
   const readComments = async () => {
     setReading(true)
@@ -158,7 +172,7 @@ export default function StepsTab({ video, onSeek = null, onStuck = null, onBusy 
   const content = state?.kind === 'content'
   const running = busy || state?.status === 'running' || run?.stage === 'steps'
   return (
-    <div className="steps-tab">
+    <div className="steps-tab" ref={root}>
       {list.length ? (
         <>
           <header className="steps-tab__head">

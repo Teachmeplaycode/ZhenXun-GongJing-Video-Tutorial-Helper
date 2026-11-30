@@ -409,7 +409,9 @@ export class MockApi {
     if (m) { // backend modules/steps_pipeline.py: tests set autoQueue (answers that still wait for the video)
       if (req.method() === 'POST') this.autoAsked = (this.autoAsked || 0) + 1
       let run
-      if ((this.autoQueue || 0) > 0) {
+      if (!this.autoAsked) {
+        run = { stage: 'idle', label: '', waiting: {}, rebuilt: false, message: '' } // nothing runs until the tab is shown
+      } else if ((this.autoQueue || 0) > 0) {
         this.autoQueue -= 1
         run = { stage: 'queued', label: '等视频解析完', waiting: { screentext: 'running' }, rebuilt: false, message: '' }
       } else if (!this.steps) {
