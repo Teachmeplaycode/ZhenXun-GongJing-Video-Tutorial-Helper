@@ -57,7 +57,7 @@ def test_the_exported_requirements_pin_every_package_and_keep_the_headless_cv2_o
 @pytest.mark.skipif(shutil.which("uv") is None, reason="needs uv to export the lock")
 def test_the_exported_requirements_match_the_lock():
     """uv.lock changed but requirements-cloud.txt wasn't exported again: the cloud would install old versions."""
-    out = subprocess.run([*EXPORT, "-o", "-"], cwd=ROOT, check=True, capture_output=True, text=True).stdout
+    out = subprocess.run(EXPORT, cwd=ROOT, check=True, capture_output=True, text=True).stdout
     body = lambda text: [ln for ln in text.splitlines() if not ln.startswith("#")]  # noqa: E731 — the header names the output path
     assert body(out) == body(REQUIREMENTS.read_text()), \
         "run: cd backend && uv export --frozen --extra cloud --no-dev --no-hashes --no-emit-project -o ../deploy/huawei/requirements-cloud.txt"

@@ -6,7 +6,11 @@ services:
     build:
       context: ../..
       dockerfile: deploy/linyi/Dockerfile
-    image: zhenxun:latest
+      args:
+        APP_VERSION: ${APP_VERSION:-dev}   # the commit, set by receive.sh
+    # receive.sh builds zhenxun:<commit>, then points :current at it (and :previous at the one before);
+    # going back is a re-tag, no rebuild. ZHENXUN_TAG picks another image by hand.
+    image: zhenxun:${ZHENXUN_TAG:-current}
     container_name: zhenxun
     restart: unless-stopped
     env_file:

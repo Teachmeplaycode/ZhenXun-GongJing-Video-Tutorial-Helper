@@ -20,7 +20,7 @@ from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
-from modules import accounts, archive, backup, blender, clip, compare, compare_check, log, members, playback, recipe, recipe_revise, recipe_script, spend, steps, steps_pipeline, steps_review, stuck, visitors
+from modules import accounts, archive, backup, blender, readiness, clip, compare, compare_check, log, members, playback, recipe, recipe_revise, recipe_script, spend, steps, steps_pipeline, steps_review, stuck, visitors
 from modules.blender import check as blender_check
 from modules.chapters.router import ChapterService
 from modules.suggest import SuggestService
@@ -439,8 +439,24 @@ def sse(event: dict) -> str:
     return f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
 
 
+VERSION = os.environ.get("APP_VERSION", "dev")  # the commit the image was built from (deploy/linyi/Dockerfile)
+INSIDE = {"127.0.0.1", "::1"}  # the container itself
+answering: set[str] = set()  # answers being streamed right now (run ids), for /api/internal/busy
+
+
+def from_inside(request: Request) -> bool:
+    """Asked from the container itself (its HEALTHCHECK, `docker exec` in receive.sh), not through the gateway."""
+    return bool(request.client) and request.client.host in INSIDE
+
+
 @app.get("/api/health")
-async def health():
+async def health(request: Request, deep: int = 0):
+    """Up, which commit, which model. With deep=1, asked from inside the container: whether data, the
+    database, the archive and ffmpeg actually work (modules/readiness.py); 503 when one doesn't."""
+    if deep and from_inside(request):
+        result = await asyncio.to_thread(readiness.check, DATA_ROOT, DB_PATH,
+                                         Path(os.environ["ARCHIVE_DIR"]) if os.environ.get("ARCHIVE_DIR") else None)
+        return JSONResponse({**result, "version": VERSION}, status_code=200 if result["ok"] else 503)
     try:
         model = get_llm().config.model
     except (LLMError, ValueError):
@@ -448,8 +464,21 @@ async def health():
     platforms = [r.platform for r in registry.resolvers]
     if visitors.enabled():
         platforms = [p for p in platforms if p in visitors.platforms()]
-    return {"ok": True, "platforms": platforms, "ffmpeg": bool(shutil.which("ffmpeg")),
+    return {"ok": True, "version": VERSION, "platforms": platforms, "ffmpeg": bool(shutil.which("ffmpeg")),
             "model": model, "public": visitors.enabled(), **(member_service.status() if visitors.enabled() else {})}
+
+
+@app.get("/api/internal/busy")
+async def work_in_flight(request: Request):
+    """What a restart would cut off right now: imports still being read, answers being streamed, step cards
+    and other background builds. Only from inside the container; deploy/linyi/receive.sh waits on it."""
+    if not from_inside(request):
+        raise HTTPException(404, "Not Found")
+    imports = sum(1 for job in jobs.values() if job.running or any(
+        getattr(getattr(job, part, None), "status", "") == "running" for part in ("transcript", "screentext")))
+    background = len(steps_building | reviewing | stuck_building) + len(getattr(chapter_service, "running", ()))
+    return {"busy": bool(imports or answering or background), "imports": imports, "answers": len(answering),
+            "background": background}
 
 
 @app.post("/api/links/resolve")
@@ -1551,6 +1580,16 @@ async def agent_run(body: AgentRequest):
     question = compose_question(body.command, body.question)
 
     async def stream():
+        answering.add(run_id)
+        inner = answer()
+        try:
+            async for chunk in inner:
+                yield chunk
+        finally:
+            answering.discard(run_id)
+            await inner.aclose()  # a stop closes it now, so what arrived is saved (answer()'s finally)
+
+    async def answer():
         job = find_job(body.video_id)
         if job is None:
             yield sse({"type": "run.error", "run_id": run_id, "code": "job_not_found", "message": "这个会话已被删除，请重新解析链接"})
