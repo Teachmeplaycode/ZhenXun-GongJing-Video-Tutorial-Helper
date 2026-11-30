@@ -93,6 +93,7 @@ DEEPSEEK_API_KEY=替换为你的密钥
 | 语音转写 | mlx-whisper（`whisper-large-v3-turbo`） | faster-whisper（CPU int8，默认 `small`，`ASR_CPU_THREADS` 控制线程数） | `ASR_BACKEND=mlx` / `faster-whisper` |
 | 画面文字 | macOS Vision | RapidOCR ONNX | `OCR_BACKEND=vision` / `rapidocr` |
 
+- 本机 Qwen3-ASR 可选安装，支持句级时间戳和两份离线模型目录。详见[本机 Qwen3-ASR 试用](backend/README.md#本机-qwen3-asr-试用)。
 - Apple Silicon macOS 上，mlx-whisper 与 Vision 依赖按平台标记安装。
 - Linux 上安装云端可选依赖组：`cd backend && uv sync --extra cloud`（faster-whisper + rapidocr-onnxruntime）。未安装对应依赖时，语音转写或文字识别能力会不可用，仍可使用可用的画面分析能力。
 - **headless Linux（无 libGL）注意**：rapidocr-onnxruntime 声明依赖非 headless 的 `opencv-python`（要 libGL，且与项目用的 `opencv-python-headless` 都装 `cv2`，互相破坏）。pyproject 的 `[tool.uv] exclude-dependencies` 已把它从解析里排除，uv 0.12.9 本地解析与锁定已验证；无 libGL 的 openEuler aarch64 实测的是下述 pip 路径，Linux 的 uv 路径仍待部署环境验证。没有 uv 时用 `deploy/huawei/prepare.sh` 的等价 pip 序列：先装 `opencv-python-headless`，再 `--no-deps` 装 `rapidocr-onnxruntime` 并显式补上它的真实依赖（onnxruntime、numpy、Pillow、pyclipper、PyYAML、Shapely、six、tqdm）——不要先装 rapidocr 再手动卸装 opencv-python，那会同时损坏 headless 的 cv2。

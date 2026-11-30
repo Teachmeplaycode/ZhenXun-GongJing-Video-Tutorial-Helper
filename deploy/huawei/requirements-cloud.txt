@@ -16,7 +16,7 @@ av==15.1.0
     #   gongjing-backend
 babel==2.18.0
     # via courlan
-certifi==2026.7.22
+certifi==2026.11.20
     # via
     #   httpcore
     #   httpx
@@ -50,7 +50,7 @@ fastapi==0.143.1
     # via gongjing-backend
 faster-whisper==1.2.1
     # via gongjing-backend
-filelock==4.2.0
+filelock==4.3.2
     # via
     #   huggingface-hub
     #   torch
@@ -227,7 +227,9 @@ regex==2026.9.29
     #   dateparser
     #   tiktoken
 requests==2.34.2 ; platform_machine == 'arm64' and sys_platform == 'darwin'
-    # via tiktoken
+    # via
+    #   huggingface-hub
+    #   tiktoken
 scipy==1.17.1 ; python_full_version < '3.12' and platform_machine == 'arm64' and sys_platform == 'darwin'
     # via mlx-whisper
 scipy==1.18.1 ; python_full_version >= '3.12' and platform_machine == 'arm64' and sys_platform == 'darwin'

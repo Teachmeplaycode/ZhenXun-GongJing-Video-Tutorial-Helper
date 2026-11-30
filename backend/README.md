@@ -304,3 +304,9 @@ B 站自带字幕匿名拿不到（字幕列表为空或要求登录），所以
 千问平台文档使用 DashScope 协议。这里单独保存 `QWEN_API_KEY`，按实际端点和地域选择密钥。默认的本机转写及 Paraformer 配置可继续使用。默认模型参考价为北京 0.792 元／小时、新加坡 0.936 元／小时，对应服务返回的计费秒数。可用 `QWEN_ASR_PRICE_PER_HOUR` 覆盖。
 
 [千问异步接口](https://platform.qianwenai.com/docs/api-reference/speech-recognition/qwen-asr/dashscope-async) · [阿里云接入文档](https://help.aliyun.com/en/model-studio/qwen-asr-api-reference) · [官方模型价格和限额](https://help.aliyun.com/en/model-studio/qwen3-asr-flash-filetrans)
+
+### 本机 Qwen3-ASR 试用
+
+Apple Silicon 安装 `cd backend && uv sync --frozen --extra qwen-mlx`。Linux / Windows CPU 安装 `cd backend && uv sync --frozen --extra cloud --extra qwen-cpu`。启动时保留已安装的 extra，例如使用 `.venv` 中的 Python 或给 `uv run` 传相同的 extra。两套运行时分别锁定依赖。
+
+在「设置 → 本地运行」选择「本机 Qwen3-ASR」，或设置 `ASR_BACKEND=qwen`。加载 0.6B ASR 与 0.6B ForcedAligner 模型后，局部识别与对齐均在本机运行。首次启动可下载模型。离线部署时用 `QWEN_ASR_LOCAL_MODEL` 和 `QWEN_ASR_ALIGNER` 分别指向两份模型目录。Apple Silicon 使用 MLX 量化权重，Linux 和 Windows 使用 PyTorch CPU 权重。支持的对齐语言见[模型说明](https://github.com/QwenLM/Qwen3-ASR)。长音频在多个短窗口内逐段对齐，时间戳换算为原片时间。现有默认引擎继续服役，默认切换需要跨平台对照和华为 ARM 负载验收。

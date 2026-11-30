@@ -30,3 +30,8 @@ React Bits 的上述许可带有额外限制，不是标准 MIT；它允许按�
 VG-GUI-Bench 数据（[Aoraku/VG-GUI-Bench](https://huggingface.co/datasets/Aoraku/VG-GUI-Bench)，数据卡标注 MIT）由评测脚本在运行时下载到本机缓存，不随仓库分发；它基于 [MONDAY](https://huggingface.co/datasets/runamu/MONDAY) 数据集与 YouTube 教程视频，MONDAY 数据卡未标注许可，视频版权归原作者。它们的使用与再分发范围应按来源说明及实际许可分别确认。演示媒体的来源与处理记录见 [媒体说明](docs/media/README.md)。
 
 本文件列出项目中已明确识别的第三方内容及许可入口，不是所有传递依赖的完整 SBOM。制作安装包或提交材料时，应随实际包含的第三方内容保留相应许可和声明。
+
+## Optional Qwen3-ASR
+
+- [Qwen3-ASR and Qwen3-ForcedAligner](https://github.com/QwenLM/Qwen3-ASR) are Apache-2.0 licensed. Their weights are downloaded separately. The [MLX ASR](https://huggingface.co/mlx-community/Qwen3-ASR-0.6B-8bit) and [MLX aligner](https://huggingface.co/mlx-community/Qwen3-ForcedAligner-0.6B-8bit) conversions retain Apache-2.0.
+- [MLX Audio](https://github.com/Blaizzy/mlx-audio) is MIT-licensed.

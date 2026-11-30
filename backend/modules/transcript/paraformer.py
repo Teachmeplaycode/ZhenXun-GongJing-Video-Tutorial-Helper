@@ -131,14 +131,17 @@ QUIET_WINDOW = 8.0     # seconds either side of each cut to look for the quietes
 QUIET_STEP = 0.2
 
 
-def cut_points(samples, rate: int, duration: float) -> list[float]:
+def cut_points(samples, rate: int, duration: float, *, split_over: float = SPLIT_OVER,
+               part_seconds: float = PART_SECONDS, max_parts: int | None = MAX_PARTS) -> list[float]:
     """Where to cut: near every PART_SECONDS, at the quietest QUIET_STEP within QUIET_WINDOW,
     so a cut falls between words."""
     import numpy as np
 
-    if duration <= SPLIT_OVER:
+    if duration <= split_over:
         return []
-    parts = min(MAX_PARTS, math.ceil(duration / PART_SECONDS))
+    parts = math.ceil(duration / part_seconds)
+    if max_parts is not None:
+        parts = min(max_parts, parts)
     step = int(rate * QUIET_STEP)
     cuts = []
     for k in range(1, parts):
@@ -154,7 +157,8 @@ def cut_points(samples, rate: int, duration: float) -> list[float]:
     return cuts
 
 
-def pieces(wav: Path, folder: Path) -> list[tuple[float, Path]]:
+def pieces(wav: Path, folder: Path, *, split_over: float = SPLIT_OVER,
+           part_seconds: float = PART_SECONDS, max_parts: int | None = MAX_PARTS) -> list[tuple[float, Path]]:
     """(start second, wav) for each part of `wav`; the whole file when it is short."""
     import numpy as np
 
@@ -165,7 +169,8 @@ def pieces(wav: Path, folder: Path) -> list[tuple[float, Path]]:
         return [(0.0, wav)]
     samples = np.frombuffer(raw, dtype=np.int16)
     duration = len(samples) / rate
-    bounds = [0.0, *cut_points(samples, rate, duration), duration]
+    bounds = [0.0, *cut_points(samples, rate, duration, split_over=split_over,
+                               part_seconds=part_seconds, max_parts=max_parts), duration]
     if len(bounds) == 2:
         return [(0.0, wav)]
     out = []

@@ -4,7 +4,7 @@ import json
 import httpx
 import pytest
 
-from modules.transcript import asr, qwen_cloud
+from modules.transcript import asr, qwen_cloud, qwen_local
 
 
 def test_submit_poll_and_download_follow_qwen_contract(monkeypatch):
@@ -97,6 +97,7 @@ def test_availability_and_local_fallback(tmp_path, monkeypatch):
         raise qwen_cloud.QwenCloudError("千问转写超时")
 
     monkeypatch.setattr(qwen_cloud, "transcribe", fail)
+    monkeypatch.setattr(qwen_local, "available", lambda: False)
     monkeypatch.setattr(asr, "_local_whisper", lambda: True)
     monkeypatch.setattr(asr, "_run", lambda path, config: [asr.Segment(0, 1, config["ASR_BACKEND"])])
     assert asyncio.run(asr.transcribe(tmp_path / "a.wav"))[0].text == "faster-whisper"

@@ -2,7 +2,8 @@
 
   ASR_BACKEND   mlx (Mac default), faster-whisper (Linux default), or paraformer (the cloud API,
                 modules/transcript/paraformer.py; falls back to faster-whisper when a call fails)
-  ASR_MODEL     mlx-community/whisper-large-v3-turbo on Mac, small on Linux
+                qwen and qwen-cloud are opt-in local and hosted Qwen3-ASR respectively
+  ASR_MODEL     mlx-community/whisper-large-v3-turbo on Mac, small on Linux (Whisper only)
   ASR_LANGUAGE  default zh; set to `auto` to let Whisper detect the language
 """
 from __future__ import annotations
@@ -50,6 +51,10 @@ def backend_name(config: dict[str, str] | None = None) -> str:
 def available() -> bool:
     config = settings()
     backend = backend_name(config)
+    if backend == "qwen":
+        from . import qwen_local
+
+        return qwen_local.available()
     if backend == "qwen-cloud":
         from . import qwen_cloud
 
@@ -104,6 +109,10 @@ def clean(raw: list[dict]) -> list[Segment]:
 def _run(path: Path, config: dict[str, str] | None = None) -> list[Segment]:
     if config is None:
         config = settings()
+    if backend_name(config) == "qwen":
+        from . import qwen_local
+
+        return clean(qwen_local.recognize(path, config))
     language = config.get("ASR_LANGUAGE", "zh")
     name = model_name(config)
     if backend_name(config) in ("faster-whisper", "paraformer"):  # paraformer here: its local fallback
@@ -145,7 +154,11 @@ async def transcribe(path: Path) -> list[Segment]:
         try:
             return clean(await qwen_cloud.transcribe(path, config))
         except qwen_cloud.QwenCloudError as exc:
-            if _local_whisper():
+            from . import qwen_local
+
+            if qwen_local.available():
+                config["ASR_BACKEND"] = "qwen"
+            elif _local_whisper():
                 config["ASR_BACKEND"] = "faster-whisper"
             elif sys.platform == "darwin":
                 config["ASR_BACKEND"] = "mlx"
@@ -164,7 +177,11 @@ async def transcribe(path: Path) -> list[Segment]:
         try:  # a cloud call: no need to queue behind the lock
             return clean(await paraformer.transcribe(path, config=config))
         except Exception as exc:  # noqa: BLE001 — any failure: the local model, if there is one
-            if not _local_whisper():
+            from . import qwen_local
+
+            if qwen_local.available():
+                config["ASR_BACKEND"] = "qwen"
+            elif not _local_whisper():
                 raise
             from modules import log
 
