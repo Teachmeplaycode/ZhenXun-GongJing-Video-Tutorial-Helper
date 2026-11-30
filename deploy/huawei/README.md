@@ -31,7 +31,7 @@
 
 ```bash
 # 本机打包，默认输出到系统临时目录（脚本会打印路径）；也可 --output /目标目录/源码包.tar.gz
-python3 deploy/huawei/bundle.py
+python3 deploy/huawei/bundle.py   # 打包 git 跟踪的 backend/ front/ deploy/huawei/，去掉测试与私密文件
 
 # 平台资源管理器上传到 /root/workspace 后，在平台命令行运行
 cd /root/workspace
@@ -52,10 +52,12 @@ rapidocr-onnxruntime 声明依赖非 headless 的 `opencv-python`：它需要 li
 
 修复已固化，两条路径都不需要手动卸装：
 
-- **有 uv**（`prepare.sh` 主路径）：`backend/pyproject.toml` 的 `[tool.uv] exclude-dependencies = ["opencv-python"]` 把它从解析中排除，规则会记录在锁文件中，后续 `uv sync --locked --extra cloud` 继续排除 GUI 包；需要支持该配置的 uv（本地验证版本 0.12.9）。Linux 沙箱没有 uv，云端只验证了下述 pip 路径。
-- **无 uv**（`prepare.sh` 自动 fallback，venv 内 pip，非全局）：先装 `opencv-python-headless`，再 `--no-deps` 装 `rapidocr-onnxruntime`，最后显式补上它的真实依赖 `onnxruntime numpy Pillow pyclipper PyYAML Shapely six tqdm`。该序列已在干净 venv 实测：`import cv2`、`import rapidocr_onnxruntime`、`RapidOCR` 实例化与识别（conf 0.98）全部通过。
+- **有 uv**：`uv sync --frozen --extra cloud --no-dev` 原样安装 `backend/uv.lock` 锁定的版本，不重新解析，也不改写锁文件；`backend/pyproject.toml` 的 `[tool.uv] exclude-dependencies = ["opencv-python"]` 已把 GUI 版排除在锁之外（本地 uv 0.12.9）。镜像源用 `GONGJING_PYPI_INDEX`（或 `UV_DEFAULT_INDEX`）设置。
+- **无 uv**（华为沙箱实际走这条，venv 内 pip，非全局）：安装 `deploy/huawei/requirements-cloud.txt`，它由锁文件导出（`cd backend && uv export --frozen --extra cloud --no-dev --no-hashes --no-emit-project -o ../deploy/huawei/requirements-cloud.txt`），每个包都带版本号；用 `pip install --no-deps -r` 原样安装，rapidocr 因此拉不到 opencv-python。装完自动检查 `import cv2, rapidocr_onnxruntime, faster_whisper`。
 
-回归保障：`backend/tests/test_cloud_deps.py` 离线锁定这些声明（主依赖保持 headless、cloud 组不含 opencv-python、uv exclusion 存在、prepare.sh 安装顺序正确）。
+2026-11-30 在干净的 Linux aarch64 容器（python:3.12-slim，无 libGL）里实测两条路径：版本与锁文件一致（如 fastapi 0.143.1、rapidocr-onnxruntime 1.4.4、opencv-python-headless 5.0.0.93），没有安装 opencv-python，`uv.lock` 未被改写，RapidOCR 识别合成文字正确。
+
+回归保障：`backend/tests/test_cloud_deps.py` 锁定这些约束（主依赖保持 headless、cloud 组不含 opencv-python、uv exclusion 存在、`prepare.sh` 两条路径都只装锁定版本、`requirements-cloud.txt` 与 `uv export` 当前输出一致——锁更新后忘记重新导出会让测试失败）。
 
 主模型配置项：`LLM_PROVIDER=deepseek`（本项目通用 OpenAI 兼容客户端名称）、`LLM_BASE_URL`、`LLM_MODEL`、`LLM_API_KEY`。密钥在云端单独配置，不从本机代码包迁移；切勿写进前端或提交到仓库。先确认服务支持 `image_url` 与工具调用；仅文字模型不能承担视频画面问答。
 

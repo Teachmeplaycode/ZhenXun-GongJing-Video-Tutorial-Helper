@@ -1,29 +1,46 @@
-"""Build a source-only deployment bundle with an explicit allowlist."""
+"""Build a source-only deployment bundle: every file git tracks under backend/, front/ and deploy/huawei/,
+less what the cloud doesn't run (tests, evals, end-to-end specs, scripts) and anything private.
+
+Taken from `git ls-files` rather than a list of file types, so a new runtime file (an asset the build
+script needs, a vendored font, a knowledge JSON) goes in without anyone remembering to add it; the
+2026-11-30 list missed front/scripts/prepare-ocr-assets.mjs and `npm run build` failed in the cloud.
+Untracked files never go in, so neither do .env files, cookies, backend/data or models.
+"""
 import argparse
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+import subprocess
 import tarfile
 import tempfile
 
+TREES = ("backend", "front", "deploy/huawei")
+SKIP_DIRS = ("backend/tests/", "backend/evals/", "backend/scripts/", "front/e2e/", "front/test/")
+PRIVATE_NAMES = {".env", ".env.accounts", ".env.local", "wechat.txt"}
+PRIVATE_PARTS = {"data", "node_modules", ".git", ".venv", "__pycache__", "dist", "test-results"}
+
+
+def tracked(root: Path) -> list[str]:
+    out = subprocess.run(["git", "-C", str(root), "ls-files", "-z", "--", *TREES], check=True, capture_output=True).stdout
+    return sorted(p for p in out.decode().split("\0") if p)
+
+
+def wanted(path: str) -> bool:
+    p = PurePosixPath(path)
+    if path.startswith(SKIP_DIRS) or p.name in PRIVATE_NAMES or p.name.startswith(".env"):
+        return False
+    return not PRIVATE_PARTS.intersection(p.parts[:-1])
+
 
 def build_bundle(root: Path, output: Path) -> int:
-    trees = {"backend/modules": {".py"}, "backend/tests": {".py"},
-             "front/src": {".js", ".jsx", ".css", ".svg"}, "front/public": {".svg", ".png", ".jpg", ".ico"},
-             "deploy/huawei": {".py", ".sh", ".md"}}
-    files = [root / p for p in ("backend/app.py", "backend/cloud_app.py", "backend/pyproject.toml", "backend/uv.lock",
-                               "backend/modules/antifraud/rules.json",
-                               "front/package.json", "front/package-lock.json", "front/index.html", "front/vite.config.js")]
-    for directory, suffixes in trees.items():
-        files.extend(p for p in (root / directory).rglob("*") if p.is_file() and not p.is_symlink()
-                     and p.suffix in suffixes and "__pycache__" not in p.parts)
+    files = [p for p in tracked(root) if wanted(p) and (root / p).is_file() and not (root / p).is_symlink()]
     output.parent.mkdir(parents=True, exist_ok=True)
     with tarfile.open(output, "w:gz") as archive:
-        for path in sorted(set(files)):
-            archive.add(path, arcname="gongjing/" + path.relative_to(root).as_posix(), recursive=False)
-    return len(set(files))
+        for path in files:
+            archive.add(root / path, arcname="gongjing/" + path, recursive=False)
+    return len(files)
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--output", type=Path, default=Path(tempfile.gettempdir()) / "gongjing-cloud-source.tar.gz")
     args = parser.parse_args()
     count = build_bundle(Path(__file__).resolve().parents[2], args.output)

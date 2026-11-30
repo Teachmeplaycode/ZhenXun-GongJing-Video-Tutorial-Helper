@@ -18,13 +18,35 @@ def test_actual_bundle_includes_loadable_runtime_rules_but_no_private_files(tmp_
     with tarfile.open(output) as archive:
         names = archive.getnames()
         assert "gongjing/backend/modules/antifraud/rules.json" in names
-        assert not any("/backend/data/" in n or "/node_modules/" in n or "/.git/" in n
-                       or Path(n).name in {".env", ".env.accounts", "wechat.txt"} for n in names)
+        # the runtime files the old allowlist of file types missed (2026-11-30): the build failed without the first
+        for need in ("front/scripts/prepare-ocr-assets.mjs", "backend/modules/math_render/vendor/katex.min.js",
+                     "backend/modules/math_render/vendor/fonts/KaTeX_Main-Regular.woff2",
+                     "backend/modules/knowledge/blender_nodes.json", "front/public/brand/guide/idle.webp",
+                     "front/public/ocr/LICENSE-PaddleOCR.txt"):
+            assert f"gongjing/{need}" in names, need
+        assert not any("/backend/data/" in n or "/node_modules/" in n or "/.git/" in n or "/.venv/" in n
+                       or Path(n).name.startswith(".env") or Path(n).name == "wechat.txt" for n in names)
+        assert not any(n.startswith(("gongjing/backend/tests/", "gongjing/front/e2e/")) for n in names)
         raw = archive.extractfile("gongjing/backend/modules/antifraud/rules.json").read()
     rules = tmp_path / "rules.json"
     rules.write_bytes(raw)
     from modules.antifraud.rules import RuleLibrary
     assert RuleLibrary.load(rules).rules
+
+
+def test_every_tracked_runtime_file_goes_in(tmp_path):
+    """New runtime files get in by themselves: the bundle is what git tracks, less tests and private files."""
+    sys.path.insert(0, str(ROOT / "deploy/huawei"))
+    import bundle
+
+    output = tmp_path / "b.tar.gz"
+    bundle.build_bundle(ROOT, output)
+    with tarfile.open(output) as archive:
+        names = {n.removeprefix("gongjing/") for n in archive.getnames()}
+    runtime = {p for p in bundle.tracked(ROOT) if not p.startswith(bundle.SKIP_DIRS)}
+    assert runtime - names == set()
+    assert not bundle.wanted("backend/.env.local") and not bundle.wanted("backend/data/x.sqlite3")
+    assert not bundle.wanted("front/node_modules/a.js") and bundle.wanted("front/scripts/prepare-ocr-assets.mjs")
 
 
 def test_bundle_default_respects_system_temp_directory(tmp_path):
