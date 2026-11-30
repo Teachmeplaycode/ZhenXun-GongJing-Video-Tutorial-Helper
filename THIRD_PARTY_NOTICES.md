@@ -12,6 +12,7 @@
 | PaddleOCR 相关内容 | [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR)，Apache-2.0 | [许可原文](front/public/ocr/LICENSE-PaddleOCR.txt) |
 | OpenCV 相关内容 | [OpenCV](https://github.com/opencv/opencv)，本仓库随附 Apache-2.0 许可 | [许可原文](front/public/ocr/LICENSE-OpenCV.txt) |
 | 随附的 KaTeX 数学渲染组件 | [KaTeX](https://github.com/KaTeX/KaTeX)，MIT | [许可原文](backend/modules/math_render/vendor/LICENSE) |
+| VG-GUI-Bench 的动作解析、评分规则与提示词（改写） | [VG-GUI-TASKER](https://github.com/VG-GUI-TASKER/VG-GUI-TASKER)（Fan 等，ECCV 2026），仓库 README 声明 MIT，仓库内未附 LICENSE 文件 | [backend/scripts/vg_gui_bench.py](backend/scripts/vg_gui_bench.py) 文件头注明来源；未复制上游其余代码 |
 
 React Bits 的上述许可带有额外限制，不是标准 MIT；它允许按原条款用于应用、网站或产品，同时限制组件本身的销售、再许可或再分发。具体范围以保留的许可原文为准，不能把这些文件重新标记为本项目的 MIT 代码。
 
@@ -24,6 +25,8 @@ React Bits 的上述许可带有额外限制，不是标准 MIT；它允许按�
 
 ## 模型、资料与媒体
 
-识别模型权重、评测数据集、论文和视频图片等素材不因被本项目使用而获得新的 MIT 授权。它们的使用与再分发范围应按来源说明及实际许可分别确认。演示媒体的来源与处理记录见 [媒体说明](docs/media/README.md)。
+识别模型权重、评测数据集、论文和视频图片等素材不因被本项目使用而获得新的 MIT 授权。
+
+VG-GUI-Bench 数据（[Aoraku/VG-GUI-Bench](https://huggingface.co/datasets/Aoraku/VG-GUI-Bench)，数据卡标注 MIT）由评测脚本在运行时下载到本机缓存，不随仓库分发；它基于 [MONDAY](https://huggingface.co/datasets/runamu/MONDAY) 数据集与 YouTube 教程视频，MONDAY 数据卡未标注许可，视频版权归原作者。它们的使用与再分发范围应按来源说明及实际许可分别确认。演示媒体的来源与处理记录见 [媒体说明](docs/media/README.md)。
 
 本文件列出项目中已明确识别的第三方内容及许可入口，不是所有传递依赖的完整 SBOM。制作安装包或提交材料时，应随实际包含的第三方内容保留相应许可和声明。
