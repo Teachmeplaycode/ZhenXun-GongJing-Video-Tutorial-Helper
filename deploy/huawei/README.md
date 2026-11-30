@@ -39,10 +39,13 @@ tar -xzf gongjing-cloud-source.tar.gz
 # 系统 ffmpeg 需含 ffprobe；ARM openEuler 上使用官方系统仓库
 dnf install -y ffmpeg
 bash gongjing/deploy/huawei/prepare.sh
-bash gongjing/deploy/huawei/download-asr.sh
-nohup bash gongjing/deploy/huawei/start.sh > gongjing-server.log 2>&1 < /dev/null &
-curl --fail http://127.0.0.1:17080/api/health
+bash gongjing/deploy/huawei/download-asr.sh   # 可传目标目录；固定 ModelScope 版本，逐文件校验 sha256（asr-model.sha256）
+# 临时调试：前台运行，退出终端即停止
+bash gongjing/deploy/huawei/start.sh
+curl --fail http://127.0.0.1:17080/api/health   # 另开一个终端检查
 ```
+
+**进程守护**：不要用 `nohup … &` 长期运行，进程异常退出后不会被拉起。平台卡片使用 `platform-start.sh`，由平台负责启动与重启；普通云主机使用 `deploy/huawei/zhenxun.service`（systemd，`Restart=on-failure`，停止时给进行中的回答 45 秒收尾），用法写在文件开头。
 
 平台卡片请使用 `platform-start.sh` 的内容作为启动脚本；它同时设置本地 ASR 权重路径与沙箱持久化数据目录。普通 `start.sh` 优先采用已下载的 `/root/runtime/gongjing/models/whisper-small` 目录；可用 `ASR_LOCAL_MODEL_DIR` 指定其他预下载目录，或用 `ASR_MODEL` 显式覆盖。没有本地目录时才使用模型名 `small`（首次转写需要访问模型源）。
 
