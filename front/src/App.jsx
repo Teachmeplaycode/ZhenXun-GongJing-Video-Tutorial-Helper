@@ -49,6 +49,7 @@ const STEPS = [
 const GUIDE_SEEN = 'zhenxun.guide.v1' // localStorage: the walkthrough has been shown once
 const SAMPLE_META = { name: '示例素材.mp4', size: 0, type: 'video/mp4', duration: 192, width: 1920, height: 1080, sample: true }
 const EMPTY_ANALYSIS = { meta: false, frames: 0, total: 0, missing: 0, index: false, transcript: null, screentext: null }
+const CACHED_SOURCE = { state: 'cache' }
 // Frames sampled before chat may start while the rest keep arriving in the background.
 const EARLY_CHAT_FRAMES = 16
 const WIPE_PIXEL_COUNT = 160
@@ -126,7 +127,7 @@ export default function App() {
   // A time clicked in an answer: the timeline points at the nearest frame. `key` re-triggers the same time.
   const [seek, setSeek] = useState(null)
   // How cited moments can be looked at again (original / cache / none), and the open player, if any.
-  const [source, setSource] = useState({ state: 'cache' })
+  const [source, setSource] = useState(CACHED_SOURCE)
   const [player, setPlayer] = useState(null) // { time, key }
   const [visionEnabled, setVisionEnabled] = useState(true)
   useEffect(() => {
@@ -155,7 +156,9 @@ export default function App() {
     setPlayer(null)
     if (!sourceJob) return undefined
     const ctl = new AbortController()
-    fetchSource(sourceJob, { signal: ctl.signal }).then(setSource).catch(() => setSource({ state: 'cache' }))
+    fetchSource(sourceJob, { signal: ctl.signal }).catch(() => null).then((next) => {
+      if (!ctl.signal.aborted) setSource(next ?? CACHED_SOURCE)
+    })
     return () => ctl.abort()
   }, [sourceJob, analysisDone])
   const [pictureFocus, setPictureFocus] = useState(null) // { index, key }: an answer's 「第 n 张」 shows that picture

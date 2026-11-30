@@ -16,6 +16,7 @@ test('home: three ways in are named, one tutorial is the default', async ({ page
 
 test('home: 带着问题看 opens the question and asks it as soon as the video is read', async ({ page }) => {
   const api = new MockApi(page)
+  api.source = null // A cancelled source response can leave no parsed playback metadata.
   await api.install()
   await page.goto('/')
   await page.getByRole('radio', { name: /带着问题看/ }).click()
@@ -29,6 +30,7 @@ test('home: 带着问题看 opens the question and asks it as soon as the video 
   await page.locator('.import-control__submit').click()
   await page.locator('.btn--next:not(.btn--early)').click({ timeout: 30_000 })
   await expect(page.locator('.msg--user .bubble__text').first()).toHaveText('第三步的参数是多少？') // sent, not just typed in
+  await expect(page.locator('.msg--assistant .streaming-text').first()).toContainText('会影响部分药物')
 })
 
 test('home: comparing checks the tutorials teach the same task first', async ({ page }) => {
