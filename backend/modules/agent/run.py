@@ -22,6 +22,7 @@ from modules import recipe, stuck
 from . import commands, experience, intent, locate, response_plan, skills
 
 from ..frames import images as picture_sets
+from ..settings import settings, settings_int
 from .tools import TRACE_NAMES, AgentTools, ToolResult, definitions, fine_clock, parse_time
 
 HISTORY_MESSAGES = 8      # earlier turns sent back as plain text (frames only go with the current turn)
@@ -111,7 +112,7 @@ def spread(items: list, limit: int) -> list:
 
 def max_images() -> int:
     # Default 64 = a job's maximum frame count, so every sampled frame is sent (~13k input tokens).
-    return max(1, int(os.environ.get("LLM_MAX_IMAGES", "64")))
+    return settings_int("LLM_MAX_IMAGES", 64, minimum=1)
 
 
 def pick_frames(job: FrameJob, requested: list[int] | None, limit: int) -> tuple[list, list[str]]:
@@ -176,17 +177,15 @@ CONTINUE = "上面的回答因为长度限制被截断了。请从截断的地�
 
 def max_output() -> int:
     """Tokens one answer may take (LLM_MAX_OUTPUT, default 8192: page-by-page answers on a long lecture need it)."""
-    try:
-        return max(512, int(os.environ.get("LLM_MAX_OUTPUT", "8192")))
-    except ValueError:
-        return 8192
+    return settings_int("LLM_MAX_OUTPUT", 8192, minimum=512)
 
 
 def tool_rounds() -> int:
     """Rounds of tool calls before the model must answer; 0 (LLM_TOOLS=off) disables tools."""
-    if os.environ.get("LLM_TOOLS", "on").lower() in ("off", "0", "false"):
+    config = settings()
+    if config.get("LLM_TOOLS", "on").strip().lower() in ("off", "0", "false"):
         return 0
-    return max(0, int(os.environ.get("LLM_MAX_TOOL_ROUNDS", "4")))  # search → read → maybe papers → answer
+    return settings_int("LLM_MAX_TOOL_ROUNDS", 4, minimum=0, config=config)
 
 
 def image_message(images: list[tuple[str, "os.PathLike"]]) -> dict:
@@ -199,7 +198,7 @@ def image_message(images: list[tuple[str, "os.PathLike"]]) -> dict:
 
 
 def max_transcript_chars() -> int:
-    return max(1000, int(os.environ.get("LLM_MAX_TRANSCRIPT_CHARS", "60000")))
+    return settings_int("LLM_MAX_TRANSCRIPT_CHARS", 60000, minimum=1000)
 
 
 def pick_transcript(job: FrameJob, frames: list | None, *, summary: bool = False) -> tuple[list[str], str]:
@@ -244,7 +243,7 @@ def pick_transcript(job: FrameJob, frames: list | None, *, summary: bool = False
 
 
 def max_screen_chars() -> int:
-    return max(1000, int(os.environ.get("LLM_MAX_SCREEN_CHARS", "20000")))
+    return settings_int("LLM_MAX_SCREEN_CHARS", 20000, minimum=1000)
 
 
 VIDEO_ONLY_TOOLS = {"view_frames", "replay", "read_transcript", "read_chapters", "measure_motion"}
