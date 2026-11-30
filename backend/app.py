@@ -20,7 +20,7 @@ from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
-from modules import accounts, archive, backup, blender, clip, compare, log, members, playback, recipe, recipe_revise, recipe_script, spend, steps, stuck, visitors
+from modules import accounts, archive, backup, blender, clip, compare, log, members, playback, recipe, recipe_revise, recipe_script, spend, steps, steps_review, stuck, visitors
 from modules.blender import check as blender_check
 from modules.chapters.router import ChapterService
 from modules.suggest import SuggestService
@@ -905,6 +905,51 @@ async def build_steps(job_id: str):
     finally:
         steps_building.discard(job.id)
     log.event("steps", job_id=job.id, status=record["status"], count=len(record["steps"]))
+    return record
+
+
+reviewing: set[str] = set()
+
+
+@app.get("/api/link-jobs/{job_id}/steps/review")
+async def job_steps_review(job_id: str):
+    """The step cards' self-check (modules/steps_review.py); 'stale' once the cards were made again."""
+    job = get_job(job_id)
+    if job.id in reviewing:
+        return {"status": "running", "issues": [], "message": ""}
+    cards = (steps.load(job.root) or {}).get("steps") or []
+    return steps_review.current(job.root, cards) or {"status": "none", "issues": [], "message": ""}
+
+
+@app.post("/api/link-jobs/{job_id}/steps/review")
+async def build_steps_review(job_id: str):
+    """Check the step cards for missing steps, order and missing values; one model call, counts as a question."""
+    job = own_job(job_id)
+    cards = steps.load(job.root) or {}
+    if cards.get("status") != "done":
+        raise HTTPException(409, "先整理操作步骤，才能检查有没有漏步")
+    if cards.get("kind") == "content":
+        raise HTTPException(409, "这不是操作教程，不检查漏步")
+    if job.id in reviewing:
+        raise HTTPException(409, "正在检查步骤")
+    member_service.charge("questions")
+    try:
+        client = get_llm()
+    except LLMError as err:
+        raise HTTPException(503, err.message) from err
+
+    async def complete(messages):
+        with exact():
+            return "".join([d async for d in client.stream(messages, Usage(), max_tokens=2000)])
+
+    reviewing.add(job.id)
+    try:
+        record = await steps_review.build(job, cards["steps"], complete)
+    except LLMError as err:
+        raise HTTPException(502, f"检查步骤失败：{err.message}") from err
+    finally:
+        reviewing.discard(job.id)
+    log.event("steps.review", job_id=job.id, status=record["status"], issues=len(record["issues"]))
     return record
 
 

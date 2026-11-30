@@ -391,6 +391,17 @@ export class MockApi {
     if (m) return json(this.suggestions) // backend modules/suggest.py; tests set questions to see them
     m = path.match(/^\/api\/link-jobs\/(\w+)\/cuts$/)
     if (m) return json({ status: 'done', cuts: this.cuts, message: '' })
+    m = path.match(/^\/api\/link-jobs\/(\w+)\/steps\/review$/)
+    if (m) { // backend modules/steps_review.py
+      if (req.method() === 'POST') {
+        this.reviewAsked = (this.reviewAsked || 0) + 1
+        this.review = { status: 'done', message: '可能漏了 1 步 · 1 处缺参数', issues: [
+          { kind: 'missing', time: 20, step: 1, note: '勾选「忽略空值」' },
+          { kind: 'param', time: 41, step: 2, note: '来源要写 =$A$1:$D$1' },
+        ] }
+      }
+      return json(this.review || { status: 'none', issues: [], message: '' })
+    }
     m = path.match(/^\/api\/link-jobs\/(\w+)\/steps$/)
     if (m) {
       if (req.method() === 'POST') {

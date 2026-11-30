@@ -176,6 +176,10 @@ export const buildSteps = (jobId) => linkRequest(`/api/link-jobs/${jobId}/steps`
 export const getStepComments = (jobId, { signal } = {}) => linkRequest(`/api/link-jobs/${jobId}/step-comments`, { signal })
 /** Read the comment section against the steps (one model call, counted as a question). */
 export const buildStepComments = (jobId) => linkRequest(`/api/link-jobs/${jobId}/step-comments`, { method: 'POST' })
+/** The step cards' self-check (backend modules/steps_review.py): { status: none | running | done | empty | stale, issues: [{ kind: missing | order | param, time, step, note }], message }. */
+export const getStepsReview = (jobId, { signal } = {}) => linkRequest(`/api/link-jobs/${jobId}/steps/review`, { signal })
+/** Check the cards (one model call, counted as a question); resolves to the same shape. */
+export const buildStepsReview = (jobId) => linkRequest(`/api/link-jobs/${jobId}/steps/review`, { method: 'POST' })
 /** Videos the platform recommends beside this one (Bilibili): { status, items: [{ url, title, author, duration, views, cover, imported }] }. */
 export const getRelated = (jobId, { signal } = {}) => linkRequest(`/api/link-jobs/${jobId}/related`, { signal })
 /** The 抄作业 node graph (backend modules/recipe.py): { status, trees, version_notes, unsure, tips, layout, editable }. */
