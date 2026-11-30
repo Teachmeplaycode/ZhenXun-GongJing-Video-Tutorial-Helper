@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import asyncio
 import math
-import os
 import re
 import subprocess
 import tempfile
@@ -25,6 +24,7 @@ from pathlib import Path
 import httpx
 
 from .. import spend
+from ..settings import settings
 from . import timing
 
 MODEL = "paraformer-v2"
@@ -38,17 +38,11 @@ class ParaformerError(RuntimeError):
     pass
 
 
-def key() -> str:
+def key(config: dict[str, str] | None = None) -> str:
     """DASHSCOPE_API_KEY, or the same key saved under the model's name (Paraformer=…)."""
-    return (os.environ.get("DASHSCOPE_API_KEY") or os.environ.get("Paraformer") or os.environ.get("PARAFORMER_API_KEY") or "").strip()
-
-
-def base() -> str:
-    return os.environ.get("DASHSCOPE_BASE", "https://dashscope.aliyuncs.com").rstrip("/")
-
-
-def model() -> str:
-    return os.environ.get("PARAFORMER_MODEL", MODEL)
+    if config is None:
+        config = settings()
+    return (config.get("DASHSCOPE_API_KEY") or config.get("Paraformer") or config.get("PARAFORMER_API_KEY") or "").strip()
 
 
 def squeeze(wav: Path, out: Path) -> Path:
@@ -88,8 +82,8 @@ def segments(result: dict) -> list[dict]:
     return out
 
 
-async def _upload(client: httpx.AsyncClient, path: Path) -> str:
-    r = await client.get(f"{base()}/api/v1/uploads", params={"action": "getPolicy", "model": model()})
+async def _upload(client: httpx.AsyncClient, path: Path, model: str) -> str:
+    r = await client.get("/api/v1/uploads", params={"action": "getPolicy", "model": model})
     if r.status_code != 200:
         raise ParaformerError(f"上传凭证获取失败（HTTP {r.status_code}）：{r.text[:200]}")
     policy = r.json()["data"]
@@ -105,10 +99,10 @@ async def _upload(client: httpx.AsyncClient, path: Path) -> str:
     return f"oss://{object_key}"
 
 
-async def _transcribe(client: httpx.AsyncClient, url: str) -> dict:
-    r = await client.post(f"{base()}/api/v1/services/audio/asr/transcription",
+async def _transcribe(client: httpx.AsyncClient, url: str, model: str) -> dict:
+    r = await client.post("/api/v1/services/audio/asr/transcription",
                           headers={"X-DashScope-Async": "enable", "X-DashScope-OssResourceResolve": "enable"},
-                          json={"model": model(), "input": {"file_urls": [url]},
+                          json={"model": model, "input": {"file_urls": [url]},
                                 "parameters": {"language_hints": ["zh", "en"]}})
     if r.status_code != 200:
         raise ParaformerError(f"识别任务提交失败（HTTP {r.status_code}）：{r.text[:200]}")
@@ -116,7 +110,7 @@ async def _transcribe(client: httpx.AsyncClient, url: str) -> dict:
     deadline = time.monotonic() + TIMEOUT_SECONDS
     while time.monotonic() < deadline:
         await asyncio.sleep(POLL_SECONDS)
-        q = await client.post(f"{base()}/api/v1/tasks/{task}")
+        q = await client.post(f"/api/v1/tasks/{task}")
         output = q.json().get("output") or {}
         status = output.get("task_status")
         if status in ("PENDING", "RUNNING"):
@@ -186,22 +180,28 @@ def pieces(wav: Path, folder: Path) -> list[tuple[float, Path]]:
     return out
 
 
-async def transcribe(wav: Path) -> list[dict]:
+async def transcribe(wav: Path, *, config: dict[str, str] | None = None) -> list[dict]:
     """[{start, end, text}] for the audio in `wav`, seconds; raises ParaformerError.
     Long audio is cut at quiet moments and the parts recognized at the same time."""
-    if not key():
+    if config is None:
+        config = settings()
+    api_key = key(config)
+    if not api_key:
         raise ParaformerError("没有配置 DASHSCOPE_API_KEY")
+    base_url = config.get("DASHSCOPE_BASE", "https://dashscope.aliyuncs.com")
+    model = config.get("PARAFORMER_MODEL", MODEL)
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
         parts = await asyncio.to_thread(pieces, wav, folder)
         timing.note(parts=len(parts))
         with timing.stage("squeeze"):
             small = await asyncio.gather(*(asyncio.to_thread(squeeze, p, folder / f"{p.stem}.opus") for _, p in parts))
-        async with httpx.AsyncClient(timeout=60, headers={"Authorization": f"Bearer {key()}"}) as client:
+        async with httpx.AsyncClient(base_url=base_url, timeout=60,
+                                     headers={"Authorization": f"Bearer {api_key}"}) as client:
             with timing.stage("upload"):
-                urls = await asyncio.gather(*(_upload(client, f) for f in small))
+                urls = await asyncio.gather(*(_upload(client, f, model) for f in small))
             with timing.stage("recognize"):
-                results = await asyncio.gather(*(_transcribe(client, u) for u in urls))
+                results = await asyncio.gather(*(_transcribe(client, u, model) for u in urls))
     out = []
     for (start, _), result in zip(parts, results):
         out += [{**s, "start": round(s["start"] + start, 3), "end": round(s["end"] + start, 3)} for s in segments(result)]

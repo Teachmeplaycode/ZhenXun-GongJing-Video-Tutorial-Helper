@@ -8,10 +8,11 @@ from __future__ import annotations
 
 import json
 import math
-import os
 import re
 from collections.abc import Awaitable, Callable
 from itertools import zip_longest
+
+from ..settings import settings, settings_int
 
 # ask(messages, max_tokens) -> 完整文本（由 run.py 提供真实 LLM 调用，测试可传 mock）
 Ask = Callable[[list[dict], int], Awaitable[str]]
@@ -37,10 +38,7 @@ EXAMPLE = '[{"claim":"西柚会与某些降压药发生相互作用","original_t
 
 def output_limit() -> int:
     """Tokens for one extraction reply (LLM_MAX_OUTPUT, as for answers; it was 2048 and cut lists off)."""
-    try:
-        return max(1024, int(os.environ.get("LLM_MAX_OUTPUT", "8192")))
-    except ValueError:
-        return 8192
+    return settings_int("LLM_MAX_OUTPUT", 8192, minimum=1024)
 
 
 def transcript_text(segments: list[dict]) -> str:
@@ -246,8 +244,9 @@ async def extract_claims(
     screentext_segments: list[dict],
 ) -> list[dict]:
     """抽取可核实的说法。返回清洗后的列表。"""
-    t_budget = max(1000, int(os.environ.get("LLM_MAX_TRANSCRIPT_CHARS", "60000")))
-    s_budget = max(1000, int(os.environ.get("LLM_MAX_SCREEN_CHARS", "20000")))
+    config = settings()
+    t_budget = settings_int("LLM_MAX_TRANSCRIPT_CHARS", 60000, minimum=1000, config=config)
+    s_budget = settings_int("LLM_MAX_SCREEN_CHARS", 20000, minimum=1000, config=config)
     cleaned, seen = [], set()
     for t_window, s_window in zip_longest(_windows(transcript_segments, t_budget),
                                         _windows(screentext_segments, s_budget), fillvalue=()):

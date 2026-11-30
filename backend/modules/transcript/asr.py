@@ -8,12 +8,13 @@
 from __future__ import annotations
 
 import asyncio
-import os
 import re
 import sys
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
+
+from ..settings import settings, settings_int
 
 DEFAULT_MODEL = "mlx-community/whisper-large-v3-turbo"
 # Steers Chinese output to simplified characters with punctuation.
@@ -40,17 +41,21 @@ class Segment:
         return {"start": round(self.start, 2), "end": round(self.end, 2), "text": self.text}
 
 
-def backend_name() -> str:
-    return os.environ.get("ASR_BACKEND", "mlx" if sys.platform == "darwin" else "faster-whisper")
+def backend_name(config: dict[str, str] | None = None) -> str:
+    if config is None:
+        config = settings()
+    return config.get("ASR_BACKEND", "mlx" if sys.platform == "darwin" else "faster-whisper")
 
 
 def available() -> bool:
-    if backend_name() == "paraformer":
+    config = settings()
+    backend = backend_name(config)
+    if backend == "paraformer":
         from . import paraformer
 
-        return bool(paraformer.key())
+        return bool(paraformer.key(config))
     try:
-        if backend_name() == "faster-whisper":
+        if backend == "faster-whisper":
             import faster_whisper  # noqa: F401
         else:
             import mlx_whisper  # noqa: F401
@@ -59,16 +64,19 @@ def available() -> bool:
     return True
 
 
-def model_name() -> str:
-    return os.environ.get("ASR_MODEL", "small" if backend_name() in ("faster-whisper", "paraformer") else DEFAULT_MODEL)
+def model_name(config: dict[str, str] | None = None) -> str:
+    if config is None:
+        config = settings()
+    default = "small" if backend_name(config) in ("faster-whisper", "paraformer") else DEFAULT_MODEL
+    return config.get("ASR_MODEL", default)
 
 
 @lru_cache(maxsize=1)
-def _cpu_model(name: str):
+def _cpu_model(name: str, threads: int):
     from faster_whisper import WhisperModel
 
     return WhisperModel(name, device="cpu", compute_type="int8",
-                        cpu_threads=int(os.environ.get("ASR_CPU_THREADS", "4")), num_workers=1)
+                        cpu_threads=threads, num_workers=1)
 
 
 def clean(raw: list[dict]) -> list[Segment]:
@@ -89,10 +97,14 @@ def clean(raw: list[dict]) -> list[Segment]:
     return out
 
 
-def _run(path: Path) -> list[Segment]:
-    language = os.environ.get("ASR_LANGUAGE", "zh")
-    if backend_name() in ("faster-whisper", "paraformer"):  # paraformer here: its local fallback
-        segments, _ = _cpu_model(model_name()).transcribe(
+def _run(path: Path, config: dict[str, str] | None = None) -> list[Segment]:
+    if config is None:
+        config = settings()
+    language = config.get("ASR_LANGUAGE", "zh")
+    name = model_name(config)
+    if backend_name(config) in ("faster-whisper", "paraformer"):  # paraformer here: its local fallback
+        threads = settings_int("ASR_CPU_THREADS", 4, minimum=1, config=config)
+        segments, _ = _cpu_model(name, threads).transcribe(
             str(path), language=None if language == "auto" else language,
             initial_prompt=ZH_PROMPT if language == "zh" else None,
             condition_on_previous_text=False, vad_filter=True, beam_size=5,
@@ -104,7 +116,7 @@ def _run(path: Path) -> list[Segment]:
     import mlx_whisper
 
     result = mlx_whisper.transcribe(
-        str(path), path_or_hf_repo=model_name(),
+        str(path), path_or_hf_repo=name,
         language=None if language == "auto" else language,
         initial_prompt=ZH_PROMPT if language == "zh" else None,
         condition_on_previous_text=False,  # keeps one bad segment from derailing the rest
@@ -121,11 +133,12 @@ def _local_whisper() -> bool:
 
 
 async def transcribe(path: Path) -> list[Segment]:
-    if backend_name() == "paraformer":
+    config = settings()
+    if backend_name(config) == "paraformer":
         from . import paraformer
 
         try:  # a cloud call: no need to queue behind the lock
-            return clean(await paraformer.transcribe(path))
+            return clean(await paraformer.transcribe(path, config=config))
         except Exception as exc:  # noqa: BLE001 — any failure: the local model, if there is one
             if not _local_whisper():
                 raise
@@ -133,4 +146,4 @@ async def transcribe(path: Path) -> list[Segment]:
 
             log.event("asr.fallback", error=str(exc)[:160])
     async with _lock:
-        return await asyncio.to_thread(_run, path)
+        return await asyncio.to_thread(_run, path, config)
