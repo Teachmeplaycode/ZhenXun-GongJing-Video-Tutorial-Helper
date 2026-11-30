@@ -389,6 +389,10 @@ class ChatClient:
                 if data == "[DONE]":
                     break
                 chunk = json.loads(data)
+                if not isinstance(chunk, dict):
+                    continue
+                if chunk.get("error"):
+                    raise LLMError("upstream", "模型推理过程中断，请检查模型服务的运行状态", True)
                 if chunk.get("usage"):
                     usage.prompt_tokens = chunk["usage"].get("prompt_tokens")
                     usage.completion_tokens = chunk["usage"].get("completion_tokens")

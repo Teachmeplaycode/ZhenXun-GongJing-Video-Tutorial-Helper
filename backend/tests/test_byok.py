@@ -74,6 +74,21 @@ def test_http_errors_suppress_upstream_credentials(status, code):
     asyncio.run(run())
 
 
+def test_stream_error_is_reported_without_echoing_upstream_credentials():
+    async def run():
+        transport = httpx.MockTransport(lambda _: httpx.Response(
+            200, text='event: error\ndata: {"error":{"message":"Bearer fixture-only"}}\n\n'))
+        client = ChatClient(config(), transport=transport)
+        try:
+            with pytest.raises(LLMError, match="推理过程中断") as raised:
+                _ = [piece async for piece in client.stream([], Usage())]
+            assert raised.value.code == "upstream" and "fixture-only" not in str(raised.value)
+        finally:
+            await client.aclose()
+
+    asyncio.run(run())
+
+
 def test_independent_vision_routes_and_reuses_descriptions():
     seen = []
 
