@@ -12,8 +12,6 @@ Type=simple
 WorkingDirectory=/root/workspace/gongjing
 Environment=GONGJING_DATA_DIR=/root/runtime/gongjing/data
 Environment=HF_HOME=/root/runtime/gongjing/cache/huggingface
-Environment=ASR_LOCAL_MODEL_DIR=/root/runtime/gongjing/models/whisper-small
-Environment=PORT=17080
 ExecStart=/bin/bash /root/workspace/gongjing/deploy/huawei/start.sh
 Restart=on-failure
 RestartSec=5

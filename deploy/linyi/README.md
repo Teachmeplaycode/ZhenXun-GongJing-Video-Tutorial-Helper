@@ -1,6 +1,6 @@
 # linyi.work/ZhenXun
 
-帧寻的网页版，跑在腾讯云轻量服务器（新加坡，`ubuntu@43.160.195.13`）上。
+帧寻的网页版跑在新加坡的腾讯云轻量服务器上。GitHub 仓库变量 `DEPLOY_HOST` 保存部署主机名或 IPv4 地址。
 
 - **网关**：服务器上 `zhenyan-evidence-gateway`（Caddy）占着 80/443，也服务 mantramcp.cloud 和 aixit.club。`linyi.work` 一个项目一个路径，帧寻是 `/ZhenXun/`，以后的项目照 `linyi.work.caddy` 再加一段 `handle_path /新项目/*`。第一次加路由用 `add-route.sh`（备份、追加、校验、重载，失败自动恢复）。
 - **容器**：`zhenxun`，代码在 `~/projects/zhenxun`，数据在 Docker 卷 `zhenxun_zhenxun-data`。`PUBLIC_DEMO=1`：访客隔离、不开放平台账号、只能导入 B 站和上传。
@@ -21,8 +21,9 @@ main 每次更新、后端和前端测试都通过后，CI 的 Deploy 任务把 
 密钥能运行的是服务器上的一份固定副本 `~/.local/bin/zhenxun-receive`，不是随代码送来的 `receive.sh`（否则这把密钥就能在宿主机上以 sudo 运行任意脚本）。改了 `receive.sh` 之后，由有服务器权限的人更新副本：
 
 ```bash
-scp deploy/linyi/receive.sh ubuntu@43.160.195.13:/tmp/zhenxun-receive \
-  && ssh ubuntu@43.160.195.13 'install -m 755 /tmp/zhenxun-receive ~/.local/bin/zhenxun-receive && rm /tmp/zhenxun-receive'
+deploy_host=$(gh variable get DEPLOY_HOST --json value --jq .value)
+scp deploy/linyi/receive.sh "ubuntu@$deploy_host:/tmp/zhenxun-receive" \
+  && ssh "ubuntu@$deploy_host" 'install -m 755 /tmp/zhenxun-receive ~/.local/bin/zhenxun-receive && rm /tmp/zhenxun-receive'
 ```
 
 每次部署记在服务器 `~/.zhenxun-deploys.log`（最近 50 次）。按提交号打标签的镜像保留最近 5 个（`ZHENXUN_KEEP_IMAGES`），手工打的标签不动。线上是哪个提交：`curl -s https://linyi.work/ZhenXun/api/health` 的 `version`。
@@ -36,14 +37,14 @@ cd ~/projects/zhenxun && sudo docker tag zhenxun:previous zhenxun:current \
 
 换到任意一个保留的版本：`sudo docker images zhenxun` 找到提交号，`sudo env ZHENXUN_TAG=<提交> docker compose -f deploy/linyi/compose.yaml up -d --no-build`。
 
-部署参数（公开演示、ASR/OCR、线程等）在 `deploy/linyi/app.env`，随代码提交；密钥只在服务器 `deploy/linyi/.env`。
+部署参数（公开演示、ASR/OCR、上传保留等）由 `deploy/linyi/app.env` 提供，密钥只在服务器 `deploy/linyi/.env`。容器分配 3 核。当前显式配置保留首轮运行值，OCR 3 线程，ASR 回退 3 线程，OMP 与 OpenBLAS 各 2 线程。CPU 参数调整需与华为部署按同一段 10 分钟口播视频做前后对照，记录导入总耗时、问答首字 p95 和进程或容器 CPU 峰值。
 
 一次性设置（在本机仓库根目录运行）：
 
 ```bash
-bash deploy/linyi/setup-auto-deploy.sh
+bash deploy/linyi/setup-auto-deploy.sh YOUR_DEPLOY_HOST
 ```
 
-没设置之前，Deploy 任务会显示跳过，不影响 CI。
+已有部署密钥的仓库只需添加 `DEPLOY_HOST`，可直接执行 `gh variable set DEPLOY_HOST --body YOUR_DEPLOY_HOST`。未配置部署密钥时，CI 不执行上传和公网校验。
 
 本机桌面版不受影响：本地用本地模型（mlx-whisper、Vision、Ollama），网页版用云端接口与服务器上的模型，靠环境变量区分。

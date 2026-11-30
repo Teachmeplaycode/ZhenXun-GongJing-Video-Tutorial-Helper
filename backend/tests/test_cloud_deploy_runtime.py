@@ -17,7 +17,7 @@ def test_actual_bundle_includes_loadable_runtime_rules_but_no_private_files(tmp_
     subprocess.run([sys.executable, str(ROOT / "deploy/huawei/bundle.py"), "--output", str(output)], check=True)
     with tarfile.open(output) as archive:
         names = archive.getnames()
-        assert "gongjing/backend/modules/antifraud/rules.json" in names
+        assert {"gongjing/backend/modules/antifraud/rules.json", "gongjing/deploy/huawei/app.env"} <= set(names)
         # the runtime files the old allowlist of file types missed (2026-11-30): the build failed without the first
         for need in ("front/scripts/prepare-ocr-assets.mjs", "backend/modules/math_render/vendor/katex.min.js",
                      "backend/modules/math_render/vendor/fonts/KaTeX_Main-Regular.woff2",
@@ -43,7 +43,8 @@ def test_every_tracked_runtime_file_goes_in(tmp_path):
     bundle.build_bundle(ROOT, output)
     with tarfile.open(output) as archive:
         names = {n.removeprefix("gongjing/") for n in archive.getnames()}
-    runtime = {p for p in bundle.tracked(ROOT) if not p.startswith(bundle.SKIP_DIRS)}
+    runtime = {p for p in bundle.tracked(ROOT)
+               if not p.startswith(bundle.SKIP_DIRS) and p != "backend/.env.example"}
     assert runtime - names == set()
     assert not bundle.wanted("backend/.env.local") and not bundle.wanted("backend/data/x.sqlite3")
     assert not bundle.wanted("front/node_modules/a.js") and bundle.wanted("front/scripts/prepare-ocr-assets.mjs")
@@ -102,6 +103,7 @@ def test_normal_start_prefers_downloaded_model_and_preserves_override(tmp_path, 
     script = root / "deploy/huawei/start.sh"
     script.parent.mkdir(parents=True)
     shutil.copyfile(ROOT / "deploy/huawei/start.sh", script)
+    shutil.copyfile(ROOT / "deploy/huawei/app.env", script.with_name("app.env"))
     local = tmp_path / "downloaded-model"
     if downloaded:
         local.mkdir()
@@ -110,11 +112,23 @@ def test_normal_start_prefers_downloaded_model_and_preserves_override(tmp_path, 
     (bin_dir / "dirname").symlink_to(shutil.which("dirname"))
     executable = root / "backend/.venv/bin/uvicorn"
     executable.parent.mkdir(parents=True)
-    executable.write_text("#!" + sys.executable + "\nimport json,os\nwith open(os.environ['CALL_LOG'],'w') as f: json.dump({'ASR_MODEL':os.environ['ASR_MODEL']},f)\n")
+    executable.write_text(f"""#!{sys.executable}
+import json
+import os
+import sys
+from pathlib import Path
+
+names = ("ASR_MODEL", "ASR_CPU_THREADS", "OCR_THREADS", "KEEP_UPLOADS")
+Path(os.environ["CALL_LOG"]).write_text(json.dumps({{"env": {{k: os.environ[k] for k in names}}, "args": sys.argv[1:]}}))
+""")
     executable.chmod(0o755)
     log = tmp_path / "started.json"
-    env = {"PATH": str(bin_dir), "CALL_LOG": str(log), "ASR_LOCAL_MODEL_DIR": str(local)}
+    env = {"PATH": str(bin_dir), "CALL_LOG": str(log), "ASR_LOCAL_MODEL_DIR": str(local),
+           "ASR_CPU_THREADS": "2", "PORT": "17701"}
     if explicit is not None:
         env["ASR_MODEL"] = explicit
     subprocess.run(["/bin/bash", str(script)], env=env, check=True)
-    assert json.loads(log.read_text())["ASR_MODEL"] == (explicit or (str(local) if downloaded else "small"))
+    result = json.loads(log.read_text())
+    assert result["env"] == {"ASR_MODEL": explicit or (str(local) if downloaded else "small"),
+                             "ASR_CPU_THREADS": "2", "OCR_THREADS": "3", "KEEP_UPLOADS": "on"}
+    assert result["args"] == ["cloud_app:app", "--host", "0.0.0.0", "--port", "17701"]

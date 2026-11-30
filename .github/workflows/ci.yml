@@ -137,19 +137,24 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Send the code to the server
+        id: upload
         env:
+          HOST: ${{ vars.DEPLOY_HOST }}
           KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
         run: |
           if [ -z "$KEY" ]; then echo "No DEPLOY_SSH_KEY yet (deploy/linyi/setup-auto-deploy.sh): skipped"; exit 0; fi
+          : "${HOST:?Set the GitHub repository variable DEPLOY_HOST}"
           install -m 700 -d ~/.ssh
           printf '%s\n' "$KEY" > ~/.ssh/deploy && chmod 600 ~/.ssh/deploy
           printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
           # The key's forced command on the server is receive.sh: it reads this archive and nothing else.
           # REVISION carries the commit: the image is tagged with it and /api/health reports it.
           git archive --format=tar.gz --add-virtual-file="REVISION:$GITHUB_SHA" HEAD backend front deploy \
-            | ssh -i ~/.ssh/deploy ubuntu@43.160.195.13
+            | ssh -i ~/.ssh/deploy "ubuntu@$HOST"
+          echo 'sent=true' >> "$GITHUB_OUTPUT"
       - name: Check the public address answers with this commit
+        if: steps.upload.outputs.sent == 'true'
         run: |
           curl -fsS --retry 5 --retry-delay 5 https://linyi.work/ZhenXun/api/health \
             | jq -e --arg v "$GITHUB_SHA" '.version == $v'
