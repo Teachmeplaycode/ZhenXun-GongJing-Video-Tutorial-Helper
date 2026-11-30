@@ -219,4 +219,6 @@ async def build(job, complete: Completer, sharp: Sharp | None = None, recognize=
 
     from . import step_marks  # it reads shot_path from here
     await asyncio.to_thread(step_marks.apply, job, steps, recognize)
-    return save(job.root, {"status": "done", "kind": kind, "steps": steps, "message": f"{len(steps)} 步"})
+    material = {"transcript": len(job.transcript.segments) if job.transcript else 0,  # what the cards were made from:
+                "screentext": len(job.screentext.segments) if job.screentext else 0}  # more later → make them again
+    return save(job.root, {"status": "done", "kind": kind, "steps": steps, "message": f"{len(steps)} 步", "material": material})

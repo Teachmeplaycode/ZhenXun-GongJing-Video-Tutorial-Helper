@@ -391,27 +391,48 @@ export class MockApi {
     if (m) return json(this.suggestions) // backend modules/suggest.py; tests set questions to see them
     m = path.match(/^\/api\/link-jobs\/(\w+)\/cuts$/)
     if (m) return json({ status: 'done', cuts: this.cuts, message: '' })
+    const buildSteps = () => {
+      this.steps = [
+        { n: 1, time: 12, action: '点「数据」选项卡里的「数据验证」', detail: '', frame: 1,
+          mark: { label: '数据验证', on: 'frame', x: 0.5, y: 0.1, w: 0.25, h: 0.1 } }, // backend modules/step_marks.py
+        { n: 2, time: 40.5, action: '把「允许」改成「序列」', detail: '来源选 A1:D1', frame: 3 },
+      ]
+    }
+    const buildReview = () => {
+      this.review = { status: 'done', message: '可能漏了 1 步 · 1 处缺参数', issues: [
+        { kind: 'missing', time: 20, step: 1, note: '勾选「忽略空值」' },
+        { kind: 'param', time: 41, step: 2, note: '来源要写 =$A$1:$D$1' },
+      ] }
+    }
+    const stepsRecord = () => (this.steps ? { status: 'done', kind: 'operation', steps: this.steps, message: `${this.steps.length} 步` } : { status: 'none', steps: [], message: '' })
+    m = path.match(/^\/api\/link-jobs\/(\w+)\/steps\/auto$/)
+    if (m) { // backend modules/steps_pipeline.py: tests set autoQueue (answers that still wait for the video)
+      if (req.method() === 'POST') this.autoAsked = (this.autoAsked || 0) + 1
+      let run
+      if ((this.autoQueue || 0) > 0) {
+        this.autoQueue -= 1
+        run = { stage: 'queued', label: '等视频解析完', waiting: { screentext: 'running' }, rebuilt: false, message: '' }
+      } else if (!this.steps) {
+        buildSteps()
+        run = { stage: 'review', label: '检查漏步和缺参数', waiting: {}, rebuilt: false, message: '' }
+      } else {
+        if (!this.review) buildReview()
+        run = { stage: 'done', label: '完成', waiting: {}, rebuilt: false, message: '2 步' }
+      }
+      return json({ run, steps: stepsRecord(), review: this.review || { status: 'none', issues: [], message: '' } })
+    }
     m = path.match(/^\/api\/link-jobs\/(\w+)\/steps\/review$/)
     if (m) { // backend modules/steps_review.py
       if (req.method() === 'POST') {
         this.reviewAsked = (this.reviewAsked || 0) + 1
-        this.review = { status: 'done', message: '可能漏了 1 步 · 1 处缺参数', issues: [
-          { kind: 'missing', time: 20, step: 1, note: '勾选「忽略空值」' },
-          { kind: 'param', time: 41, step: 2, note: '来源要写 =$A$1:$D$1' },
-        ] }
+        buildReview()
       }
       return json(this.review || { status: 'none', issues: [], message: '' })
     }
     m = path.match(/^\/api\/link-jobs\/(\w+)\/steps$/)
     if (m) {
-      if (req.method() === 'POST') {
-        this.steps = [
-          { n: 1, time: 12, action: '点「数据」选项卡里的「数据验证」', detail: '', frame: 1,
-            mark: { label: '数据验证', on: 'frame', x: 0.5, y: 0.1, w: 0.25, h: 0.1 } }, // backend modules/step_marks.py
-          { n: 2, time: 40.5, action: '把「允许」改成「序列」', detail: '来源选 A1:D1', frame: 3 },
-        ]
-      }
-      return json(this.steps ? { status: 'done', steps: this.steps, message: `${this.steps.length} 步` } : { status: 'none', steps: [], message: '' })
+      if (req.method() === 'POST') buildSteps()
+      return json(stepsRecord())
     }
     m = path.match(/^\/api\/link-jobs\/(\w+)\/related$/)
     if (m) return json({ status: 'done', message: '', items: this.related || [] })

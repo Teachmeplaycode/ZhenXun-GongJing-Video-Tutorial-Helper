@@ -10,18 +10,19 @@ const KIND = { missing: '漏步', order: '顺序', param: '缺参数' }
 
 const where = (x) => (x.kind === 'missing' ? (x.step ? `第 ${x.step} 步之后` : '最前面') : `第 ${x.step} 步`)
 
-export default function StepsReview({ jobId, steps, onSeek = null }) {
+export default function StepsReview({ jobId, steps, onSeek = null, review: given = null }) {
   const [review, setReview] = useState(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const cards = steps.map((s) => `${s.n}|${s.time}|${s.action}`).join('\n') // re-read when the cards change
 
   useEffect(() => {
-    if (!jobId) return undefined
+    if (!jobId || given) return undefined // the automatic run hands its check down (StepsTab)
     const ctrl = new AbortController()
     getStepsReview(jobId, { signal: ctrl.signal }).then(setReview).catch(() => {})
     return () => ctrl.abort()
-  }, [jobId, cards])
+  }, [jobId, cards, given])
+  useEffect(() => { if (given) setReview(given) }, [given])
 
   const check = async () => {
     setBusy(true)
