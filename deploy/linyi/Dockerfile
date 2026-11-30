@@ -42,8 +42,13 @@ COPY --from=web /src/front/dist /app/front/dist
 COPY --from=alcedo /opt/alcedo /opt/alcedo
 ARG BASE_PATH=/ZhenXun
 ENV ALCEDO_BIN=/opt/alcedo/bin/alcedo GONGJING_DATA_DIR=/data HF_HOME=/data/models PUBLIC_PATH=${BASE_PATH} PYTHONUNBUFFERED=1
+# The commit this image is built from (receive.sh reads it from the archive's REVISION), in /api/health.
+ARG APP_VERSION=dev
+ENV APP_VERSION=${APP_VERSION}
 EXPOSE 8000
-HEALTHCHECK --interval=30s --timeout=5s --start-period=30s CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=4)"
+# Deep: the data volume, the database, the COS archive and ffmpeg must work, not just the process answer
+# (modules/readiness.py). Unhealthy makes receive.sh put the previous image back.
+HEALTHCHECK --interval=30s --timeout=15s --start-period=30s CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health?deep=1', timeout=14)"
 # 30 s for answers and imports in flight to finish when the container is replaced (compose waits 45 s).
 # Which proxies may set X-Forwarded-*: FORWARDED_ALLOW_IPS in compose.yaml (the gateway's network).
 CMD [".venv/bin/uvicorn", "cloud_app:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--timeout-graceful-shutdown", "30"]
