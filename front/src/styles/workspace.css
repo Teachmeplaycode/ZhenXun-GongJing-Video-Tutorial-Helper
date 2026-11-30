@@ -275,7 +275,7 @@
 
 /* ---------- saved sessions: top-bar drawer + homepage list ---------- */
 .app--idle .topbar__right { display: flex; margin-left: auto; }
-.app--idle .topbar__right > :not(.btn--history):not(.btn--accounts):not(.home-visual-switch) { display: none; }
+.app--idle .topbar__right > :not(.btn--history):not(.btn--accounts):not(.more-menu) { display: none; }
 .btn--history, .btn--accounts { gap: var(--sp-6); min-height: 28px; white-space: nowrap; }
 
 .history { position: fixed; inset: 0; z-index: 40; pointer-events: none; }
@@ -603,17 +603,7 @@
   .home-companion__caption { display: none; }
 }
 
-/* Homepage visual preference: 3D retains the corner companion; snake-only uses a hero. */
-.home-visual-switch {
-  display: inline-flex; align-items: center; padding: var(--sp-2); gap: var(--sp-2);
-  border: var(--border-hairline); border-radius: var(--radius-md); background: var(--bg-canvas);
-}
-.home-visual-switch button {
-  min-height: 26px; padding: var(--sp-2) var(--sp-10); border: 0; border-radius: var(--radius-sm);
-  background: none; color: var(--text-secondary); font-size: var(--fs-caption); white-space: nowrap; cursor: pointer;
-}
-.home-visual-switch button[aria-pressed='true'] { background: var(--accent-active); color: var(--text-on-accent); }
-.home-visual-switch button:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
+/* Homepage visual preference (更多 → 首页动效): 3D retains the corner companion; snake-only uses a hero. */
 .app--snake-home .layer--sculpture { display: none; }
 .app--snake-home .home-intro, .app--snake-home .import-entry { position: relative; z-index: 1; }
 .home-companion--hero {
@@ -628,7 +618,7 @@
   .app--snake-home .import-entry { order: 2; width: 100%; margin-top: 0; }
 }
 @media (max-width: 760px) {
-  .home-visual-switch { display: none; }
+  .home-visual-toggle { display: none; }
   .home-companion--hero { width: clamp(156px, 45vw, 200px); margin: 0 auto; }
   .home-companion--hero .home-companion__caption { display: none; }
 }

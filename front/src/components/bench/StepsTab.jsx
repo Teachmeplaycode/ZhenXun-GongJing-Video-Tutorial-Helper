@@ -4,6 +4,7 @@ import { fmtClock } from '../../lib/format'
 import { IconFilm } from '../Icons'
 import Working from '../Working'
 import StepsReview from './StepsReview'
+import MoreMenu from '../MoreMenu'
 
 // Step cards (backend modules/steps.py): for a tutorial what it has you do, for any other video how its
 // content moves on (kind 'content'), in order, each at its second with the frame from that moment. A
@@ -178,22 +179,22 @@ export default function StepsTab({ video, onSeek = null, onStuck = null, onBusy 
           <header className="steps-tab__head">
             <span className="eyebrow">{content ? '内容步骤' : '操作步骤'}</span>
             <span className="mono-sm muted">{list.length} 步 · 点时间回到那一秒</span>
-            {onToNotes ? <button type="button" className="btn btn--ghost btn--sm steps-tab__to-notes" onClick={onToNotes} disabled={running}>导入笔记</button> : null}
+            <MoreMenu label="步骤的更多操作" className="steps-tab__more">
+              {onToNotes ? <button type="button" role="menuitem" className="more-menu__item steps-tab__to-notes" onClick={onToNotes} disabled={running}>导入笔记</button> : null}
+              {!content && voices?.status !== 'unavailable' ? (
+                <button type="button" role="menuitem" className="more-menu__item" onClick={readComments} disabled={reading}>
+                  {voices?.status === 'done' || voices?.status === 'empty' ? '重新读评论区' : '读评论区：别人卡在哪一步'}
+                </button>
+              ) : null}
+            </MoreMenu>
           </header>
           {reading ? <div className="steps-tab__working"><Working label="正在读评论区和弹幕" hint="读热门评论和弹幕，对到每一步上，一般 20–40 秒。" /></div> : null}
           {busy ? <div className="steps-tab__working"><Working label="正在重新整理步骤" hint="读整段语音和画面文字，一直整理到视频结尾，长视频要一两分钟。" /></div> : null}
           {!busy && RUNNING.has(run?.stage) ? <Progress run={run} /> : null}
           {run?.rebuilt && run.stage === 'done' ? <p className="caption muted steps-tab__note">视频的画面文字后来才读完，步骤已按完整材料重新整理。</p> : null}
-          {content ? null : <div className="steps-tab__voices">
-            {voices?.status === 'done' || voices?.status === 'empty' || voices?.status === 'unavailable'
-              ? <span className="caption muted">{voices.message}</span>
-              : <span className="caption muted">看看评论区和弹幕里，别人卡在哪一步、怎么解决的。</span>}
-            {voices?.status !== 'unavailable' ? (
-              <button type="button" className="btn btn--ghost btn--sm" onClick={readComments} disabled={reading}>
-                {reading ? '正在读评论区…' : voices?.status === 'done' || voices?.status === 'empty' ? '重新读' : '读评论区'}
-              </button>
-            ) : null}
-          </div>}
+          {!content && (voices?.status === 'done' || voices?.status === 'empty') ? (
+            <div className="steps-tab__voices"><span className="caption muted">{voices.message}</span></div>
+          ) : null}
           {content ? null : <StepsReview jobId={jobId} steps={list} onSeek={onSeek} review={review} />}
           <ol className="steps-tab__list">
             {list.map((s) => (

@@ -167,6 +167,13 @@ img { display: block; }
 .stepper__item[data-state='done'] { color: var(--text-secondary); }
 .stepper__item[data-state='done'] .stepper__n { color: var(--accent-success); }
 .topbar__right { display: flex; align-items: center; gap: var(--sp-12); }
+.topbar__title { flex: 1 1 auto; min-width: 0; margin: 0; overflow: hidden; text-align: center; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-body-sm); color: var(--text-secondary); }
+.more-menu { position: relative; }
+.more-menu__panel { position: absolute; right: 0; top: calc(100% + 6px); z-index: 60; display: flex; flex-direction: column; min-width: 180px; padding: 6px; border: var(--border-hairline); border-radius: 10px; background: var(--bg, #fff); box-shadow: 0 8px 28px rgba(0, 0, 0, 0.14); }
+.more-menu__item { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 0; border-radius: 6px; background: none; color: var(--text-primary); font: inherit; font-size: var(--fs-body-sm); text-align: left; cursor: pointer; }
+.more-menu__item:hover, .more-menu__item:focus-visible { background: var(--grid-line); outline: none; }
+.more-menu__footer { padding: 6px 10px 2px; border-top: var(--border-hairline); margin-top: 4px; }
+
 .dock-nav > .btn {
   transform: translateY(var(--dock-lift)) scale(var(--dock-scale));
   transform-origin: 50% 100%;
@@ -1625,3 +1632,13 @@ span.ev-chip { cursor: help; }
 
 .composer__instruction small { display: block; margin-top: var(--sp-6); font-size: var(--fs-caption); color: var(--text-secondary); }
 .composer__bar .chip-btn[aria-controls='composer-task-menu'] { min-width: 44px; min-height: 44px; }
+
+/* The chat before the first question: where to start, as four plain choices (stages/ChatStage.jsx). */
+.chat__starts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-8); margin-top: var(--sp-16); max-width: 640px; }
+.chat__start { display: flex; flex-direction: column; gap: 2px; padding: var(--sp-12) var(--sp-14, 14px); border: var(--border-hairline); border-radius: 10px; background: var(--bg, transparent); color: var(--text-primary); text-align: left; cursor: pointer; }
+.chat__start strong { font-size: var(--fs-body-sm); font-weight: 600; }
+.chat__start span { color: var(--text-secondary); font-size: 12.5px; line-height: 1.4; }
+.chat__start:hover { border-color: var(--text-primary); }
+.chat__start:focus-visible { outline: 2px solid var(--border-focus, var(--text-primary)); outline-offset: 2px; }
+.chat__start[data-start="stuck"] strong::before { content: ''; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: var(--accent-active); vertical-align: middle; }
+@media (max-width: 560px) { .chat__starts { grid-template-columns: 1fr; } }

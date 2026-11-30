@@ -19,6 +19,7 @@ import HomepageMascot from './components/HomepageMascot'
 import useHomeVisual from './lib/useHomeVisual'
 import ClickSpark from './components/ClickSpark'
 import DockNav from './components/DockNav'
+import MoreMenu from './components/MoreMenu'
 import ImportPanel from './stages/ImportPanel'
 import CompareStage from './stages/CompareStage'
 import UploadMask from './stages/UploadMask'
@@ -831,39 +832,26 @@ export default function App() {
           <Wordmark className="brand__name" confirmed={stage === 'ready' || stage === 'chat' || stage === 'pictures'} />
           <span className="brand__sub">{BRAND.product}</span>
         </div>
-        <ol className="stepper">
-          {STEPS.map((s) => {
-            const idx = STEPS.findIndex((x) => x.stages.includes(stage))
-            const me = STEPS.indexOf(s)
-            const state = me < idx ? 'done' : me === idx ? 'active' : 'pending'
-            return (
-              <li key={s.n} className="stepper__item" data-state={state}>
-                <span className="stepper__n">{s.n}</span>
-                {(pictures && s.picturesLabel) || s.label}
-              </li>
-            )
-          })}
-        </ol>
+        {stage === 'uploading' || stage === 'analyzing' || stage === 'ready' ? (
+          <ol className="stepper">
+            {STEPS.map((s) => {
+              const idx = STEPS.findIndex((x) => x.stages.includes(stage))
+              const me = STEPS.indexOf(s)
+              const state = me < idx ? 'done' : me === idx ? 'active' : 'pending'
+              return (
+                <li key={s.n} className="stepper__item" data-state={state}>
+                  <span className="stepper__n">{s.n}</span>
+                  {(pictures && s.picturesLabel) || s.label}
+                </li>
+              )
+            })}
+          </ol>
+        ) : (stage === 'chat' || stage === 'pictures') && video?.title ? (
+          <p className="topbar__title" title={video.title}>{video.title}</p>
+        ) : <span className="topbar__title" />}
         <DockNav className="topbar__right">
-          {stage === 'idle' && !mobile ? (
-            <div className="home-visual-switch" role="group" aria-label="首页显示效果">
-              <button type="button" aria-pressed={homeVisual === '3d'} onClick={() => selectHomeVisual('3d')}>ON</button>
-              <button type="button" aria-pressed={homeVisual === 'snake'} onClick={() => selectHomeVisual('snake')}>OFF</button>
-            </div>
-          ) : null}
-          <span className="mono-sm muted">{runId}</span>
-          <button type="button" className="btn btn--ghost btn--accounts" onClick={() => setDocsOpen(true)} aria-haspopup="dialog">
-            <IconBook size={14} /> 文档
-          </button>
           <button type="button" className="btn btn--ghost btn--history" onClick={() => setHistoryOpen(true)} aria-haspopup="dialog">
             <IconHistory size={14} /> 历史
-          </button>
-          <button type="button" className="btn btn--ghost btn--accounts" onClick={() => openSettings('model')} aria-haspopup="dialog" title="设置：模型、平台账号、本地运行">
-            <IconSettings size={14} /> 设置
-          </button>
-          <button type="button" className="btn btn--ghost btn--accounts btn--theme" onClick={(e) => cycleTheme(e.currentTarget)}
-            title={`主题：${THEME_LABEL[themeChoice]}（点击切换）`} aria-label={`主题：${THEME_LABEL[themeChoice]}`}>
-            <IconTheme size={14} /><span className="btn--theme__label">{THEME_LABEL[themeChoice]}</span>
           </button>
           {publicDemo ? (member?.user ? (
             <button type="button" className="btn btn--ghost btn--accounts member-chip" title="我的：额度、平台账号、退出登录"
@@ -877,11 +865,30 @@ export default function App() {
             <button type="button" className="btn btn--ghost btn--accounts" onClick={() => setMemberDialog({ mode: 'login' })} aria-haspopup="dialog">
               <IconUser size={14} /> 登录
             </button>
-          )) : (
-            <button type="button" className="btn btn--ghost btn--accounts" onClick={() => openSettings('accounts')} aria-haspopup="dialog">
-              <IconUser size={14} /> 账号
+          )) : null}
+          <MoreMenu footer={runId}>
+            <button type="button" role="menuitem" className="more-menu__item" onClick={() => setDocsOpen(true)} aria-haspopup="dialog">
+              <IconBook size={14} /> 文档
             </button>
-          )}
+            <button type="button" role="menuitem" className="more-menu__item" onClick={() => openSettings('model')} aria-haspopup="dialog" title="设置：模型、平台账号、本地运行">
+              <IconSettings size={14} /> 设置
+            </button>
+            {publicDemo ? null : (
+              <button type="button" role="menuitem" className="more-menu__item" onClick={() => openSettings('accounts')} aria-haspopup="dialog">
+                <IconUser size={14} /> 账号
+              </button>
+            )}
+            <button type="button" role="menuitem" className="more-menu__item btn--theme" data-keep-open onClick={(e) => cycleTheme(e.currentTarget)}
+              title={`主题：${THEME_LABEL[themeChoice]}（点击切换）`} aria-label={`主题：${THEME_LABEL[themeChoice]}`}>
+              <IconTheme size={14} /><span className="btn--theme__label">主题：{THEME_LABEL[themeChoice]}</span>
+            </button>
+            {stage === 'idle' && !mobile ? (
+              <button type="button" role="menuitemcheckbox" className="more-menu__item home-visual-toggle" data-keep-open
+                aria-checked={homeVisual === '3d'} onClick={() => selectHomeVisual(homeVisual === '3d' ? 'snake' : '3d')}>
+                首页动效：{homeVisual === '3d' ? '开' : '关'}
+              </button>
+            ) : null}
+          </MoreMenu>
           {stage !== 'idle' && !maskMounted ? <BackButton onClick={goBack} destination="首页" /> : null}
         </DockNav>
       </header>

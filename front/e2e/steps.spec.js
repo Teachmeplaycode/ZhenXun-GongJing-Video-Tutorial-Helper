@@ -1,7 +1,7 @@
 // Step cards (backend modules/steps.py): built on request in the workbench, each with its frame and
 // time; 「卡在这步」 starts a question about that step.
 import { test, expect } from '@playwright/test'
-import { MockApi, openBench } from './mock-api.js'
+import { MockApi, openBench, openMore } from './mock-api.js'
 
 const LINK = 'https://www.bilibili.com/video/BV1TEST00001'
 
@@ -28,7 +28,8 @@ test('steps: built when the tab opens, a card per step, 卡在这步 fills the q
   expect(Math.abs(box.width - 4 - shot.width * 0.25)).toBeLessThan(2)
   await expect(tab.locator('.step-card').nth(1).locator('.step-card__mark, .step-card__mark-label')).toHaveCount(0)
   // the comment section, matched to the steps
-  await tab.getByRole('button', { name: '读评论区' }).click()
+  await openMore(page, '步骤的更多操作')
+  await page.getByRole('menuitem', { name: /读评论区/ }).click()
   await expect(tab.locator('.steps-tab__voices')).toContainText('2 条说卡住了')
   const badge = tab.locator('.step-card').nth(1).locator('.step-card__voices')
   await expect(badge).toHaveText('1 人卡在这 · 1 个办法')
@@ -50,7 +51,8 @@ test('steps: 导入笔记 starts a note with the step cards as material', async 
   await openBench(page, '步骤')
   const tab = page.locator('.steps-tab')
   await expect(tab.locator('.step-card')).toHaveCount(2)
-  await tab.getByRole('button', { name: '导入笔记' }).click()
+  await openMore(page, '步骤的更多操作')
+  await page.getByRole('menuitem', { name: '导入笔记' }).click()
   const notes = page.locator('.notes-tab')
   await expect(notes).toBeVisible()
   await expect(notes.locator('.notes-tab__title')).toHaveText(/./, { timeout: 10_000 })

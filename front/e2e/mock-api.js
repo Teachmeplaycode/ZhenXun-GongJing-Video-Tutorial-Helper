@@ -105,6 +105,12 @@ export function replayAnswer() {
 }
 
 /** Open the workbench sidebar on a tab ('章节' | '反诈' | '科普' | '笔记'). */
+/** Open a 「更多」 menu (components/MoreMenu.jsx) unless it is open: the top bar's, or another by its label. */
+export async function openMore(page, label = '更多') {
+  const button = page.getByRole('button', { name: label, exact: true }).first()
+  if ((await button.getAttribute('aria-expanded')) !== 'true') await button.click()
+}
+
 export async function openBench(page, tab) {
   const handle = page.locator('.bench__handle')
   if ((await handle.getAttribute('aria-expanded')) !== 'true') await handle.click()
