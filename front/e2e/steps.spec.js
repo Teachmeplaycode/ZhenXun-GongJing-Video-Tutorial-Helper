@@ -18,6 +18,16 @@ test('steps: built on request, a card per step, 卡在这步 fills the question'
   await expect(tab.locator('.step-card')).toHaveCount(2)
   await expect(tab.locator('.step-card').first()).toContainText('数据验证')
   await expect(tab.locator('.step-card__time').nth(1)).toHaveText('00:40')
+  // the step's control, boxed on its keyframe (step.mark from backend modules/step_marks.py)
+  const first = tab.locator('.step-card').first()
+  await expect(first.locator('.step-card__mark-label')).toHaveText('图上框出：数据验证')
+  await expect(first.locator('.step-card__shot img')).toHaveAttribute('src', /\/frames\/1\.jpg$/)
+  const shot = await first.locator('.step-card__shot').boundingBox()
+  const box = await first.locator('.step-card__mark').boundingBox()
+  expect(Math.abs(box.x + 2 - (shot.x + shot.width * 0.5))).toBeLessThan(2) // the 16:9 picture fills the frame
+  expect(Math.abs(box.y + 2 - (shot.y + shot.height * 0.1))).toBeLessThan(2)
+  expect(Math.abs(box.width - 4 - shot.width * 0.25)).toBeLessThan(2)
+  await expect(tab.locator('.step-card').nth(1).locator('.step-card__mark, .step-card__mark-label')).toHaveCount(0)
   // the comment section, matched to the steps
   await tab.getByRole('button', { name: '读评论区' }).click()
   await expect(tab.locator('.steps-tab__voices')).toContainText('2 条说卡住了')

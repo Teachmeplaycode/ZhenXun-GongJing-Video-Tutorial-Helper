@@ -24,7 +24,9 @@ MAX_CHARS = 14000  # of timed text sent; a long tutorial keeps its lines evenly 
 
 PROMPT = ("你把视频整理成「步骤卡」，按视频里的先后顺序。第一行先写类型：类型|操作 或 类型|内容。"
           "只要视频在演示怎么操作软件、设备或做出某个东西，就是「操作」：列出观看者跟着做时必须亲手完成的操作，边讲边做的操作都要列出来，"
-          "动作以动词开头，写清点哪个菜单、按钮，或输入什么（例如：点「数据」选项卡里的「数据验证」）。"
+          "动作以动词开头，写清点哪个菜单、按钮，或输入什么（例如：点「数据」选项卡里的「数据验证」）；"
+          "动作里的菜单、选项卡、按钮、选项、窗口名称，一律照画面上的字原样放进「」，一个名称一对「」，"
+          "其他词不要加「」（这些名称会被拿去画面上找位置）。"
           "其他视频（讲解、评测、访谈、vlog、影视等）是「内容」：按内容推进列出每个环节，动作写这一段讲了什么、发生了什么"
           "（例如：对比两款耳机的降噪效果）。"
           "之后每步一行，格式：时间|动作|说明。时间写成 mm:ss，照抄材料里讲到或演示这一步的那一行的时间，不要写步骤序号。动作不超过 30 字；"
@@ -185,8 +187,9 @@ async def take_shots(root: Path, steps: list[dict], sharp: Sharp, at_once: int =
     await asyncio.gather(*(one(s) for s in steps))
 
 
-async def build(job, complete: Completer, sharp: Sharp | None = None) -> dict:
-    """Ask, parse, attach frames (and, with `sharp`, each step's own sharper picture), cache. A model
+async def build(job, complete: Completer, sharp: Sharp | None = None, recognize=None) -> dict:
+    """Ask, parse, attach frames (and, with `sharp`, each step's own sharper picture), box each step's
+    control on its picture (modules/step_marks.py; `recognize` stands in for the OCR), cache. A model
     failure raises; nothing usable is a done empty record."""
     lines = timed_lines(job.transcript.segments if job.transcript else [],
                         job.screentext.segments if job.screentext else [])
@@ -212,4 +215,8 @@ async def build(job, complete: Completer, sharp: Sharp | None = None) -> dict:
         return save(job.root, {"status": "empty", "steps": [], "message": "这段视频里读不出可以列成步骤的内容"})
     if sharp is not None:
         await take_shots(job.root, steps, sharp)
+    import asyncio
+
+    from . import step_marks  # it reads shot_path from here
+    await asyncio.to_thread(step_marks.apply, job, steps, recognize)
     return save(job.root, {"status": "done", "kind": kind, "steps": steps, "message": f"{len(steps)} 步"})

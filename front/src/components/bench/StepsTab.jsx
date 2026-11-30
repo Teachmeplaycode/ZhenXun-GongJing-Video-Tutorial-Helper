@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react'
-import { buildStepComments, buildSteps, getStepComments, getSteps, stepShotUrl } from '../../api/client'
+import { buildStepComments, buildSteps, getStepComments, getSteps, linkFrameUrl, stepShotUrl } from '../../api/client'
 import { fmtClock } from '../../lib/format'
 import { IconFilm } from '../Icons'
 import Working from '../Working'
@@ -10,6 +10,39 @@ import Working from '../Working'
 // 导入笔记 hands the cards to the notes tab as material for a note. 读评论区 matches the comments and danmaku to
 // the steps (backend modules/stuck.py): a card then says how many viewers got stuck there and what fixed it.
 const KIND = { stuck: '卡住', fix: '办法', version: '版本' }
+
+// A step's picture, with its control boxed when the backend found it (modules/step_marks.py: step.mark,
+// normalized to the picture it was found on — the step's own shot or, on: 'frame', its keyframe). A marked
+// picture is shown whole (contain, not the cards' cover crop, which would cut off a ribbon or menu bar at
+// the top of a 4:3 recording); the box is placed in the rectangle the picture fills, measured on load.
+function StepShot({ jobId, step }) {
+  const [fill, setFill] = useState(null) // the picture's rectangle in the frame, as fractions
+  const { mark } = step
+  const src = mark?.on === 'frame' ? linkFrameUrl(jobId, step.frame) : stepShotUrl(jobId, step)
+  const measure = (e) => {
+    const img = e.currentTarget
+    const frame = img.clientWidth / img.clientHeight
+    const picture = img.naturalWidth / img.naturalHeight
+    if (!frame || !picture) return
+    setFill(picture > frame ? { x: 0, y: (1 - frame / picture) / 2, w: 1, h: frame / picture }
+      : { x: (1 - picture / frame) / 2, y: 0, w: picture / frame, h: 1 })
+  }
+  if (step.frame == null && !step.shot) return <span />
+  if (!mark) return <img src={src} alt="" loading="lazy" />
+  const pct = (v) => `${(v * 100).toFixed(2)}%`
+  return (
+    <>
+      <img src={src} alt="" loading="lazy" onLoad={measure}
+        ref={(img) => { if (img?.complete && img.naturalWidth && !fill) measure({ currentTarget: img }) }} />
+      {fill ? (
+        <span className="step-card__mark" aria-hidden="true" style={{
+          left: pct(fill.x + mark.x * fill.w), top: pct(fill.y + mark.y * fill.h),
+          width: pct(mark.w * fill.w), height: pct(mark.h * fill.h),
+        }} />
+      ) : null}
+    </>
+  )
+}
 
 function Viewers({ group, onSeek }) {
   return (
@@ -106,12 +139,13 @@ export default function StepsTab({ video, onSeek = null, onStuck = null, onBusy 
           <ol className="steps-tab__list">
             {list.map((s) => (
               <li key={`${s.n}-${s.time}`} className="step-card">
-                <button type="button" className="step-card__shot" onClick={() => onSeek?.(s.time)} aria-label={`回到 ${fmtClock(s.time)}`}>
-                  {s.frame != null || s.shot ? <img src={stepShotUrl(jobId, s)} alt="" loading="lazy" /> : <span />}
+                <button type="button" className={`step-card__shot${s.mark ? ' step-card__shot--marked' : ''}`} onClick={() => onSeek?.(s.time)} aria-label={`回到 ${fmtClock(s.time)}`}>
+                  <StepShot jobId={jobId} step={s} />
                   <span className="step-card__no mono-sm">{String(s.n).padStart(2, '0')}</span>
                 </button>
                 <div className="step-card__body">
                   <strong>{s.action}</strong>
+                  {s.mark ? <span className="step-card__mark-label caption">图上框出：{s.mark.label}</span> : null}
                   {s.detail ? <span className="caption muted">{s.detail}</span> : null}
                   <span className="step-card__actions">
                     <button type="button" className="step-card__time mono-sm" onClick={() => onSeek?.(s.time)}>{fmtClock(s.time)}</button>

@@ -395,7 +395,8 @@ export class MockApi {
     if (m) {
       if (req.method() === 'POST') {
         this.steps = [
-          { n: 1, time: 12, action: '点「数据」选项卡里的「数据验证」', detail: '', frame: 1 },
+          { n: 1, time: 12, action: '点「数据」选项卡里的「数据验证」', detail: '', frame: 1,
+            mark: { label: '数据验证', on: 'frame', x: 0.5, y: 0.1, w: 0.25, h: 0.1 } }, // backend modules/step_marks.py
           { n: 2, time: 40.5, action: '把「允许」改成「序列」', detail: '来源选 A1:D1', frame: 3 },
         ]
       }
