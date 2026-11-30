@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test'
 import { fileURLToPath } from 'node:url'
-import { MockApi, replayAnswer, researchAnswer } from './mock-api.js'
+import { MockApi, replayAnswer, researchAnswer, openMore } from './mock-api.js'
 
 const LINK = 'https://www.bilibili.com/video/BV1TEST00001'
 
@@ -237,7 +237,8 @@ test('history reopens saved sessions, old and new answer formats', async ({ page
 
 test('accounts: scan a QR code to log in, the status updates', async ({ page }) => {
   const mock = await start(page)
-  await page.getByRole('button', { name: '账号' }).click()
+  await openMore(page)
+  await page.getByRole('menuitem', { name: '账号' }).click()
   const bili = page.locator('.account-card', { hasText: 'B 站' })
   await expect(bili.locator('.viz-stamp')).toHaveText('未登录')
   await expect(page.locator('.account-card', { hasText: '腾讯元宝' })).toContainText('来自 backend/.env')
@@ -269,8 +270,9 @@ test('the web demo has no platform logins', async ({ page }) => {
     mock.member = { name: '评委1', questions: { used: 0, limit: 10 }, imports: { used: 0, limit: 3 } }
     mock.linkError = { code: 'login_required', message: '解析视频号需要登录腾讯元宝：点右上角「账号」用微信扫码登录' }
   })
+  await openMore(page)
   await expect(page.locator('.btn--theme')).toBeVisible()
-  await expect(page.getByRole('button', { name: '账号', exact: true })).toHaveCount(0) // the shared logins; 平台账号 is one's own
+  await expect(page.getByRole('menuitem', { name: '账号', exact: true })).toHaveCount(0) // the shared logins; 平台账号 is one's own
   await expect(page.locator('.import-entry')).toContainText('支持 B 站、抖音、小红书、快手、视频号')
   await page.locator('.import-control__link').fill('https://weixin.qq.com/sph/AbCdEf')
   await page.locator('.import-control__submit').click()
@@ -321,7 +323,8 @@ test('the web demo greets a first visit with the mascot guide, once; 文档 can 
   await page.reload()
   await expect(page.locator('.import-control__link')).toBeVisible()
   await expect(guide).toHaveCount(0) // seen once: not again
-  await page.getByRole('button', { name: '文档' }).click()
+  await openMore(page)
+  await page.getByRole('menuitem', { name: '文档' }).click()
   const docs = page.getByRole('dialog', { name: '使用文档' })
   await expect(docs).toContainText('证据标签怎么看')
   if (process.env.GUIDE_SHOTS) await page.screenshot({ path: `${process.env.GUIDE_SHOTS}/docs.png` })
@@ -387,6 +390,7 @@ test('theme: follows the system, then light, then dark, and is remembered', asyn
   await page.emulateMedia({ colorScheme: 'dark' })
   await start(page)
   const html = page.locator('html')
+  await openMore(page)
   const button = page.locator('.btn--theme')
   await expect(html).toHaveAttribute('data-theme', 'dark') // system
   await button.click()

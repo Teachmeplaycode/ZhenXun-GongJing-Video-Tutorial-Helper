@@ -292,7 +292,8 @@ export default function Composer({ draft, setDraft, command = null, setCommand, 
             onClick={() => { setManualMenu(!menuOpen); setDismissed(menuOpen); setActive(0); setGhost(''); inputRef.current?.focus() }} title="常用任务">
             <IconSlash size={13} /> 命令
           </button>
-          <span className="composer__scope mono-sm">{scopeNote}</span>
+          {/* the scope first; what the video holds (sentences, captions…) on hover, to keep the row short */}
+          <span className="composer__scope mono-sm" title={scopeNote}>{String(scopeNote || '').split(' · ')[0]}</span>
           {running ? (
             <button type="button" className="btn btn--dark btn--icon" onClick={onStop} aria-label="停止" title="停止"><IconStop /></button>
           ) : (

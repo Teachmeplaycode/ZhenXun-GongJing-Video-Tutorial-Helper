@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { MockApi } from './mock-api.js'
+import { MockApi, openMore } from './mock-api.js'
 
 const KEY = 'gongjing.home-visual:v1'
 async function openHome(page) {
@@ -11,21 +11,23 @@ async function openHome(page) {
 
 test('desktop remembers the selected homepage visual across reloads', async ({ page }) => {
   await openHome(page)
-  const full = page.getByRole('button', { name: 'ON', exact: true })
-  const snake = page.getByRole('button', { name: 'OFF', exact: true })
-  await expect(full).toHaveAttribute('aria-pressed', 'true')
+  const toggle = page.getByRole('menuitemcheckbox', { name: /首页动效/ }) // 更多 → 首页动效 (was the ON/OFF switch)
+  await openMore(page)
+  await expect(toggle).toHaveAttribute('aria-checked', 'true')
   await expect(page.locator('.layer--sculpture .sculpture')).toHaveCount(1)
-  await snake.click()
-  await expect(snake).toHaveAttribute('aria-pressed', 'true')
+  await toggle.click()
+  await expect(toggle).toHaveAttribute('aria-checked', 'false')
   await expect(page.locator('.layer--sculpture .sculpture')).toHaveCount(0)
   await expect(page.locator('.home-companion--hero')).toBeVisible()
   await expect.poll(() => page.evaluate(key => localStorage.getItem(key), KEY)).toBe('snake')
   await page.reload()
-  await expect(snake).toHaveAttribute('aria-pressed', 'true')
+  await openMore(page)
+  await expect(toggle).toHaveAttribute('aria-checked', 'false')
   await expect(page.locator('.layer--sculpture .sculpture')).toHaveCount(0)
-  await full.click()
+  await toggle.click()
   await page.reload()
-  await expect(full).toHaveAttribute('aria-pressed', 'true')
+  await openMore(page)
+  await expect(toggle).toHaveAttribute('aria-checked', 'true')
   await expect(page.locator('.layer--sculpture .sculpture')).toHaveCount(1)
   await expect(page.locator('.home-companion:not(.home-companion--hero)')).toBeVisible()
 })
@@ -44,12 +46,14 @@ test('mobile centers the snake without replacing the saved desktop preference', 
   expect(hero.y + hero.height).toBeLessThanOrEqual(entry.y)
   expect(await page.evaluate(key => localStorage.getItem(key), KEY)).toBe('3d')
   await page.setViewportSize({ width: 1440, height: 960 })
-  await expect(page.getByRole('button', { name: 'ON', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await openMore(page)
+  await expect(page.getByRole('menuitemcheckbox', { name: /首页动效/ })).toHaveAttribute('aria-checked', 'true')
   await expect(page.locator('.layer--sculpture .sculpture')).toHaveCount(1)
-  await page.getByRole('button', { name: 'OFF', exact: true }).click()
+  await page.getByRole('menuitemcheckbox', { name: /首页动效/ }).click()
   await page.setViewportSize({ width: 390, height: 844 })
   await expect(page.locator('.home-companion--hero')).toBeVisible()
   await page.setViewportSize({ width: 1440, height: 960 })
-  await expect(page.getByRole('button', { name: 'OFF', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await openMore(page)
+  await expect(page.getByRole('menuitemcheckbox', { name: /首页动效/ })).toHaveAttribute('aria-checked', 'false')
   await expect(page.locator('.layer--sculpture .sculpture')).toHaveCount(0)
 })

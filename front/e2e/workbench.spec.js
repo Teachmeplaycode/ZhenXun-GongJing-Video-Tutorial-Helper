@@ -15,7 +15,15 @@ async function enterChat(page, setup) {
   return mock
 }
 
+test('the workbench starts open on a wide screen the first time, folded on a narrower one', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await enterChat(page)
+  await expect(page.locator('.bench__handle')).toHaveAttribute('aria-expanded', 'true')
+  await expect(page.getByRole('tab', { name: /章节/ })).toHaveAttribute('aria-selected', 'true') // not 步骤: showing it starts (and charges) the step cards
+})
+
 test('the workbench folds out from the right edge with its tabs, and remembers where it was', async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 800 })
   await enterChat(page)
   const handle = page.locator('.bench__handle')
   await expect(handle).toHaveAttribute('aria-expanded', 'false')

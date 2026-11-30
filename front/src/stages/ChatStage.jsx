@@ -40,7 +40,8 @@ export default function ChatStage({ active, video, frames, duration = null, onSe
   // The workbench sidebar: open or not and which tab, remembered across visits.
   const [bench, setBench] = useState(() => {
     try {
-      return { open: localStorage.getItem('bench.open') === '1', tab: localStorage.getItem('bench.tab') || 'chapters' }
+      const saved = localStorage.getItem('bench.open') // never chosen: open on a wide screen, where it fits beside the chat
+      return { open: saved === null ? window.innerWidth >= 1280 : saved === '1', tab: localStorage.getItem('bench.tab') || 'chapters' }
     } catch {
       return { open: false, tab: 'chapters' }
     }
@@ -308,13 +309,23 @@ export default function ChatStage({ active, video, frames, duration = null, onSe
                   <span>视频理解与事实核验</span>
                 </span>
               </div>
-              {pictures ? null : <div className="eyebrow">03 · 对话分析</div>}
               <h1 className="h1">{pictures ? '关于这组图片，你想知道什么？' : '关于这段视频，你想知道什么？'}</h1>
-              <p className="body-sm muted">
-                {pictures
-                  ? '默认理解全部图片；在左边把某几张「选作附件」，就只针对它们提问。'
-                  : '直接提问就会理解整段视频；可以在时间轴上选几帧，或附上你自己的截图（比如跟着教程卡住的地方）。输入框上方是为这个视频推荐的问题。'}
-              </p>
+              {pictures ? (
+                <p className="body-sm muted">默认理解全部图片；在左边把某几张「选作附件」，就只针对它们提问。</p>
+              ) : (
+                <div className="chat__starts" aria-label="可以从这里开始">
+                  {[
+                    ['ask', '直接提问', '在下面输入，回答会标出视频里的出处', () => document.querySelector('.composer__input')?.focus()],
+                    ['stuck', '卡住了，发截图', '附上你屏幕的截图，说出你在第几步、下一步点哪里', () => document.querySelector('.composer__pill--stuck, .composer [title^="附上图片"]')?.click()],
+                    ['steps', '看操作步骤', '按顺序列出每一步，配画面，自动检查漏步', () => setBenchTab('steps')],
+                    ['notes', '整理笔记', '图文笔记，可导出 Markdown、长图、PDF', () => setBenchTab('notes')],
+                  ].map(([key, title, note, go]) => (
+                    <button key={key} type="button" className="chat__start" data-start={key} onClick={go}>
+                      <strong>{title}</strong><span>{note}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
             </AnimatedContent>
           ) : (
             messages.map((m) => (

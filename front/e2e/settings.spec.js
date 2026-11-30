@@ -1,7 +1,7 @@
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, expect } from '@playwright/test'
-import { MockApi } from './mock-api.js'
+import { MockApi, openMore } from './mock-api.js'
 
 const SETTINGS_BTN = 'button[title="设置：模型、平台账号、本地运行"]'
 
@@ -15,6 +15,7 @@ async function start(page) {
 
 test('设置按钮打开面板，有三个 tab', async ({ page }) => {
   await start(page)
+  await openMore(page)
   await page.locator(SETTINGS_BTN).click()
   await expect(page.locator('.settings-panel')).toBeVisible()
   for (const label of ['模型与 API', '平台账号', '本地运行']) {
@@ -24,6 +25,7 @@ test('设置按钮打开面板，有三个 tab', async ({ page }) => {
 
 test('模型 tab 显示字段并保存', async ({ page }) => {
   const mock = await start(page)
+  await openMore(page)
   await page.locator(SETTINGS_BTN).click()
   await expect(page.locator('.settings-field__code', { hasText: 'LLM_MODEL' })).toBeVisible()
   await page.locator('#set-LLM_MODEL').fill('deepseek-chat')
@@ -36,6 +38,7 @@ test('模型 tab 显示字段并保存', async ({ page }) => {
 
 test('账号 tab 显示平台账号', async ({ page }) => {
   await start(page)
+  await openMore(page)
   await page.locator(SETTINGS_BTN).click()
   await page.locator('.settings-tab', { hasText: '平台账号' }).click()
   await expect(page.locator('.account-card__name', { hasText: 'B 站' })).toBeVisible()
@@ -43,6 +46,7 @@ test('账号 tab 显示平台账号', async ({ page }) => {
 
 test('密钥已配置显示状态，输入新值保存', async ({ page }) => {
   const mock = await start(page)
+  await openMore(page)
   await page.locator(SETTINGS_BTN).click()
   await expect(page.locator('#set-LLM_API_KEY')).toHaveAttribute('placeholder', /已配置/)
   await page.locator('#set-LLM_API_KEY').fill('sk-new')
@@ -55,6 +59,7 @@ test('密钥已配置显示状态，输入新值保存', async ({ page }) => {
 test('保存失败显示错误反馈', async ({ page }) => {
   const mock = await start(page)
   mock.settingsError = '模型名不能为空'
+  await openMore(page)
   await page.locator(SETTINGS_BTN).click()
   await page.locator('#set-LLM_MODEL').fill('x')
   await page.locator('.settings-actions .btn--dark').click()
@@ -63,6 +68,7 @@ test('保存失败显示错误反馈', async ({ page }) => {
 
 test('Escape 关闭面板', async ({ page }) => {
   await start(page)
+  await openMore(page)
   await page.locator(SETTINGS_BTN).click()
   await expect(page.locator('.settings-panel')).toBeVisible()
   await page.keyboard.press('Escape')
@@ -72,16 +78,19 @@ test('Escape 关闭面板', async ({ page }) => {
 
 test('关闭后丢弃未保存密钥和 Cookie，焦点回到入口', async ({ page }) => {
   await start(page)
+  await openMore(page)
   await page.locator(SETTINGS_BTN).click()
   await page.locator('#set-LLM_API_KEY').fill('unsubmitted-test-secret')
   await page.keyboard.press('Escape')
-  await expect(page.locator(SETTINGS_BTN)).toBeFocused()
+  await expect(page.locator('.btn--more').first()).toBeFocused() // back to 「更多」, which opened it
+  await openMore(page)
   await page.locator(SETTINGS_BTN).click()
   await expect(page.locator('#set-LLM_API_KEY')).toHaveValue('')
   await page.getByRole('tab', { name: '平台账号' }).click()
   await page.getByRole('button', { name: '手动粘贴 Cookie' }).first().click()
   await page.locator('.paste-cookie textarea').fill('SESSDATA=unsubmitted-test-cookie')
   await page.keyboard.press('Escape')
+  await openMore(page)
   await page.locator(SETTINGS_BTN).click()
   await page.getByRole('tab', { name: '平台账号' }).click()
   await expect(page.locator('.paste-cookie')).toHaveCount(0)
@@ -91,6 +100,7 @@ test('关闭后丢弃未保存密钥和 Cookie，焦点回到入口', async ({ p
 
 test('清除本地密钥和保存后重新打开', async ({ page }) => {
   const mock = await start(page)
+  await openMore(page)
   await page.locator(SETTINGS_BTN).click()
   await page.locator('#set-LLM_API_KEY').fill('test-local-key')
   await page.locator('.settings-actions button').click()
@@ -100,6 +110,7 @@ test('清除本地密钥和保存后重新打开', async ({ page }) => {
   await expect(page.locator('#set-LLM_API_KEY')).toHaveAttribute('placeholder', '未配置')
   expect(mock.requests.filter((r) => r.method === 'PUT' && r.path === '/api/settings').at(-1).body.clear).toContain('LLM_API_KEY')
   await page.keyboard.press('Escape')
+  await openMore(page)
   await page.locator(SETTINGS_BTN).click()
   await expect(page.locator('#set-LLM_API_KEY')).toHaveAttribute('placeholder', '未配置')
 })
@@ -112,6 +123,7 @@ test('关闭设置取消二维码会话，包括迟到的创建响应', async ({
     await held
     await route.fulfill({ json: { id: 'late-login', state: 'waiting', qr: 'data:image/png;base64,', expires_in: 120 } })
   })
+  await openMore(page)
   await page.locator(SETTINGS_BTN).click()
   await page.getByRole('tab', { name: '平台账号' }).click()
   const sent = page.waitForRequest((req) => req.url().endsWith('/api/accounts/bilibili/login'))
@@ -125,6 +137,7 @@ test('关闭设置取消二维码会话，包括迟到的创建响应', async ({
 test('公开站点不显示服务端配置，键盘可以切换分类', async ({ page }) => {
   const mock = await start(page)
   mock.publicDemo = true
+  await openMore(page)
   await page.locator(SETTINGS_BTN).click()
   await expect(page.locator('.settings-readonly')).toContainText('模型由站点管理')
   await expect(page.locator('#set-LLM_API_KEY')).toHaveCount(0)
@@ -146,7 +159,8 @@ for (const [width, theme] of [[1440, 'light'], [360, 'light'], [360, 'dark']]) {
     await page.addInitScript((value) => localStorage.setItem('gongjing.theme', value), theme)
     await start(page)
     await expect(page).toHaveTitle(/帧寻|Gong|井/i)
-    await page.locator(SETTINGS_BTN).click()
+    await openMore(page)
+  await page.locator(SETTINGS_BTN).click()
     await expect(page.locator('#set-LLM_MODEL')).toBeVisible()
     await expect(page.locator('vite-error-overlay')).toHaveCount(0)
     expect(await page.locator('.settings-panel').evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
@@ -160,12 +174,13 @@ test.describe('设置面板正常动画', () => {
   test.use({ reducedMotion: 'no-preference' })
   test('打开后焦点进入面板并在关闭时归还入口', async ({ page }) => {
     await start(page)
-    await page.locator(SETTINGS_BTN).click()
+    await openMore(page)
+  await page.locator(SETTINGS_BTN).click()
     const close = page.getByRole('dialog', { name: '设置', exact: true }).getByRole('button', { name: '关闭', exact: true })
     await expect(close).toBeFocused()
     await page.keyboard.press('Tab')
     await expect(page.getByRole('tab', { name: '模型与 API' })).toBeFocused()
     await page.keyboard.press('Escape')
-    await expect(page.locator(SETTINGS_BTN)).toBeFocused()
+    await expect(page.locator('.btn--more').first()).toBeFocused() // back to 「更多」, which opened it
   })
 })
