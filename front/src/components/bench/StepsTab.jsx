@@ -3,6 +3,7 @@ import { buildStepComments, buildSteps, getStepComments, getSteps, linkFrameUrl,
 import { fmtClock } from '../../lib/format'
 import { IconFilm } from '../Icons'
 import Working from '../Working'
+import StepsReview from './StepsReview'
 
 // Step cards (backend modules/steps.py): for a tutorial what it has you do, for any other video how its
 // content moves on (kind 'content'), in order, each at its second with the frame from that moment. A
@@ -136,6 +137,7 @@ export default function StepsTab({ video, onSeek = null, onStuck = null, onBusy 
               </button>
             ) : null}
           </div>}
+          {content ? null : <StepsReview jobId={jobId} steps={list} onSeek={onSeek} />}
           <ol className="steps-tab__list">
             {list.map((s) => (
               <li key={`${s.n}-${s.time}`} className="step-card">
