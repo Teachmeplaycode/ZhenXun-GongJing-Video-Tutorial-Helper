@@ -12,9 +12,11 @@ def red_sample() -> str:
     def chunk(kind, data):
         return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
 
+    # Qwen-VL and other picture services enforce minimum image dimensions.
+    size = 128
     image = b"\x89PNG\r\n\x1a\n"
-    image += chunk(b"IHDR", struct.pack(">IIBBBBB", 8, 8, 8, 2, 0, 0, 0))
-    image += chunk(b"IDAT", zlib.compress((b"\x00" + b"\xff\x00\x00" * 8) * 8))
+    image += chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0))
+    image += chunk(b"IDAT", zlib.compress((b"\x00" + b"\xff\x00\x00" * size) * size))
     image += chunk(b"IEND", b"")
     return "data:image/png;base64," + base64.b64encode(image).decode("ascii")
 

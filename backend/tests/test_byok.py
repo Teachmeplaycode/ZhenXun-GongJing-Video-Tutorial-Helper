@@ -78,7 +78,7 @@ def test_independent_vision_routes_and_reuses_descriptions():
         def respond(request):
             body = json.loads(request.content)
             seen.append((role, body))
-            return sse({"content": '["画面文字：你好"]' if role == "vision" else "Answer"})
+            return sse({"content": '画面文字：你好' if role == "vision" else "Answer"})
         return respond
 
     async def run():
