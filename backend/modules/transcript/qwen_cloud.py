@@ -62,13 +62,17 @@ async def recognize(client, download, url, model, options):
             if status in {"PENDING", "RUNNING"}:
                 await asyncio.sleep(POLL_SECONDS)
                 continue
+            seconds = (data.get("usage") or {}).get("seconds")
+            # Model Studio reports a completed no-speech analysis as a special FAILED task.
+            if status == "FAILED" and (output.get("code") or data.get("code")) == "SUCCESS_WITH_NO_VALID_FRAGMENT":
+                return {"transcripts": []}, seconds
             if status != "SUCCEEDED":
                 raise QwenCloudError("千问转写任务失败或已失效")
             url = (output.get("result") or {}).get("transcription_url")
             if not isinstance(url, str) or not url.startswith(("https://", "http://")):
                 raise QwenCloudError("千问没有返回可下载的识别结果")
             result = read_json(await download.get(url), "下载")
-            return result, (data.get("usage") or {}).get("seconds")
+            return result, seconds
 
 
 async def transcribe(wav: Path, config: dict[str, str]) -> list[dict]:

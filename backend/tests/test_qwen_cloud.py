@@ -61,6 +61,20 @@ def test_upstream_errors_are_actionable_and_do_not_echo_secrets(stage, monkeypat
     asyncio.run(run())
 
 
+def test_no_speech_status_yields_an_empty_result():
+    def serve(request):
+        output = ({"task_id": "sample"} if request.method == "POST"
+                  else {"task_status": "FAILED", "code": "SUCCESS_WITH_NO_VALID_FRAGMENT"})
+        return httpx.Response(200, json={"output": output})
+
+    async def run():
+        async with httpx.AsyncClient(base_url=qwen_cloud.BASE, transport=httpx.MockTransport(serve)) as client:
+            result, seconds = await qwen_cloud.recognize(client, client, "oss://demo", qwen_cloud.MODEL, {})
+            assert result == {"transcripts": []} and seconds is None
+
+    asyncio.run(run())
+
+
 def test_parts_shift_and_clean_timestamps(tmp_path, monkeypatch):
     wav = tmp_path / "input.wav"
     monkeypatch.setattr(qwen_cloud.paraformer, "pieces", lambda path, _: [(11, path), (0, path)])
