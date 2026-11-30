@@ -90,6 +90,18 @@ def asr(seconds: float) -> None:
     record("asr", seconds / 3600 * _floats("ASR_PRICE_PER_HOUR", "0.288")[0], seconds)
 
 
+def qwen_asr(seconds: float, base: str, model: str) -> None:
+    # Verified per-hour rates for Qwen3 ASR Filetrans. Other models can have different billing units.
+    default = "0"
+    if model == "qwen3-asr-flash-filetrans":
+        host = base.split("//", 1)[-1].split("/", 1)[0].lower()
+        if host == "dashscope.aliyuncs.com" or host.endswith(".cn-beijing.maas.aliyuncs.com"):
+            default = "0.792"
+        elif host == "dashscope-intl.aliyuncs.com" or host.endswith(".ap-southeast-1.maas.aliyuncs.com"):
+            default = "0.936"
+    record("qwen_asr", seconds / 3600 * _floats("QWEN_ASR_PRICE_PER_HOUR", default)[0], seconds)
+
+
 def total(day: str | None = None) -> dict:
     """{yuan, by kind: {yuan, units, calls}} for a day (today by default)."""
     if not _on():

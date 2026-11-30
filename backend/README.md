@@ -294,3 +294,13 @@ B 站自带字幕匿名拿不到（字幕列表为空或要求登录），所以
 4. 参照 `tests/test_bilibili.py`，用 `httpx.MockTransport` 写不联网的测试。
 
 抽帧、缺帧、补抓和前端界面都不需要改动。
+
+### 千问云端转写
+
+在「设置 → 本地运行」选择「千问云端」并填写对应地域的千问转写 API Key，等同于 `ASR_BACKEND=qwen-cloud` 和 `QWEN_API_KEY`。默认模型为 `qwen3-asr-flash-filetrans`，默认服务为北京的 `https://dashscope.aliyuncs.com`。新加坡使用 `https://dashscope-intl.aliyuncs.com` 和对应地域的密钥。也可以将 `QWEN_ASR_BASE` 指向官方工作空间域名。
+
+选择云端会上传压缩后的音轨。转写使用异步 REST 接口，以 `file_url` 提交单个文件，按模型任务轮询并下载含时间戳的结果。临时音频 URL 有效期为 48 小时，结果链接有效期为 24 小时。两个有效期描述链接的使用期限，平台数据保留规则以服务条款为准。长音频在停顿附近切分，每次任务最多同时处理四段。
+
+千问平台文档使用 DashScope 协议。这里单独保存 `QWEN_API_KEY`，按实际端点和地域选择密钥。默认的本机转写及 Paraformer 配置可继续使用。默认模型参考价为北京 0.792 元／小时、新加坡 0.936 元／小时，对应服务返回的计费秒数。可用 `QWEN_ASR_PRICE_PER_HOUR` 覆盖。
+
+[千问异步接口](https://platform.qianwenai.com/docs/api-reference/speech-recognition/qwen-asr/dashscope-async) · [阿里云接入文档](https://help.aliyun.com/en/model-studio/qwen-asr-api-reference) · [官方模型价格和限额](https://help.aliyun.com/en/model-studio/qwen3-asr-flash-filetrans)

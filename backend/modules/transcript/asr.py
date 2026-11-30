@@ -50,6 +50,10 @@ def backend_name(config: dict[str, str] | None = None) -> str:
 def available() -> bool:
     config = settings()
     backend = backend_name(config)
+    if backend == "qwen-cloud":
+        from . import qwen_cloud
+
+        return bool(qwen_cloud.key(config))
     if backend == "paraformer":
         from . import paraformer
 
@@ -134,7 +138,27 @@ def _local_whisper() -> bool:
 
 async def transcribe(path: Path) -> list[Segment]:
     config = settings()
-    if backend_name(config) == "paraformer":
+    backend = backend_name(config)
+    if backend == "qwen-cloud":
+        from . import qwen_cloud
+
+        try:
+            return clean(await qwen_cloud.transcribe(path, config))
+        except qwen_cloud.QwenCloudError as exc:
+            if _local_whisper():
+                config["ASR_BACKEND"] = "faster-whisper"
+            elif sys.platform == "darwin":
+                config["ASR_BACKEND"] = "mlx"
+                try:
+                    import mlx_whisper  # noqa: F401
+                except ImportError:
+                    raise exc from None
+            else:
+                raise
+            from modules import log
+
+            log.event("asr.fallback", source=backend, error=str(exc))
+    elif backend == "paraformer":
         from . import paraformer
 
         try:  # a cloud call: no need to queue behind the lock

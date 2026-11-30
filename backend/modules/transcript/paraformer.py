@@ -85,7 +85,7 @@ def segments(result: dict) -> list[dict]:
 async def _upload(client: httpx.AsyncClient, path: Path, model: str) -> str:
     r = await client.get("/api/v1/uploads", params={"action": "getPolicy", "model": model})
     if r.status_code != 200:
-        raise ParaformerError(f"上传凭证获取失败（HTTP {r.status_code}）：{r.text[:200]}")
+        raise ParaformerError(f"上传凭证获取失败（HTTP {r.status_code}）")
     policy = r.json()["data"]
     object_key = f"{policy['upload_dir']}/{path.name}"
     form = {"OSSAccessKeyId": policy["oss_access_key_id"], "Signature": policy["signature"], "policy": policy["policy"],
