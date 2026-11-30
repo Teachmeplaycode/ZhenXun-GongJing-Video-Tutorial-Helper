@@ -20,7 +20,7 @@ from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
-from modules import accounts, archive, backup, blender, clip, compare, log, members, playback, recipe, recipe_revise, recipe_script, spend, steps, steps_review, stuck, visitors
+from modules import accounts, archive, backup, blender, clip, compare, log, members, playback, recipe, recipe_revise, recipe_script, spend, steps, steps_pipeline, steps_review, stuck, visitors
 from modules.blender import check as blender_check
 from modules.chapters.router import ChapterService
 from modules.suggest import SuggestService
@@ -951,6 +951,74 @@ async def build_steps_review(job_id: str):
         reviewing.discard(job.id)
     log.event("steps.review", job_id=job.id, status=record["status"], issues=len(record["issues"]))
     return record
+
+
+auto_runs: dict[str, steps_pipeline.Run] = {}
+auto_tasks: dict[str, asyncio.Task] = {}
+
+
+def auto_state(job: FrameJob) -> dict:
+    run = auto_runs.get(job.id)
+    cards = steps.load(job.root)
+    review = steps_review.current(job.root, (cards or {}).get("steps") or [])
+    return {"run": run.public() if run else {"stage": "idle", "label": ""},
+            "steps": cards or {"status": "none", "steps": [], "message": ""},
+            "review": review or {"status": "none", "issues": [], "message": ""}}
+
+
+@app.get("/api/link-jobs/{job_id}/steps/auto")
+async def job_steps_auto(job_id: str):
+    """Where the automatic step cards are (modules/steps_pipeline.py), with the cards and check so far."""
+    return auto_state(get_job(job_id))
+
+
+@app.post("/api/link-jobs/{job_id}/steps/auto")
+async def start_steps_auto(job_id: str):
+    """Queue the cards → boxes → check run; nothing new while one runs. Counts as one question when cards
+    have to be made; remaking cards built on half the material, or only checking them, is free."""
+    job = own_job(job_id)
+    if (task := auto_tasks.get(job.id)) and not task.done():
+        return auto_state(job)
+    cards = steps.load(job.root)
+    if steps_pipeline.complete_cards(cards, job) and (cards.get("kind") == "content" or (
+            (steps_review.current(job.root, cards["steps"]) or {}).get("status") == "done")):
+        auto_runs[job.id] = steps_pipeline.Run(stage="done", message=cards.get("message", ""))
+        return auto_state(job)
+    if not cards or cards.get("status") != "done":
+        member_service.charge("questions")
+    try:
+        client = get_llm()
+    except LLMError as err:
+        raise HTTPException(503, err.message) from err
+
+    async def complete(messages, tokens=4096):
+        with exact():
+            return "".join([d async for d in client.stream(messages, Usage(), max_tokens=tokens)])
+
+    async def build(j):
+        steps_building.add(j.id)
+        try:
+            record = await steps.build(j, complete, sharp=AgentTools(j).sharp)
+        finally:
+            steps_building.discard(j.id)
+        log.event("steps", job_id=j.id, status=record["status"], count=len(record["steps"]), auto=True)
+        return record
+
+    async def review(j, cards_):
+        reviewing.add(j.id)
+        try:
+            record = await steps_review.build(j, cards_, lambda m: complete(m, 2000))
+        finally:
+            reviewing.discard(j.id)
+        log.event("steps.review", job_id=j.id, status=record["status"], issues=len(record["issues"]), auto=True)
+        return record
+
+    run = auto_runs[job.id] = steps_pipeline.Run()
+    task = asyncio.create_task(steps_pipeline.run(job, run, build, review))
+    auto_tasks[job.id] = task
+    tasks.add(task)
+    task.add_done_callback(tasks.discard)
+    return auto_state(job)
 
 
 stuck_building: set[str] = set()

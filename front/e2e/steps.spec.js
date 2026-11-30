@@ -5,7 +5,7 @@ import { MockApi, openBench } from './mock-api.js'
 
 const LINK = 'https://www.bilibili.com/video/BV1TEST00001'
 
-test('steps: built on request, a card per step, 卡在这步 fills the question', async ({ page }) => {
+test('steps: built when the tab opens, a card per step, 卡在这步 fills the question', async ({ page }) => {
   await new MockApi(page).install()
   await page.goto('/')
   await page.locator('.import-control__link').fill(LINK)
@@ -13,8 +13,7 @@ test('steps: built on request, a card per step, 卡在这步 fills the question'
   await page.locator('.btn--next:not(.btn--early)').click({ timeout: 30_000 })
   await openBench(page, '步骤')
   const tab = page.locator('.steps-tab')
-  await expect(tab.getByRole('heading', { name: '整理步骤' })).toBeVisible()
-  await tab.getByRole('button', { name: '整理步骤' }).click()
+  // opening the tab is enough: no button (backend modules/steps_pipeline.py)
   await expect(tab.locator('.step-card')).toHaveCount(2)
   await expect(tab.locator('.step-card').first()).toContainText('数据验证')
   await expect(tab.locator('.step-card__time').nth(1)).toHaveText('00:40')
@@ -50,7 +49,6 @@ test('steps: 导入笔记 starts a note with the step cards as material', async 
   await page.locator('.btn--next:not(.btn--early)').click({ timeout: 30_000 })
   await openBench(page, '步骤')
   const tab = page.locator('.steps-tab')
-  await tab.getByRole('button', { name: '整理步骤' }).click()
   await expect(tab.locator('.step-card')).toHaveCount(2)
   await tab.getByRole('button', { name: '导入笔记' }).click()
   const notes = page.locator('.notes-tab')
@@ -58,4 +56,37 @@ test('steps: 导入笔记 starts a note with the step cards as material', async 
   await expect(notes.locator('.notes-tab__title')).toHaveText(/./, { timeout: 10_000 })
   expect(api.notesAsked).toMatchObject({ source: 'video', use_steps: true })
   await expect(notes.locator('.notes-source__steps')).toContainText('2 张步骤卡')
+})
+
+test('steps: while the video is still being read they wait, then come by themselves', async ({ page }) => {
+  const api = new MockApi(page)
+  api.autoQueue = 2 // two answers still waiting for the screen text
+  await api.install()
+  await page.goto('/')
+  await page.locator('.import-control__link').fill(LINK)
+  await page.locator('.import-control__submit').click()
+  await page.locator('.btn--next:not(.btn--early)').click({ timeout: 30_000 })
+  await openBench(page, '步骤')
+  const tab = page.locator('.steps-tab')
+  const progress = tab.locator('.steps-progress')
+  await expect(progress).toContainText('画面文字还在进行，读完后自动开始')
+  await expect(progress.locator('li[data-state="now"]')).toHaveText('等视频解析完')
+  await expect(tab.locator('.step-card')).toHaveCount(2, { timeout: 15_000 }) // no click, no reload
+  await expect(tab.locator('.steps-review')).toContainText('可能漏了 1 步 · 1 处缺参数')
+  expect(api.autoAsked).toBe(1)
+})
+
+test('steps: nothing is built until the steps tab is shown (it costs a question)', async ({ page }) => {
+  const api = new MockApi(page)
+  await api.install()
+  await page.goto('/')
+  await page.locator('.import-control__link').fill(LINK)
+  await page.locator('.import-control__submit').click()
+  await page.locator('.btn--next:not(.btn--early)').click({ timeout: 30_000 })
+  await openBench(page, '章节')
+  await page.waitForTimeout(1500)
+  expect(api.autoAsked).toBeUndefined()
+  await page.getByRole('tab', { name: '步骤' }).click()
+  await expect(page.locator('.steps-tab .step-card')).toHaveCount(2)
+  expect(api.autoAsked).toBe(1)
 })

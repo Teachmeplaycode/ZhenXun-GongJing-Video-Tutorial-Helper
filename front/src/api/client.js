@@ -180,6 +180,10 @@ export const buildStepComments = (jobId) => linkRequest(`/api/link-jobs/${jobId}
 export const getStepsReview = (jobId, { signal } = {}) => linkRequest(`/api/link-jobs/${jobId}/steps/review`, { signal })
 /** Check the cards (one model call, counted as a question); resolves to the same shape. */
 export const buildStepsReview = (jobId) => linkRequest(`/api/link-jobs/${jobId}/steps/review`, { method: 'POST' })
+/** The automatic step cards (backend modules/steps_pipeline.py): { run: { stage: idle | queued | steps | review | done | failed, label, waiting, rebuilt, message }, steps, review }. */
+export const getStepsAuto = (jobId, { signal } = {}) => linkRequest(`/api/link-jobs/${jobId}/steps/auto`, { signal })
+/** Start it (nothing new while it runs; counts as a question only when cards have to be made); same shape. */
+export const startStepsAuto = (jobId, { signal } = {}) => linkRequest(`/api/link-jobs/${jobId}/steps/auto`, { method: 'POST', signal })
 /** Videos the platform recommends beside this one (Bilibili): { status, items: [{ url, title, author, duration, views, cover, imported }] }. */
 export const getRelated = (jobId, { signal } = {}) => linkRequest(`/api/link-jobs/${jobId}/related`, { signal })
 /** The 抄作业 node graph (backend modules/recipe.py): { status, trees, version_notes, unsure, tips, layout, editable }. */

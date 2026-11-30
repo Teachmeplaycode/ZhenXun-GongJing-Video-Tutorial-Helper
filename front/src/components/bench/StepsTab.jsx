@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react'
-import { buildStepComments, buildSteps, getStepComments, getSteps, linkFrameUrl, stepShotUrl } from '../../api/client'
+import React, { useEffect, useRef, useState } from 'react'
+import { buildStepComments, buildSteps, getStepComments, getStepsAuto, linkFrameUrl, startStepsAuto, stepShotUrl } from '../../api/client'
 import { fmtClock } from '../../lib/format'
 import { IconFilm } from '../Icons'
 import Working from '../Working'
@@ -65,23 +65,78 @@ function Viewers({ group, onSeek }) {
     </ul>
   )
 }
+// The automatic run (backend modules/steps_pipeline.py): waiting for the video to be read, cards, check.
+const RUNNING = new Set(['queued', 'steps', 'review'])
+const PHASES = [['queued', '等视频解析完'], ['steps', '整理步骤、框控件'], ['review', '检查漏步和缺参数']]
+const READING = { frames: '抽帧', transcript: '语音转写', screentext: '画面文字' }
+
+function Progress({ run }) {
+  const at = PHASES.findIndex(([stage]) => stage === run.stage)
+  const waiting = Object.keys(run.waiting || {}).map((k) => READING[k] || k)
+  return (
+    <div className="steps-progress" role="status" aria-live="polite">
+      <ol>
+        {PHASES.map(([stage, label], i) => (
+          <li key={stage} data-state={i < at ? 'done' : i === at ? 'now' : 'next'}>{label}</li>
+        ))}
+      </ol>
+      <span className="caption muted">
+        {run.stage === 'queued'
+          ? `${waiting.length ? `${waiting.join('、')}还在进行，` : ''}读完后自动开始，不用刷新，切到别处也会继续。`
+          : run.stage === 'steps' ? '读整段语音和画面文字，一直整理到视频结尾，再在每一步的画面上找要点的控件。'
+            : '对照视频检查有没有漏掉的步骤、缺的参数。'}
+      </span>
+    </div>
+  )
+}
+
 export default function StepsTab({ video, onSeek = null, onStuck = null, onBusy = null, onToNotes = null }) {
   const jobId = video?.jobId
   const [state, setState] = useState(null)
+  const [review, setReview] = useState(null) // the cards' check, as the automatic run leaves it
+  const [run, setRun] = useState(null) // { stage, label, waiting, rebuilt, message }
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [voices, setVoices] = useState(null) // getStepComments() answer
   const [reading, setReading] = useState(false)
   const [open, setOpen] = useState(null) // the step whose viewers' words are unfolded
+  const [attempt, setAttempt] = useState(0) // a retry after a failed run starts it again
+  const root = useRef(null)
+  const [seen, setSeen] = useState(false) // the tab has been on screen: bench panels stay mounted while hidden
 
+  useEffect(() => {
+    const el = root.current
+    if (!el || seen || typeof IntersectionObserver === 'undefined') return undefined
+    const watch = new IntersectionObserver((entries) => { if (entries.some((e) => e.isIntersecting)) setSeen(true) })
+    watch.observe(el)
+    return () => watch.disconnect()
+  }, [seen, jobId])
+  useEffect(() => { setSeen(false) }, [jobId])
+
+  // Showing the tab starts the run (nothing new if it's already going or done) and follows it until done:
+  // no button to press, no page to refresh. Hidden, it only reads what is there (a run costs a question).
   useEffect(() => {
     if (!jobId) return undefined
     const ctrl = new AbortController()
-    const fail = (err) => { if (err.name !== 'AbortError') setError(err.message) }
-    getSteps(jobId, { signal: ctrl.signal }).then(setState).catch(fail)
+    let timer = null
+    const take = (answer) => {
+      setRun(answer.run)
+      setState(answer.steps)
+      setReview(answer.review)
+      if (RUNNING.has(answer.run?.stage)) timer = setTimeout(follow, 2000)
+    }
+    const follow = () => getStepsAuto(jobId, { signal: ctrl.signal }).then(take).catch(() => { if (!ctrl.signal.aborted) timer = setTimeout(follow, 5000) })
+    if (!seen) follow()
+    else {
+      startStepsAuto(jobId, { signal: ctrl.signal }).then(take).catch((err) => {
+        if (err.name === 'AbortError') return
+        setError(err.message)
+        follow()
+      })
+    }
     getStepComments(jobId, { signal: ctrl.signal }).then(setVoices).catch(() => {})
-    return () => ctrl.abort()
-  }, [jobId])
+    return () => { ctrl.abort(); clearTimeout(timer) }
+  }, [jobId, attempt, seen])
 
   const readComments = async () => {
     setReading(true)
@@ -94,7 +149,7 @@ export default function StepsTab({ video, onSeek = null, onStuck = null, onBusy 
       setReading(false)
     }
   }
-  const working = busy || state?.status === 'running' || reading
+  const working = busy || state?.status === 'running' || RUNNING.has(run?.stage) || reading
   useEffect(() => { onBusy?.(working) }, [working]) // eslint-disable-line react-hooks/exhaustive-deps
   const groups = voices?.status === 'done' ? voices.groups || [] : []
   const groupOf = (n) => groups.find((g) => g.step === n)
@@ -115,9 +170,9 @@ export default function StepsTab({ video, onSeek = null, onStuck = null, onBusy 
   if (!jobId) return <p className="bench__note muted">导入视频后可以整理操作步骤。</p>
   const list = state?.status === 'done' ? state.steps || [] : []
   const content = state?.kind === 'content'
-  const running = busy || state?.status === 'running'
+  const running = busy || state?.status === 'running' || run?.stage === 'steps'
   return (
-    <div className="steps-tab">
+    <div className="steps-tab" ref={root}>
       {list.length ? (
         <>
           <header className="steps-tab__head">
@@ -127,6 +182,8 @@ export default function StepsTab({ video, onSeek = null, onStuck = null, onBusy 
           </header>
           {reading ? <div className="steps-tab__working"><Working label="正在读评论区和弹幕" hint="读热门评论和弹幕，对到每一步上，一般 20–40 秒。" /></div> : null}
           {busy ? <div className="steps-tab__working"><Working label="正在重新整理步骤" hint="读整段语音和画面文字，一直整理到视频结尾，长视频要一两分钟。" /></div> : null}
+          {!busy && RUNNING.has(run?.stage) ? <Progress run={run} /> : null}
+          {run?.rebuilt && run.stage === 'done' ? <p className="caption muted steps-tab__note">视频的画面文字后来才读完，步骤已按完整材料重新整理。</p> : null}
           {content ? null : <div className="steps-tab__voices">
             {voices?.status === 'done' || voices?.status === 'empty' || voices?.status === 'unavailable'
               ? <span className="caption muted">{voices.message}</span>
@@ -137,7 +194,7 @@ export default function StepsTab({ video, onSeek = null, onStuck = null, onBusy 
               </button>
             ) : null}
           </div>}
-          {content ? null : <StepsReview jobId={jobId} steps={list} onSeek={onSeek} />}
+          {content ? null : <StepsReview jobId={jobId} steps={list} onSeek={onSeek} review={review} />}
           <ol className="steps-tab__list">
             {list.map((s) => (
               <li key={`${s.n}-${s.time}`} className="step-card">
@@ -172,7 +229,7 @@ export default function StepsTab({ video, onSeek = null, onStuck = null, onBusy 
           <button type="button" className="link-btn steps-tab__redo" onClick={start} disabled={running}>{running ? '整理中…' : '重新整理'}</button>
         </>
       ) : (
-        running ? (
+        RUNNING.has(run?.stage) ? <Progress run={run} /> : busy ? (
           <div className="steps-tab__working">
             <Working label="正在整理步骤" hint="读整段语音和画面文字，从开头到结尾按顺序列出每一步。一般 10–60 秒，视频越长越久；切到别的页也会继续。" />
           </div>
@@ -181,8 +238,9 @@ export default function StepsTab({ video, onSeek = null, onStuck = null, onBusy 
           <h3>整理步骤</h3>
           <p className="body-sm muted">把视频按顺序列成步骤卡：教程写清每一步点哪里、填什么，其他视频写清每一段讲了什么、发生了什么。每张卡配上那一刻的画面，点时间就回到原视频那一秒，也可以导入笔记。</p>
           {state?.status === 'empty' ? <p className="caption muted">{state.message}</p> : null}
-          <button type="button" className="btn btn--dark" onClick={start} disabled={running}>{running ? '整理中…' : state?.status === 'empty' ? '再试一次' : '整理步骤'}</button>
-          <p className="caption muted">算一次提问，大约十几秒。</p>
+          {run?.stage === 'failed' ? <p className="caption muted">没有整理完：{run.message}</p> : null}
+          <button type="button" className="btn btn--dark" onClick={() => setAttempt((n) => n + 1)}>{run?.stage === 'failed' || state?.status === 'empty' ? '再试一次' : '整理步骤'}</button>
+          <p className="caption muted">打开这一页就会自动整理，算一次提问。</p>
         </div>
       )}
       {error ? <p className="bench__error">{error}</p> : null}
