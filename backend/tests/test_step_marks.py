@@ -67,6 +67,15 @@ def test_a_containing_line_counts_only_where_the_name_is_a_word_of_its_own():
     assert step_marks.locate([line("页面布局 插入页面布局 插入")], "插入") is not None  # a later place stands alone
 
 
+def test_a_burned_in_subtitle_is_not_a_control():
+    # WD02 step 12 (2026-11-30): the subtitle named the menu item, low on the picture in big letters
+    subtitle = line("然后点这个下面 定义新的多级列表", x=0.3, y=0.94, w=0.5, h=0.06)
+    menu = line("定义新的多级列表（D）...", x=0.5, y=0.7, w=0.1, h=0.02, confidence=0.5)
+    assert step_marks.locate([subtitle], "定义新的多级列表") is None
+    assert step_marks.locate([subtitle, menu], "定义新的多级列表")["y"] == 0.7
+    assert step_marks.locate([line("确定", y=0.85, h=0.02)], "确定") is not None  # a dialog's button down there
+
+
 def test_a_single_character_only_matches_a_line_of_its_own():
     assert step_marks.locate([line("插入图片")], "图") is None
     assert step_marks.locate([line("图")], "图") is not None

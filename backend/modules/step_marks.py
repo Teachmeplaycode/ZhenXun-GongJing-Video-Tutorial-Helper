@@ -9,7 +9,8 @@ already on disk are read.
 A line reading exactly the name is a button or tab with that label. When none does, a line containing
 the name as a word of its own counts: a ribbon read as one line (「设计 方方格子 DIY工具箱」), a label with
 a shortcut (「编号之后（M）：」). Where the name runs into other letters or sits in quotes it is part of a
-sentence about it — the tutorial's burned-in subtitle (「这里有“标题 3”样式」, 「把“设置所有级别”点开」),
+sentence about it — the tutorial's burned-in subtitle (also dropped outright when low and big, as
+subtitles are; 「然后点这个下面 定义新的多级列表」 would otherwise pass as a word) (「这里有“标题 3”样式」, 「把“设置所有级别”点开」),
 a window title (「…自动多级列表.docx」, read on a small keyframe as 「多级列表.docx」 alone: a name followed
 by a file extension is a file), the dialog's prose — and doesn't count. The word is cut out of
 the line by its characters' share of the line's width (a Chinese character counts twice a Latin one).
@@ -33,6 +34,10 @@ QUOTED = re.compile(r"「([^」]+)」|『([^』]+)』|“([^”]+)”")
 MIN_CONFIDENCE = 0.3
 TOO_MANY = 3  # this many places with the name: can't tell which one is meant
 MIN_PART = 2  # a name shorter than this (normalized) only matches a line reading exactly it
+# Burned-in subtitles sit low and big: on WD02, EX01 and PP02 (2026-11-30) they were 0.049–0.069 of the
+# picture's height at y 0.87–0.97, while a dialog's or status bar's text down there was 0.013–0.024 tall.
+SUBTITLE_Y = 0.8
+SUBTITLE_H = 0.035
 QUOTES = set("“”‘’「」『』\"'")  # a name in quotes is being talked about, not shown as a control
 
 Recognize = Callable[[str], list]  # path → [ocr.Line]
@@ -91,7 +96,8 @@ def locate(lines: list, label: str) -> dict | None:
     wanted = normalize(label)
     if not wanted:
         return None
-    usable = [ln for ln in lines if ln.confidence >= MIN_CONFIDENCE and ln.w > 0 and ln.h > 0]
+    usable = [ln for ln in lines if ln.confidence >= MIN_CONFIDENCE and ln.w > 0 and ln.h > 0
+              and not (ln.center_y > SUBTITLE_Y and ln.h > SUBTITLE_H)]
     found = [ln for ln in usable if normalize(ln.text) == wanted]
     if not found and len(wanted) >= MIN_PART:
         found = [ln for ln in usable if _part(ln, wanted)]
