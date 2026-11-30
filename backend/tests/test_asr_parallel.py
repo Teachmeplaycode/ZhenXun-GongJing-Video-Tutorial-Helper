@@ -36,14 +36,14 @@ def test_cuts_fall_in_the_quiet_near_each_boundary():
 
 def test_parts_are_recognized_together_and_their_times_shifted(tmp_path, monkeypatch):
     wav = write(tmp_path / "a.wav", tone_with_gaps(400, []))
-    monkeypatch.setattr(paraformer, "key", lambda: "k")
+    monkeypatch.setenv("DASHSCOPE_API_KEY", "k")
     monkeypatch.setattr(paraformer, "squeeze", lambda p, out: (out.write_bytes(b"opus"), out)[1])
     running, peak = [0], [0]
 
-    async def upload(client, path):
+    async def upload(client, path, model):
         return f"oss://{path.stem}"
 
-    async def recognize(client, url):
+    async def recognize(client, url, model):
         running[0] += 1
         peak[0] = max(peak[0], running[0])
         await asyncio.sleep(0.05)

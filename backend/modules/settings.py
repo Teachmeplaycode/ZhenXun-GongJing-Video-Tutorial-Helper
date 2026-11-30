@@ -58,6 +58,16 @@ def settings() -> dict[str, str]:
             **os.environ, **(overlay.get() or {})}
 
 
+def settings_int(name: str, default: int, *, minimum: int, config: dict[str, str] | None = None) -> int:
+    if config is None:
+        config = settings()
+    try:
+        value = int(config.get(name, str(default)))
+    except ValueError:
+        return default
+    return max(minimum, value)
+
+
 def read_local() -> dict[str, str]:
     """Just the Settings-panel file, for the API to report what it holds."""
     return read_env_file(LOCAL_FILE)

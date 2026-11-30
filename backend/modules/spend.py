@@ -15,7 +15,7 @@ desktop app spends nothing against a cap.
 """
 from __future__ import annotations
 
-import os
+import math
 import sqlite3
 import threading
 from datetime import datetime, timedelta, timezone
@@ -23,6 +23,8 @@ from pathlib import Path
 from typing import Callable
 
 from fastapi import HTTPException
+
+from .settings import settings
 
 BEIJING = timezone(timedelta(hours=8))
 _path: Callable[[], Path] | None = None
@@ -42,9 +44,12 @@ def use(path: Callable[[], Path]) -> None:
 
 def _floats(name: str, default: str) -> list[float]:
     try:
-        return [float(x) for x in (os.environ.get(name) or default).split(",")]
+        values = [float(x) for x in (settings().get(name) or default).split(",")]
+        if all(math.isfinite(value) and value >= 0 for value in values):
+            return values
     except ValueError:
-        return [float(x) for x in default.split(",")]
+        pass
+    return [float(x) for x in default.split(",")]
 
 
 def budget() -> float:

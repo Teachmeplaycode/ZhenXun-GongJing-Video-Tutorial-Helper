@@ -26,12 +26,12 @@ def test_a_failed_cloud_call_falls_back_to_the_local_model(tmp_path, monkeypatch
     monkeypatch.setenv("ASR_BACKEND", "paraformer")
     monkeypatch.setenv("DASHSCOPE_API_KEY", "k")
 
-    async def boom(path):
+    async def boom(path, *, config):
         raise paraformer.ParaformerError("识别失败")
 
     monkeypatch.setattr(paraformer, "transcribe", boom)
     monkeypatch.setattr(asr, "_local_whisper", lambda: True)
-    monkeypatch.setattr(asr, "_run", lambda path: [asr.Segment(0, 1, "本地")])
+    monkeypatch.setattr(asr, "_run", lambda path, config: [asr.Segment(0, 1, "本地")])
     assert asyncio.run(asr.transcribe(tmp_path / "a.wav"))[0].text == "本地"
     assert asr.available()
 
@@ -39,7 +39,7 @@ def test_a_failed_cloud_call_falls_back_to_the_local_model(tmp_path, monkeypatch
 def test_the_cloud_result_is_cleaned_like_the_local_one(tmp_path, monkeypatch):
     monkeypatch.setenv("ASR_BACKEND", "paraformer")
 
-    async def fine(path):
+    async def fine(path, *, config):
         return [{"start": 0, "end": 1, "text": " 你好 "}, {"start": 1, "end": 2, "text": ""}]
 
     monkeypatch.setattr(paraformer, "transcribe", fine)
