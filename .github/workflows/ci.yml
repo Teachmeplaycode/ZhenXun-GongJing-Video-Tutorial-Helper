@@ -1,8 +1,9 @@
 # Every pull request and every push to main runs the backend tests (pytest) and the UI tests
-# (Playwright against the in-browser mock backend). Both run on Ubuntu: macOS runners cost 10x the
+# (Playwright against the in-browser mock backend), plus a smoke test of the production image.
+# These jobs run on Ubuntu: macOS runners cost 10x the
 # minutes of a private repo, and the Mac-only pieces (mlx-whisper, Vision OCR) are platform-gated
 # dependencies whose tests skip elsewhere. No secrets are needed: no test calls a model or a platform.
-# A push to main that passes both deploys to linyi.work/ZhenXun (the deploy job, deploy/linyi/receive.sh).
+# A push to main that passes these checks deploys to linyi.work/ZhenXun (the deploy job, deploy/linyi/receive.sh).
 name: CI
 
 on:
@@ -29,25 +30,27 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Install ffmpeg
-        # A static build straight from GitHub releases (retried), apt only as a fallback: apt has taken
-        # 8–20 minutes on a slow mirror, and the setup-ffmpeg action fails when its upstream readme does.
-        timeout-minutes: 8
+        # A retained monthly BtbN release. The checksum covers the exact binary archive used for tests.
+        timeout-minutes: 4
         run: |
-          url=https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz
-          if curl -fsSL --retry 4 --retry-delay 5 -o /tmp/ffmpeg.tar.xz "$url" && tar -xf /tmp/ffmpeg.tar.xz -C /tmp; then
-            sudo cp /tmp/ffmpeg-master-latest-linux64-gpl/bin/ffmpeg /tmp/ffmpeg-master-latest-linux64-gpl/bin/ffprobe /usr/local/bin/
-          else
-            sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends ffmpeg
-          fi
+          archive=ffmpeg-N-128227-g4811625b5f-linux64-gpl
+          url="https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-10-31-12-59/$archive.tar.xz"
+          curl -fsSL --retry 4 --retry-delay 5 -o /tmp/ffmpeg.tar.xz "$url"
+          echo '67929be39bbb696f41d3295686597a439aeac902f61d82be660ccc1453c1fdfb  /tmp/ffmpeg.tar.xz' | sha256sum -c -
+          tar -xf /tmp/ffmpeg.tar.xz -C /tmp
+          sudo install "/tmp/$archive/bin/"{ffmpeg,ffprobe} /usr/local/bin/
           ffmpeg -version | head -1
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
         with:
+          version: '0.12.9'
           enable-cache: true
           cache-dependency-glob: backend/uv.lock
-      - name: Install dependencies
-        run: uv sync --frozen --python 3.12
+      - name: Install locked Linux ASR and OCR dependencies
+        run: uv sync --frozen --python 3.12 --extra cloud
+      - name: Verify native imports
+        run: .venv/bin/python -c "import faster_whisper, rapidocr_onnxruntime, cv2"
       - name: Run tests
-        run: uv run pytest -q
+        run: .venv/bin/python -m pytest -q
 
   frontend:
     name: Frontend (build + Playwright)
@@ -125,9 +128,31 @@ jobs:
           backend/.venv/Scripts/python.exe scripts/local_launcher_smoke.py
           exit $LASTEXITCODE
 
+  docker-smoke:
+    name: Production image (build + smoke)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - name: Build production image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: deploy/linyi/Dockerfile
+          load: true
+          tags: zhenxun:ci
+          build-args: |
+            BASE_PATH=/ZhenXun
+            APP_VERSION=${{ github.sha }}
+          cache-from: type=gha,scope=zhenxun-production
+          cache-to: type=gha,scope=zhenxun-production,mode=max,ignore-error=true
+      - name: Exercise the image without network or secrets
+        run: bash deploy/linyi/ci-smoke.sh zhenxun:ci "$GITHUB_SHA"
+
   deploy:
     name: Deploy (linyi.work/ZhenXun)
-    needs: [backend, frontend]
+    needs: [backend, frontend, docker-smoke]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 20
