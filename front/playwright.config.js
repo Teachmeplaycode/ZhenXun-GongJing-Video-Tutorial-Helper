@@ -1,7 +1,7 @@
 import { defineConfig, devices } from '@playwright/test'
 
 // End-to-end tests of the UI against an in-browser mock backend (e2e/mock-api.js): offline and free.
-// The dev server gets its own port so it never collides with ./dev.sh on 5173.
+// The preview server gets its own port so it never collides with ./dev.sh on 5173.
 const PORT = 5199
 
 export default defineConfig({
@@ -24,7 +24,8 @@ export default defineConfig({
   },
   projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'], viewport: { width: 1440, height: 960 } } }],
   webServer: {
-    command: 'npm run dev --silent',
+    // A built preview avoids dependency optimization reloading the import form during a test.
+    command: `npm run build --silent && npm run preview --silent -- --port ${PORT} --strictPort`,
     url: `http://localhost:${PORT}`,
     // /api never reaches a real backend: the mock answers in the page. 抄作业 is off in builds; its tests still run.
     env: { WEB_PORT: String(PORT), API_PORT: '9', VITE_RECIPE: '1' },
