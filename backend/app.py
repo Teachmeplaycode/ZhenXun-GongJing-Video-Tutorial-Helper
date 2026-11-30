@@ -26,7 +26,7 @@ from modules.chapters.router import ChapterService
 from modules.suggest import SuggestService
 from modules.complete import CompleteService
 from modules.notes.router import NotesService
-from modules.agent import browser, locate, run_agent
+from modules.agent import browser, locate, run_agent, web as agent_web
 from modules.agent.commands import CommandKey, compose_question
 from modules.agent.evidence import with_evidence
 from modules.agent.tools import AgentTools, TRACE_NAMES
@@ -1738,7 +1738,7 @@ async def get_settings(request: Request):
         return {"groups": [], "values": {}, "public": True, "readonly": True}
     local_config.local_only(request)
     return {"groups": SETTINGS_GROUPS, "values": local_config.view(),
-            "public": False, "readonly": False}
+            "public": False, "readonly": False, "search_providers": agent_web.configured_search(all_settings())[0]}
 
 
 @app.put("/api/settings")
@@ -1762,7 +1762,9 @@ async def update_settings(body: SettingsUpdate, request: Request):
         after = all_settings()
         if any(before.get(name) != after.get(name) for name in _LLM_CLIENT_FIELDS):
             reset_llm()
-    return {"values": local_config.view(), "vision": all_settings().get("VISION_MODE", "same").strip().lower() != "off"}
+    config = all_settings()
+    return {"values": local_config.view(), "vision": config.get("VISION_MODE", "same").strip().lower() != "off",
+            "search_providers": agent_web.configured_search(config)[0]}
 
 
 def model_settings_access(request: Request, role: str) -> str:

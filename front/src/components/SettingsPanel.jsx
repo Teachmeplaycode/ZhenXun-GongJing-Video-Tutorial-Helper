@@ -7,6 +7,7 @@ import { useStaggeredDrawer } from './SessionList'
 
 const SOURCE_LABEL = { local: '设置面板', environment: '环境变量', env: 'backend/.env', accounts: '扫码登录', overlay: '本次请求' }
 const CHECK_LABELS = { connection: '连接', stream: '流式回复', usage: '用量', vision: '看图', tools: '工具调用', reasoning: '推理字段' }
+const SEARCH_LABELS = { deepseek: 'DeepSeek', searxng: 'SearXNG', tavily: 'Tavily', ddgs: 'ddgs' }
 const BASIC_MODEL = ['PROVIDER', 'PRESET', 'BASE_URL', 'MODEL', 'API_KEY', 'REUSE_KEY']
 const TABS = [
   { id: 'model', label: '模型与 API' },
@@ -85,6 +86,7 @@ function SettingsContent({ initialTab, accountFocus, onClose, publicDemo, onMode
   const [busy, setBusy] = useState(false)
   const [saved, setSaved] = useState(false)
   const [diagnostics, setDiagnostics] = useState({})
+  const [searchProviders, setSearchProviders] = useState([])
   const [probing, setProbing] = useState('')
   const probeRequest = useRef(null)
 
@@ -109,6 +111,7 @@ function SettingsContent({ initialTab, accountFocus, onClose, publicDemo, onMode
   const apply = useCallback((data) => {
     if (data.groups) setGroups(data.groups)
     setValues(data.values || {})
+    setSearchProviders(data.search_providers || [])
     const initial = {}
     for (const [name, meta] of Object.entries(data.values || {})) if ('value' in meta) initial[name] = meta.value ?? ''
     setForm(initial)
@@ -283,6 +286,9 @@ function SettingsContent({ initialTab, accountFocus, onClose, publicDemo, onMode
               {form.VISION_MODE === 'off' ? <p className="mono-sm muted">仅使用语音转写和画面文字。截图问答和浏览器查证不可用。</p> : null}
               {diagnostics.text?.checks?.vision?.ok === false && (!form.VISION_MODE || form.VISION_MODE === 'same')
                 ? <p role="status">可配置独立视觉模型，或切换到仅文字模式。</p> : null}
+              {diagnostics.text?.checks?.tools?.ok === false
+                ? <p role="status">保存测试结果后，问答会关闭这个模型的工具调用。</p> : null}
+              {searchProviders.length ? <p className="mono-sm muted">联网搜索顺序 {searchProviders.map((id) => SEARCH_LABELS[id]).join(' → ')}</p> : null}
               <ul className="settings-fields">{activeGroup.fields.filter((f) => !/^(LLM|VISION)_/.test(f.name)).map((f) => drawField(f))}</ul>
             </>
           ) : activeGroup ? <ul className="settings-fields">{activeGroup.fields.map((f) => drawField(f))}</ul> : null}

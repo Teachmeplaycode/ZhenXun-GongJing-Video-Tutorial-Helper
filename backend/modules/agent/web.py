@@ -186,18 +186,22 @@ async def _deepseek(query: str, limit: int, key: str, client: httpx.AsyncClient,
     return out
 
 
-async def search(query: str, limit: int = 8, freshness: str = "", *, client: httpx.AsyncClient | None = None) -> list[SearchResult]:
-    """Try SEARCH_PROVIDERS in order (default deepseek, searxng, tavily, ddgs), skipping those without
-    configuration; the first one that returns results wins, a failure moves on to the next."""
-    config = settings()
+def configured_search(config: dict) -> tuple[list[str], dict[str, str]]:
     keyed = {
         "searxng": setting(config, "SEARXNG_URL").rstrip("/"),
         "tavily": setting(config, "TAVILY_API_KEY", "Tavily_API_KEY", "TAVILY_API"),
         "deepseek": deepseek_key(config),
         "ddgs": "builtin",
     }
-    providers = [p.strip().lower() for p in config.get("SEARCH_PROVIDERS", DEFAULT_PROVIDERS).split(",")]
-    providers = [p for p in providers if keyed.get(p)]
+    order = [p.strip().lower() for p in config.get("SEARCH_PROVIDERS", DEFAULT_PROVIDERS).split(",")]
+    return [p for p in order if keyed.get(p)], keyed
+
+
+async def search(query: str, limit: int = 8, freshness: str = "", *, client: httpx.AsyncClient | None = None) -> list[SearchResult]:
+    """Try SEARCH_PROVIDERS in order (default deepseek, searxng, tavily, ddgs), skipping those without
+    configuration; the first one that returns results wins, a failure moves on to the next."""
+    config = settings()
+    providers, keyed = configured_search(config)
     own = client is None
     client = client or httpx.AsyncClient(timeout=20, headers=HEADERS, trust_env=False)
     failures = []
