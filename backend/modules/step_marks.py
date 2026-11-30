@@ -6,11 +6,15 @@ the viewer has to click, so names are tried from the last back, each first on th
 picture (steps/NN.jpg) and then on its nearest keyframe; the first one found is the mark. Only pictures
 already on disk are read.
 
-A line reading exactly the name is a button or tab with that label; a line merely containing it is
-usually a sentence about it (「请选择放置数据透视表的位置」), so containing lines are only looked at when no
-line reads exactly the name, and are cut to the name's characters by their share of the line's width
-(a Chinese character counts twice a Latin one). Among a few places the surest read wins; three or more
-can't be told apart and are left unmarked: no box beats a wrong box.
+A line reading exactly the name is a button or tab with that label. When none does, a line containing
+the name as a word of its own counts: a ribbon read as one line (「设计 方方格子 DIY工具箱」), a label with
+a shortcut (「编号之后（M）：」). Where the name runs into other letters or sits in quotes it is part of a
+sentence about it — the tutorial's burned-in subtitle (「这里有“标题 3”样式」, 「把“设置所有级别”点开」),
+a window title (「…自动多级列表.docx」, read on a small keyframe as 「多级列表.docx」 alone: a name followed
+by a file extension is a file), the dialog's prose — and doesn't count. The word is cut out of
+the line by its characters' share of the line's width (a Chinese character counts twice a Latin one).
+Among a few places the surest read wins; three or more can't be told apart and are left unmarked: no box
+beats a wrong box.
 The mark is {label, on: "shot" | "frame", x, y, w, h}, normalized 0–1 to that picture, top-left origin.
 """
 from __future__ import annotations
@@ -29,6 +33,7 @@ QUOTED = re.compile(r"「([^」]+)」|『([^』]+)』|“([^”]+)”")
 MIN_CONFIDENCE = 0.3
 TOO_MANY = 3  # this many places with the name: can't tell which one is meant
 MIN_PART = 2  # a name shorter than this (normalized) only matches a line reading exactly it
+QUOTES = set("“”‘’「」『』\"'")  # a name in quotes is being talked about, not shown as a control
 
 Recognize = Callable[[str], list]  # path → [ocr.Line]
 
@@ -51,14 +56,30 @@ def _width(c: str) -> int:
     return 2 if unicodedata.east_asian_width(c) in ("W", "F") else 1
 
 
+def _apart(chars: list[str], i: int) -> bool:
+    """Whether the character at i leaves a word before or after it alone: the line's edge, a space or a
+    mark like 、 （ + — but not a quote, and not another letter or digit."""
+    if not 0 <= i < len(chars):
+        return True
+    c = chars[i]
+    return c not in QUOTES and (c.isspace() or unicodedata.category(c)[0] in "PSZ")
+
+
 def _part(line, wanted: str) -> dict | None:
-    """The box of `wanted` inside `line`, cut by the characters' share of the line's width."""
+    """The box of `wanted` inside `line` when it stands there as a word of its own, cut by the characters'
+    share of the line's width; None when it isn't there or runs into the words around it."""
     chars = [c for c in unicodedata.normalize("NFKC", line.text).lower()]
     kept = [i for i, c in enumerate(chars) if _kept(c)]
-    start = "".join(chars[i] for i in kept).find(wanted)
+    text = "".join(chars[i] for i in kept)
+    start = text.find(wanted)
+    while start >= 0:
+        first, last = kept[start], kept[start + len(wanted) - 1]
+        named = "".join(chars[last + 1:last + 3])  # 「多级列表.docx」: a file's name, not a control
+        if _apart(chars, first - 1) and _apart(chars, last + 1) and not re.fullmatch(r"\.[a-z]", named):
+            break
+        start = text.find(wanted, start + 1)
     if start < 0:
         return None
-    first, last = kept[start], kept[start + len(wanted) - 1]
     widths = [_width(c) for c in chars]
     total = sum(widths) or 1
     before, inside = sum(widths[:first]), sum(widths[first:last + 1])
@@ -73,7 +94,7 @@ def locate(lines: list, label: str) -> dict | None:
     usable = [ln for ln in lines if ln.confidence >= MIN_CONFIDENCE and ln.w > 0 and ln.h > 0]
     found = [ln for ln in usable if normalize(ln.text) == wanted]
     if not found and len(wanted) >= MIN_PART:
-        found = [ln for ln in usable if wanted in normalize(ln.text)]
+        found = [ln for ln in usable if _part(ln, wanted)]
     if not found or len(found) >= TOO_MANY:
         return None
     best = max(found, key=lambda ln: ln.confidence)

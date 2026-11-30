@@ -54,6 +54,19 @@ def test_a_button_beats_sentences_that_mention_it():
     assert step_marks.locate(lines, "数据透视表")["x"] == 0.004
 
 
+def test_a_containing_line_counts_only_where_the_name_is_a_word_of_its_own():
+    # all read by Vision off EX01 / WD02 (2026-11-30)
+    assert step_marks.locate([line("设计 方方格子 DIY工具箱！＞")], "设计") is not None  # a ribbon read as one line
+    assert step_marks.locate([line("分类汇总、总计、报表布局、空行")], "报表布局") is not None
+    assert step_marks.locate([line("编号之后（M）：")], "编号之后") is not None  # a label with its shortcut
+    assert step_marks.locate([line("員1这里有“标题 37样式")], "标题3") is None  # a burned-in subtitle
+    assert step_marks.locate([line("把“没置所有级别”点开")], "所有级别") is None
+    assert step_marks.locate([line("手动多级编号怎么转为自动多级列表.docx-兼容性模式")], "多级列表") is None
+    assert step_marks.locate([line("多级列表.docx•兼容饪模式、")], "多级列表") is None  # a file's name
+    assert step_marks.locate([line("插入页面布局 公式")], "插入") is None  # run together: can't tell
+    assert step_marks.locate([line("页面布局 插入页面布局 插入")], "插入") is not None  # a later place stands alone
+
+
 def test_a_single_character_only_matches_a_line_of_its_own():
     assert step_marks.locate([line("插入图片")], "图") is None
     assert step_marks.locate([line("图")], "图") is not None
