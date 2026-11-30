@@ -23,6 +23,9 @@ def test_legacy_and_preset_resolution():
     old = LLMConfig.from_env({"DEEPSEEK_API_KEY": "fixture-only"})
     assert (old.provider, old.preset, old.model) == ("openai", "deepseek", "deepseek-flash")
     assert config().base_url == "https://api.openai.com/v1"
+    legacy_custom = LLMConfig.from_env({"LLM_BASE_URL": "https://legacy.test/v1", "LLM_API_KEY": "fixture-only"})
+    assert legacy_custom.model == "deepseek-flash" and not legacy_custom.deepseek_protocol
+    assert config(LLM_PRESET="deepseek", LLM_BASE_URL="https://trusted.test/v1").deepseek_protocol
     with pytest.raises(LLMError, match="模型名"):
         config(LLM_MODEL="")
 

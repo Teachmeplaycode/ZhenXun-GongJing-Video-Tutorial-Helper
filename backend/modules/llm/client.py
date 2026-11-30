@@ -147,7 +147,11 @@ class LLMConfig:
             key = text.api_key
         if not key and (preset not in KEYLESS or urlsplit(base).hostname not in {"localhost", "127.0.0.1", "::1"}):
             raise LLMError("no_api_key", "未配置模型密钥，请在设置中填写 API Key")
-        return cls(base, model, key, provider="openai", preset=preset, max_tokens_param=tokens,
+        protocol_preset = preset
+        if preset == "deepseek" and not value("PRESET") and urlsplit(base).hostname != "api.deepseek.com":
+            # Existing legacy configs could point the DeepSeek-named protocol at another provider.
+            protocol_preset = "custom"
+        return cls(base, model, key, provider="openai", preset=protocol_preset, max_tokens_param=tokens,
                    send_temperature=value("SEND_TEMPERATURE", "on").lower() != "off",
                    stream_usage=value("STREAM_USAGE", "on").lower() != "off",
                    thinking_mode=thinking_mode, auth_style=auth_style, headers=headers, params=query,
