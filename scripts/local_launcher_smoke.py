@@ -84,12 +84,13 @@ def main():
                 job = response.json()
                 job_id = job.get('job_id') or job.get('id')
                 assert job_id, 'upload did not return an ID'
+                from modules.cv_compat import imread
+
+                frames = tmp / '中文 数据目录' / 'jobs' / job_id
                 deadline = time.monotonic() + 45
                 while time.monotonic() < deadline:
-                    pictures = list((tmp / '中文 数据目录' / 'jobs' / job_id).rglob('*.jpg'))
-                    if pictures:
-                        from modules.cv_compat import imread
-                        assert imread(pictures[0]) is not None
+                    # ffmpeg can create a JPEG before it has finished writing it.
+                    if any(imread(picture) is not None for picture in frames.rglob('*.jpg')):
                         break
                     time.sleep(.3)
                 else:
@@ -145,4 +146,5 @@ def main():
 
 
 if __name__ == '__main__':
+    sys.stdout.reconfigure(errors='backslashreplace')
     main()
