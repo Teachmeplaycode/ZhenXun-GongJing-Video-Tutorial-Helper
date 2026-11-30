@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { IconArrowRight, IconClose, IconFilm, IconImage, IconLink, IconUpload, IconChevron } from '../components/Icons'
-import { linkFrameUrl, looksLikeLink } from '../api/client'
+import { checkCompare, linkFrameUrl, looksLikeLink } from '../api/client'
 import { extractLinks } from '../lib/links'
 import { normalizeOcrMode } from '../lib/ocrMode'
 import { fmtBytes, fmtClock } from '../lib/format'
@@ -24,6 +24,16 @@ const loadSampling = () => {
   }
 }
 
+// Three ways in, each said plainly: one tutorial; one with a question that is asked as soon as it's read;
+// several tutorials of the same task, compared step by step — checked first that they are the same task
+// (backend modules/compare_check.py), since a table of two unrelated videos says nothing.
+const USAGES = [
+  { key: 'one', title: '看一个教程', note: '导入后随时提问、看步骤、做笔记' },
+  { key: 'ask', title: '带着问题看', note: '先写问题，导入完直接回答并标出处' },
+  { key: 'compare', title: '对比同类教程', note: '2–5 个讲同一件事的教程逐步对照' },
+]
+const LABELS = '甲乙丙丁戊'
+
 // slideRef: the glass slide; the sculpture refracts through it and the upload screen grows out of it.
 // externalError: a failure reported by App after the import screen was left (e.g. link resolution).
 export default function ImportPanel({ showMascot = false, active = true, onStart, slideRef, externalError = '', onClearError, onShowAccounts, publicDemo = false, samples = [], onOpenSample = null }) {
@@ -32,6 +42,10 @@ export default function ImportPanel({ showMascot = false, active = true, onStart
   const [file, setFile] = useState(null)
   const [link, setLink] = useState('')
   const [task, setTask] = useState('')
+  const [usage, setUsage] = useState('one') // USAGES
+  const [check, setCheck] = useState(null) // checkCompare() answer for the links pasted to compare
+  const [checking, setChecking] = useState(false)
+  const [override, setOverride] = useState(false) // compare anyway, though they aren't the same task
   const [sampling, setSamplingState] = useState(loadSampling) // preset + overrides, remembered for next time
   const [panel, setPanel] = useState(null) // the one open option under the slide: 'task' | 'sampling'
   const setSampling = (next) => {
@@ -103,6 +117,25 @@ export default function ImportPanel({ showMascot = false, active = true, onStart
   }, [link, typing])
   const isLink = entry === 'link' && looksLikeLink(link)
   const links = entry === 'link' ? extractLinks(link) : []
+  const linksKey = links.join('\n')
+  useEffect(() => { setCheck(null); setOverride(false) }, [linksKey])
+  useEffect(() => { // compare: titles and the same-task check, once the pasting pauses
+    if (usage !== 'compare' || links.length < 2 || links.length > MAX_LINKS) return undefined
+    const ctrl = new AbortController()
+    const t = setTimeout(() => {
+      setChecking(true)
+      checkCompare(links, { signal: ctrl.signal }).then(setCheck).catch(() => {}).finally(() => setChecking(false))
+    }, 800)
+    return () => { clearTimeout(t); ctrl.abort(); setChecking(false) }
+  }, [usage, linksKey]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (usage === 'ask') setPanel('task') }, [usage])
+  const pickUsage = (key) => {
+    setUsage(key)
+    setError('')
+    onClearError?.()
+    if (key === 'compare') setEntry('link')
+    if (key !== 'ask' && panel === 'task') setPanel(null)
+  }
   const mode = entry === 'upload' ? (pics.length ? 'images' : file ? 'file' : 'empty') : links.length > 1 ? 'links' : isLink ? 'link' : 'empty'
   const source = mode === 'link' ? linkPlatform(link) : null
   const hint = mode === 'links'
@@ -111,12 +144,29 @@ export default function ImportPanel({ showMascot = false, active = true, onStart
       ? `${source?.name || '链接'} · 已识别，导入后即可提问；贴多个讲同一操作的教程链接可以对照`
       : link.trim() && !typing ? '没有识别到链接，请粘贴完整的分享链接或分享文案' : publicDemo ? DEMO_SOURCES : SOURCES
   const submit = () => {
-    if (mode === 'images') onStart({ images: pics, task })
-    else if (mode === 'file') onStart({ file, task, sampling: samplingSpec(sampling) })
-    else if (mode === 'link') onStart({ link: link.trim(), task, sampling: samplingSpec(sampling) })
+    if (usage === 'ask' && !task.trim()) {
+      setError('先写下你想问的问题，导入完会自动回答')
+      setPanel('task')
+      return
+    }
+    if (usage === 'compare') {
+      if (links.length < 2) {
+        setError('对比要贴至少两个讲同一件事的教程链接，每行一个')
+        linkRef.current?.focus()
+        return
+      }
+      if (check?.same === false && !override) {
+        setError('这几个视频讲的不是同一个任务，确定要对比请点「仍然对比」')
+        return
+      }
+    }
+    const autoAsk = usage === 'ask' ? { autoAsk: true } : {}
+    if (mode === 'images') onStart({ images: pics, task, ...autoAsk })
+    else if (mode === 'file') onStart({ file, task, sampling: samplingSpec(sampling), ...autoAsk })
+    else if (mode === 'link') onStart({ link: link.trim(), task, sampling: samplingSpec(sampling), ...autoAsk })
     else if (mode === 'links') {
       if (links.length > MAX_LINKS) setError(`一次最多对照 ${MAX_LINKS} 个教程，请删掉几个链接`)
-      else onStart({ links, sampling: samplingSpec(sampling) })
+      else onStart({ links, sampling: samplingSpec(sampling), topic: check?.same === true ? check.topic : '' })
     }
     else if (entry === 'upload') inputRef.current?.click()
     else {
@@ -154,7 +204,15 @@ export default function ImportPanel({ showMascot = false, active = true, onStart
           onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setDragging(false) }}
           onDrop={(event) => { event.preventDefault(); setDragging(false); accept(event.dataTransfer.files) }}
         >
-          <div className="import-tabs" role="tablist" aria-label="导入方式" data-exit>
+          <div className="import-usage" role="radiogroup" aria-label="怎么用" data-exit>
+            {USAGES.map((u) => (
+              <button key={u.key} type="button" role="radio" aria-checked={usage === u.key} className="import-usage__option"
+                onClick={() => pickUsage(u.key)}>
+                <strong>{u.title}</strong><span>{u.note}</span>
+              </button>
+            ))}
+          </div>
+          <div className="import-tabs" role="tablist" aria-label="导入方式" data-exit hidden={usage === 'compare'}>
             <button type="button" id="import-tab-link" role="tab" aria-selected={entry === 'link'} aria-controls="import-source" tabIndex={entry === 'link' ? 0 : -1}
               onClick={() => { setEntry('link'); setError(''); onClearError?.() }}
               onKeyDown={(e) => { if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { e.preventDefault(); setEntry('upload'); document.getElementById('import-tab-upload')?.focus() } }}>
@@ -197,19 +255,57 @@ export default function ImportPanel({ showMascot = false, active = true, onStart
                 <span>
                   <span className="import-control__address">
                     <IconLink size={18} />
-                    <input
-                      type="url" inputMode="url" autoComplete="url" autoCapitalize="off" spellCheck={false}
-                      ref={linkRef}
-                      className="import-control__link"
-                      value={link}
-                      placeholder="粘贴视频或图文链接；贴几个同主题教程可以对照"
-                      aria-label="内容链接"
-                      aria-describedby="import-link-hint" aria-invalid={Boolean(link.trim() && !isLink && !typing) || links.length > MAX_LINKS}
-                      onChange={(event) => { setLink(event.target.value); setTyping(true); setError(''); onClearError?.() }}
-                      onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && (mode === 'link' || mode === 'links')) { event.preventDefault(); submit() } }}
-                    />
+                    {usage === 'compare' ? (
+                      <textarea
+                        ref={linkRef} rows={3} autoCapitalize="off" spellCheck={false}
+                        className="import-control__link import-control__links"
+                        value={link}
+                        placeholder={'每行一个链接，贴 2–5 个讲同一件事的教程\n例如几个都在讲 Blender 甜甜圈建模'}
+                        aria-label="要对比的教程链接"
+                        aria-describedby="import-link-hint"
+                        onChange={(event) => { setLink(event.target.value); setTyping(true); setError(''); onClearError?.() }}
+                      />
+                    ) : (
+                      <input
+                        type="url" inputMode="url" autoComplete="url" autoCapitalize="off" spellCheck={false}
+                        ref={linkRef}
+                        className="import-control__link"
+                        value={link}
+                        placeholder={usage === 'ask' ? '粘贴要看的教程链接' : '粘贴视频或图文链接'}
+                        aria-label="内容链接"
+                        aria-describedby="import-link-hint" aria-invalid={Boolean(link.trim() && !isLink && !typing) || links.length > MAX_LINKS}
+                        onChange={(event) => { setLink(event.target.value); setTyping(true); setError(''); onClearError?.() }}
+                        onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && (mode === 'link' || mode === 'links')) { event.preventDefault(); submit() } }}
+                      />
+                    )}
                   </span>
-                  <small id="import-link-hint" className={(link.trim() && !typing && mode !== 'link' && mode !== 'links') || links.length > MAX_LINKS ? 'is-warn' : ''}>{hint}</small>
+                  <small id="import-link-hint" className={(link.trim() && !typing && mode !== 'link' && mode !== 'links') || links.length > MAX_LINKS ? 'is-warn' : ''}>
+                    {usage === 'compare' && links.length < 2 ? `已识别 ${links.length} 个链接 · 对比至少要两个` : usage === 'one' && mode === 'links' ? `${hint}；想先确认是不是讲同一件事，可以切到「对比同类教程」` : hint}
+                  </small>
+                  {usage === 'compare' && links.length >= 2 && links.length <= MAX_LINKS ? (
+                    <div className="compare-check" aria-live="polite">
+                      {checking && !check ? <p className="caption muted">正在读取每个链接的标题，判断是不是讲同一件事…</p> : null}
+                      {check ? (
+                        <>
+                          <ol>
+                            {check.items.map((item, i) => (
+                              <li key={item.url} data-ok={item.ok || undefined}>
+                                <span className="compare-check__label mono-sm">{LABELS[i]}</span>
+                                <span>{item.ok ? item.title : `没解析出来：${item.error}`}{item.about ? <small className="muted"> · {item.about}</small> : null}</span>
+                              </li>
+                            ))}
+                          </ol>
+                          <p className="compare-check__verdict" data-same={check.same === true ? 'yes' : check.same === false ? 'no' : 'unsure'}>{check.message}</p>
+                          {check.same === false ? (
+                            <div className="compare-check__actions">
+                              <button type="button" className="btn btn--ghost btn--sm" onClick={() => { setOverride(true); setError('') }} aria-pressed={override}>{override ? '已确认仍然对比' : '仍然对比'}</button>
+                              <button type="button" className="btn btn--ghost btn--sm" onClick={() => linkRef.current?.focus()}>改链接</button>
+                            </div>
+                          ) : null}
+                        </>
+                      ) : null}
+                    </div>
+                  ) : null}
                 </span>
               </div>
             )}
@@ -235,7 +331,7 @@ export default function ImportPanel({ showMascot = false, active = true, onStart
                 <textarea ref={questionRef} rows={3} id="import-question" className="field__input import-options__task" value={task} placeholder="例如：列出操作步骤，或者我做到哪一步卡住了" aria-describedby="import-question-hint"
                   onChange={(event) => setTask(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); closeQuestion() } }} />
                 <div className="import-question__footer">
-                  <small id="import-question-hint">导入后会填入对话框，可修改后发送。</small>
+                  <small id="import-question-hint">{usage === 'ask' ? '导入完成后自动发出这个问题，回答里会标出视频里的出处。' : '导入后会填入对话框，可修改后发送。'}</small>
                   <button type="button" className="import-settings__done" onClick={closeQuestion}>完成</button>
                 </div>
                 <div className="import-options__presets">
@@ -254,7 +350,7 @@ export default function ImportPanel({ showMascot = false, active = true, onStart
             </div>
           ) : null}
           <div className="import-actions" data-exit>
-            <span>{mode === 'images' ? `已选择 ${pics.length} 张图片` : mode === 'file' ? '视频已就绪' : mode === 'link' ? '链接已就绪，支持回车导入' : mode === 'links' ? `${links.length} 个教程，导入后自动对照` : '卡住了就发截图问'}</span>
+            <span>{usage === 'ask' && task.trim() && mode !== 'empty' ? '导入完自动提问' : mode === 'images' ? `已选择 ${pics.length} 张图片` : mode === 'file' ? '视频已就绪' : mode === 'link' ? '链接已就绪，支持回车导入' : mode === 'links' ? `${links.length} 个教程，导入后自动对照` : '卡住了就发截图问'}</span>
             <button type="button" className="import-control__submit" data-idle={mode === 'empty' || undefined} onClick={submit}>
               {mode === 'images' ? '读取图片' : mode === 'link' ? '解析链接' : mode === 'links' ? `对照 ${links.length} 个教程` : entry === 'upload' && mode === 'empty' ? '选择文件' : '开始解析'} <IconArrowRight size={16} />
             </button>

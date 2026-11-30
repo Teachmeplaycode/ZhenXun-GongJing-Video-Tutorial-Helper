@@ -460,6 +460,15 @@ export class MockApi {
     if (m) return json(this.recipe || { status: 'none', message: '还没有抄作业' })
     m = path.match(/^\/api\/link-jobs\/(multi\d+)$/)
     if (m) return json({ ...this.snapshot(m[1], { done: true }), screentext: { status: 'done', message: '', count: 3 } })
+    if (path === '/api/compare/check' && req.method() === 'POST') { // backend modules/compare_check.py
+      const urls = JSON.parse(req.postData() || '{}').urls || []
+      this.checked = [...(this.checked || []), urls]
+      const render = urls.some((u) => /render|BV1TEST00009/.test(u)) // a rendering tutorial among modelling ones
+      const items = urls.map((u, i) => ({ url: u, ok: true, title: render && i === urls.length - 1 ? 'Blender 渲染设置' : `Blender 甜甜圈建模 第${i + 1}集`, about: render && i === urls.length - 1 ? '渲染设置' : '甜甜圈建模' }))
+      return json(render
+        ? { items, same: false, topic: 'Blender', message: '甲讲的是甜甜圈建模，乙讲的是渲染设置，不是同一个任务，对照意义不大' }
+        : { items, same: true, topic: 'Blender 甜甜圈建模', message: '这几个教程都在讲：Blender 甜甜圈建模' })
+    }
     if (path === '/api/compare') {
       if (req.method() === 'POST') {
         const ids = req.postDataJSON().ids

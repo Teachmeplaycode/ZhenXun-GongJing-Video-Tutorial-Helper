@@ -1539,6 +1539,7 @@ span.ev-chip { cursor: help; }
 .compare-stage { width: min(100%, 980px); margin: var(--sp-16) auto; padding: var(--sp-24); background: var(--bg-surface); border: 1px solid var(--border-default); border-radius: var(--radius-lg); display: flex; flex-direction: column; gap: var(--sp-16); align-self: flex-start; }
 .compare-stage__head h2 { margin: var(--sp-6) 0; font-size: var(--fs-h2); }
 .compare-stage__head p { margin: 0; }
+.compare-stage__head .compare-stage__topic { margin-top: var(--sp-4); font-weight: 600; }
 .compare-stage__videos { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--sp-8); }
 .compare-stage__videos li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: var(--sp-10); align-items: center; }
 .compare-stage__videos li[data-status="failed"] .caption { color: var(--accent-error); }

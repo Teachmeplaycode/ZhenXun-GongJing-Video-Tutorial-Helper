@@ -20,7 +20,7 @@ from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
-from modules import accounts, archive, backup, blender, clip, compare, log, members, playback, recipe, recipe_revise, recipe_script, spend, steps, steps_pipeline, steps_review, stuck, visitors
+from modules import accounts, archive, backup, blender, clip, compare, compare_check, log, members, playback, recipe, recipe_revise, recipe_script, spend, steps, steps_pipeline, steps_review, stuck, visitors
 from modules.blender import check as blender_check
 from modules.chapters.router import ChapterService
 from modules.suggest import SuggestService
@@ -1085,6 +1085,48 @@ async def build_step_comments(job_id: str):
 
 class CompareRequest(BaseModel):
     ids: list[str]
+
+
+class CompareCheckRequest(BaseModel):
+    urls: list[str]
+
+
+@app.post("/api/compare/check")
+async def check_compare(body: CompareCheckRequest):
+    """Before importing tutorials to compare: each link's title, and whether they teach the same task
+    (modules/compare_check.py). Imports nothing and counts nothing; a link that won't resolve says why."""
+    urls = list(dict.fromkeys(u.strip() for u in body.urls if u.strip()))[:compare.MAX_VIDEOS]
+    if visitors.enabled():
+        member_service.require("imports")
+
+    async def one(url: str) -> dict:
+        try:
+            if visitors.enabled():
+                visitors.check_platform(registry.find(extract_url(url)).platform)
+            _, video = await registry.resolve(url, None)
+            v = video.public()
+            return {"url": url, "ok": True, "title": v.get("title", ""), "description": v.get("description", ""),
+                    "platform": v.get("platform", ""), "duration": v.get("duration")}
+        except ResolveError as exc:
+            return {"url": url, "ok": False, "error": exc.message}
+        except HTTPException as exc:
+            return {"url": url, "ok": False, "error": str(exc.detail)}
+
+    items = list(await asyncio.gather(*(one(u) for u in urls)))
+    found = [i for i in items if i["ok"]]
+    result = {"same": None, "topic": "", "about": [], "message": "至少要两个能解析的链接才能对照"}
+    if len(found) >= 2:
+        async def complete(messages):
+            client = get_llm()
+            with exact():
+                return "".join([d async for d in client.stream(messages, Usage(), max_tokens=300)])
+        result = await compare_check.check(found, complete)
+    about = iter(result.get("about") or [])
+    for item in items:
+        item["about"] = next(about, "") if item["ok"] else ""
+        item.pop("description", None)
+    log.event("compare.check", count=len(items), resolved=len(found), same=result["same"])
+    return {"items": items, **{k: result[k] for k in ("same", "topic", "message")}}
 
 
 def compare_ids(ids: list[str]) -> list[str]:

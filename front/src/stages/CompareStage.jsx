@@ -19,7 +19,7 @@ function BrowserOcrJob({ id, mode }) {
 // Several tutorial links pasted on the homepage: each is imported as its own session, and once their
 // speech and screen text are read, their step cards are lined up side by side (backend modules/compare.py).
 // A step opens that session at its second.
-export default function CompareStage({ links, sampling = null, onOpenSession }) {
+export default function CompareStage({ links, sampling = null, topic = '', onOpenSession }) {
   const [items, setItems] = useState(() => links.map((url) => ({ url, status: 'resolving', id: null, title: '', error: '' })))
   const [phase, setPhase] = useState('import') // import → compare → done | failed
   const [result, setResult] = useState(null)
@@ -85,6 +85,7 @@ export default function CompareStage({ links, sampling = null, onOpenSession }) 
       <header className="compare-stage__head">
         <span className="eyebrow">教程对照 · {links.length} 个</span>
         <h2>{phase === 'done' ? '对照好了' : phase === 'failed' ? '没能对照' : '正在读这几个教程'}</h2>
+        {topic ? <p className="compare-stage__topic">这几个教程都在讲：{topic}</p> : null}
         <p className="body-sm muted">每个链接都会成为一个会话，在「历史」里能单独打开；对照表里点任意一步，直接打开那个教程的那一秒。</p>
       </header>
       <ol className="compare-stage__videos">

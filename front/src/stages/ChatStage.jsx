@@ -214,11 +214,16 @@ export default function ChatStage({ active, video, frames, duration = null, onSe
     el.scrollTo({ top: el.scrollHeight, behavior: prefersReducedMotion() ? 'auto' : 'smooth' })
   }
 
+  // The question typed on the import screen: asked right away when it came with 「带着问题看」, else
+  // seeded into the input to edit and send. Once per video.
+  const seeded = useRef(null)
   useEffect(() => {
-    if (video?.task && !messages.length) setDraft(video.task)
-    // only seed once with the task typed on the import screen
+    if (!video?.task || messages.length || seeded.current === video.jobId) return
+    seeded.current = video.jobId
+    if (video.autoAsk) ask(video.task)
+    else setDraft(video.task)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [video?.jobId])
 
   // Suggested questions as pills above the input: the ones written for this video, else general ones,
   // less those already asked. They also seed the grey Tab completion, with the questions asked before.
