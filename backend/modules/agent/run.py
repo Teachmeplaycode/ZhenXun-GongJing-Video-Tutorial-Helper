@@ -23,6 +23,7 @@ from . import commands, experience, intent, locate, response_plan, skills
 
 from ..frames import images as picture_sets
 from ..settings import settings, settings_int
+from ..llm.vision import VisionRouter
 from .tools import TRACE_NAMES, AgentTools, ToolResult, definitions, fine_clock, parse_time
 
 HISTORY_MESSAGES = 8      # earlier turns sent back as plain text (frames only go with the current turn)
@@ -588,7 +589,9 @@ async def run_agent(job: FrameJob, client: ChatClient | OllamaClient, question: 
         yield tool("locate", "completed", result_count=len(found))
 
     model = client.config.model
-    rounds = tool_rounds()
+    rounds = tool_rounds() if getattr(client.config, "tools_supported", True) else 0
+    if isinstance(client, VisionRouter) and client.vision is None:
+        yield {"type": "assistant.message.delta", "delta": "当前使用仅文字模式，以下内容依据语音转写和画面文字。\n\n"}
     tools = AgentTools(job, decider=decider, llm=client)
     audience = tools.audience()
 

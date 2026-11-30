@@ -35,7 +35,7 @@ const fineClock = (t) => {
 // onCited the times the answers point at; onBusy whether an answer (or a replay) is in progress.
 // replayRequest { start, end, key }: a stretch framed on the timeline to replay now, without the model.
 // clip { start, end }: a stretch framed on the timeline to ask about; the question asks to replay it first.
-export default function ChatStage({ active, video, frames, duration = null, onSeek = null, coverage = null, transcript = null, screentext = null, chapters = null, pictures = false, activeChapter = null, onChapterSelect = null, onChapterHover = null, initialMessages, selected, onClearSelection, onRemoveFrame, onPickFrames, onExtras = null, onCited = null, onBusy = null, replayRequest = null, clip = null, onClearClip = null, framesPanel = null, onOpenSession = null }) {
+export default function ChatStage({ active, video, frames, duration = null, onSeek = null, coverage = null, transcript = null, screentext = null, chapters = null, pictures = false, visionEnabled = true, activeChapter = null, onChapterSelect = null, onChapterHover = null, initialMessages, selected, onClearSelection, onRemoveFrame, onPickFrames, onExtras = null, onCited = null, onBusy = null, replayRequest = null, clip = null, onClearClip = null, framesPanel = null, onOpenSession = null }) {
   const { messages, send, regenerate, stop, running, replay, cancelReplay, studio } = useAgentChat({ videoId: video?.videoId, frames, coverage, video, initialMessages })
   // The workbench sidebar: open or not and which tab, remembered across visits.
   const [bench, setBench] = useState(() => {
@@ -346,6 +346,7 @@ export default function ChatStage({ active, video, frames, duration = null, onSe
         </button>
       ) : null}
       </div>
+      {!visionEnabled ? <p className="mono-sm muted">仅文字模式。截图问答需启用视觉模型。</p> : null}
       <Composer
         draft={draft}
         setDraft={setDraft}
@@ -362,9 +363,9 @@ export default function ChatStage({ active, video, frames, duration = null, onSe
         onClearClip={onClearClip}
         scopeNote={scopeNote}
         suggestions={suggestions}
-        stuckPill={!pictures}
+        stuckPill={!pictures && visionEnabled}
         onSuggest={(question) => ask(question, loadSwitches())}
-        onUpload={video?.jobId ? (file) => uploadAttachment(video.jobId, file) : null}
+        onUpload={video?.jobId && visionEnabled ? (file) => uploadAttachment(video.jobId, file) : null}
         complete={video?.jobId && !pictures ? (text, signal) => completeQuestion(video.jobId, text, { signal }) : null}
         hints={hints}
       />

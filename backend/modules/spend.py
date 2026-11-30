@@ -77,12 +77,14 @@ def record(kind: str, yuan: float, units: float = 0) -> None:
                    "yuan = yuan + excluded.yuan, units = units + excluded.units, n = n + 1", (today(), kind, yuan, units))
 
 
-def llm(prompt: int | None, cached: int | None, completion: int | None) -> None:
+def llm(prompt: int | None, cached: int | None, completion: int | None, *, deepseek: bool = True, vision: bool = False) -> None:
     """Price one model call from its token counts."""
-    p_in, p_cached, p_out = (_floats("LLM_PRICE", "2,0.5,8") + [0, 0, 0])[:3]
+    price = "VISION_PRICE" if vision else "LLM_PRICE"
+    default = "2,0.5,8" if deepseek and not vision else "0,0,0"
+    p_in, p_cached, p_out = (_floats(price, default) + [0, 0, 0])[:3]
     prompt, cached, completion = prompt or 0, min(cached or 0, prompt or 0), completion or 0
     yuan = ((prompt - cached) * p_in + cached * p_cached + completion * p_out) / 1_000_000
-    record("llm", yuan, prompt + completion)
+    record("vision" if vision else "llm", yuan, prompt + completion)
 
 
 def asr(seconds: float) -> None:

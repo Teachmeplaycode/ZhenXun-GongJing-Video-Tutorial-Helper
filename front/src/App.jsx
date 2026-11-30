@@ -128,9 +128,11 @@ export default function App() {
   // How cited moments can be looked at again (original / cache / none), and the open player, if any.
   const [source, setSource] = useState({ state: 'cache' })
   const [player, setPlayer] = useState(null) // { time, key }
+  const [visionEnabled, setVisionEnabled] = useState(true)
   useEffect(() => {
     getHealth().then((health) => {
       setPublicDemo(Boolean(health?.public))
+      setVisionEnabled(health?.vision !== false)
       if (health?.public) listSamples().then(setSamples)
       if (health?.public) setMember({ user: health.user || null, oauth: health.oauth || [] })
       let seen = false
@@ -774,6 +776,7 @@ export default function App() {
     <ChatStage
       key={video.jobId || video.videoId}
       pictures={pictures}
+      visionEnabled={visionEnabled}
       initialMessages={initialMessages}
       active={stage === 'chat' || stage === 'pictures'}
       video={video}
@@ -1012,7 +1015,7 @@ export default function App() {
         <MemberDialog mode={memberDialog.mode} reason={memberDialog.reason} oauth={member?.oauth || []}
           onDone={() => window.location.reload()} onClose={() => setMemberDialog(null)} />
       ) : null}
-      <SettingsPanel open={settingsOpen} initialTab={settingsTab} accountFocus={settingsFocus}
+      <SettingsPanel onModelChange={setVisionEnabled} open={settingsOpen} initialTab={settingsTab} accountFocus={settingsFocus}
         onClose={() => setSettingsOpen(false)} publicDemo={publicDemo} />
 
       <HistoryDrawer

@@ -132,10 +132,23 @@ export function lectureNote() {
 
 const SETTINGS_GROUPS = [
   { id: 'model', label: '模型与 API', fields: [
-    { name: 'LLM_PROVIDER', label: '模型服务', type: 'select', options: [{ value: 'deepseek', label: 'DeepSeek / OpenAI 兼容' }, { value: 'ollama', label: '本地 Ollama' }], default: 'deepseek', hint: 'OpenAI 兼容的云端服务，或本机的 Ollama。' },
+    { name: 'LLM_PROVIDER', label: '模型服务', type: 'select', options: [{ value: 'deepseek', label: 'DeepSeek / OpenAI 兼容' }, { value: 'openai', label: 'OpenAI 兼容' }, { value: 'ollama', label: '本地 Ollama' }], default: 'deepseek', hint: 'OpenAI 兼容的云端服务，或本机的 Ollama。' },
+    { name: 'LLM_PRESET', label: '文本模型服务预设', type: 'select', default: 'deepseek',
+      options: [{ value: 'deepseek', label: 'DeepSeek' }, { value: 'openai', label: 'OpenAI' }],
+      presets: { deepseek: { url: 'https://api.deepseek.com', model: 'deepseek-flash' }, openai: { url: 'https://api.openai.com/v1' } } },
     { name: 'LLM_BASE_URL', label: '服务地址', type: 'url', hint: 'DeepSeek 默认 https://api.deepseek.com；Ollama 默认 http://localhost:11434。' },
     { name: 'LLM_MODEL', label: '模型名', type: 'text', hint: 'DeepSeek 用 deepseek-flash；Ollama 用 qwen3.5:9b（需支持图片）。' },
     { name: 'LLM_API_KEY', label: 'API Key', type: 'secret', aliases: ['DEEPSEEK_API_KEY'], hint: 'Ollama 不需要。留空保留原值，点「清除」删除。' },
+    { name: 'VISION_MODE', label: '视觉模式', type: 'select', default: 'same',
+      options: [{ value: 'same', label: '与文本模型相同' }, { value: 'separate', label: '独立视觉模型' }, { value: 'off', label: '仅文字' }] },
+    { name: 'VISION_PRESET', label: '视觉模型服务预设', type: 'select', default: 'custom',
+      options: [{ value: 'custom', label: '自定义' }, { value: 'openai', label: 'OpenAI' }],
+      presets: { custom: { url: '', model: '' }, openai: { url: 'https://api.openai.com/v1' } } },
+    { name: 'VISION_BASE_URL', label: '视觉服务地址', type: 'url' },
+    { name: 'VISION_MODEL', label: '视觉模型名', type: 'text' },
+    { name: 'VISION_API_KEY', label: '视觉 API Key', type: 'secret' },
+    { name: 'LLM_CAPABILITIES', label: '文本模型能力测试结果', type: 'text', internal: true },
+    { name: 'VISION_CAPABILITIES', label: '视觉模型能力测试结果', type: 'text', internal: true },
     { name: 'TAVILY_API_KEY', label: 'Tavily Key', type: 'secret', hint: '联网搜索备用（tavily.com）。' },
     { name: 'OPENALEX_API_KEY', label: 'OpenAlex Key', type: 'secret', hint: '论文检索，带 key 约 1000 次/天。' },
     { name: 'CN_PROXY', label: '国内代理', type: 'url', hint: '小红书、视频号等需要国内 IP 的平台走这个代理。' },
@@ -531,6 +544,13 @@ export class MockApi {
         { type: 'tool_call.output', call_id: 'manual1', stdout: '复看', exit_code: 0, data, t: 0.4 },
         { type: 'tool_call.completed', call_id: 'manual1', result_count: 4, t: 0.4 },
       ] })
+    }
+    if (path === '/api/settings/llm/models') {
+      return json({ models: ['test-compatible-model'] })
+    }
+    if (path === '/api/settings/llm/test') {
+      return json({ checks: { connection: { ok: true, message: '连接正常' }, vision: { ok: true, message: '通过' } },
+        capabilities: 'vision=1' })
     }
     if (path === '/api/settings' && req.method() === 'GET') {
       return json({ groups: this.publicDemo ? [] : SETTINGS_GROUPS, values: this.publicDemo ? {} : this.settingsValues, public: this.publicDemo, readonly: this.publicDemo })

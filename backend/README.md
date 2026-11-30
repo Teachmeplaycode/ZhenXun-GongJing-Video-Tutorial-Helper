@@ -294,3 +294,13 @@ B 站自带字幕匿名拿不到（字幕列表为空或要求登录），所以
 4. 参照 `tests/test_bilibili.py`，用 `httpx.MockTransport` 写不联网的测试。
 
 抽帧、缺帧、补抓和前端界面都不需要改动。
+
+### 自带模型 API Key
+
+在「设置 → 模型与 API」选择协议和服务预设，再填模型名及对应密钥。「读取模型列表」支持 OpenAI 兼容的 `/models` 和 Ollama 的 `/api/tags`，服务未提供列表时可手填。「测试连接」使用当前未保存的表单检查流式回复、用量、工具和看图。通过后保存，后续问答使用新配置。
+
+- 旧配置 `LLM_PROVIDER=deepseek` 和 `DEEPSEEK_API_KEY` 仍可用。其他服务使用 `LLM_PROVIDER=openai`、`LLM_PRESET`、`LLM_MODEL` 和 `LLM_API_KEY`。选用自定义预设时还需填写 `LLM_BASE_URL`。
+- 服务地址填写 API 根路径。例如 OpenAI 使用 `https://api.openai.com/v1`，本机 vLLM 默认 `http://localhost:8000/v1`。粘贴以 `/chat/completions` 结尾的地址会自动去掉该后缀。Azure 兼容地址可带 `api-version`，并选用 `api-key` 请求头。
+- 协议选项支持 `LLM_MAX_TOKENS_PARAM`、`LLM_SEND_TEMPERATURE`、`LLM_STREAM_USAGE`、`LLM_THINKING`、`LLM_AUTH_STYLE`、`LLM_EXTRA_HEADERS` 和 `LLM_PROXY`。密钥、自定义头和代理地址只在本机存储。
+- `VISION_MODE=same` 沿用同一个模型，`separate` 让独立的 `VISION_*` 模型描述图片，再交给文本模型回答，`off` 仅使用语音转写与画面文字。图片引用仍跟随原有帧号和时间。视觉模型可单独设置 `VISION_FIRST_TOKEN_TIMEOUT` 和 `VISION_PRICE`。
+- DeepSeek 使用已有的计费默认值，其他服务可配置 `LLM_PRICE`。用量仍由上游流式响应提供。

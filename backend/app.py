@@ -36,11 +36,13 @@ from modules.frames import images, sampling
 from modules.frames.job import MAX_FRAMES, shot_fill
 from modules.decide import Decider
 from modules.decide import enabled as decision_enabled
-from modules.llm import ChatClient, LLMConfig, LLMError, OllamaClient, Usage, create_client, exact
+from modules.llm import ChatClient, LLMError, OllamaClient, Usage, exact
 from modules.store import SessionStore
 from modules.settings import overlay as settings_overlay, vault as settings_vault, settings as all_settings, SETTINGS_GROUPS, write_local
 from modules import cv_compat as cv_io, local_config
 from modules.local_config import SettingsUpdate
+from modules.llm.vision import VisionRouter, answer_client
+from modules.llm import probe as llm_probe
 from modules.screentext import ScreenText, run_screentext
 from modules.screentext.hybrid import ClientOCRService
 from modules.factcheck.api import create_router as create_factcheck_router
@@ -398,11 +400,11 @@ def own_job(job_id: str) -> FrameJob:
     return job
 
 
-def get_llm() -> ChatClient | OllamaClient:
+def get_llm() -> ChatClient | OllamaClient | VisionRouter:
     """Created on first use so a missing key only affects questions, not link parsing."""
     global llm
     if llm is None:
-        llm = create_client(LLMConfig.from_env())
+        llm = answer_client(all_settings())
     return llm
 
 
@@ -465,7 +467,8 @@ async def health(request: Request, deep: int = 0):
     if visitors.enabled():
         platforms = [p for p in platforms if p in visitors.platforms()]
     return {"ok": True, "version": VERSION, "platforms": platforms, "ffmpeg": bool(shutil.which("ffmpeg")),
-            "model": model, "public": visitors.enabled(), **(member_service.status() if visitors.enabled() else {})}
+            "model": model, "vision": all_settings().get("VISION_MODE", "same").strip().lower() != "off",
+            "public": visitors.enabled(), **(member_service.status() if visitors.enabled() else {})}
 
 
 @app.get("/api/internal/busy")
@@ -1594,6 +1597,10 @@ async def agent_run(body: AgentRequest):
         if job is None:
             yield sse({"type": "run.error", "run_id": run_id, "code": "job_not_found", "message": "这个会话已被删除，请重新解析链接"})
             return
+        if body.images and all_settings().get("VISION_MODE", "same").strip().lower() == "off":
+            yield sse({"type": "run.error", "run_id": run_id, "code": "vision_off",
+                       "message": "仅文字模式无法分析截图，请在设置中启用视觉模型"})
+            return
         try:
             member_service.charge("questions")
         except HTTPException as exc:  # signed out, or today's questions used up
@@ -1714,13 +1721,13 @@ def login_owner() -> str:
 
 
 # Changing any of these rebuilds the cached LLM client on the next request.
-_LLM_CLIENT_FIELDS = {"LLM_PROVIDER", "LLM_BASE_URL", "LLM_MODEL", "LLM_API_KEY",
-                      "OLLAMA_NUM_CTX", "LLM_FIRST_TOKEN_TIMEOUT"}
+_LLM_CLIENT_FIELDS = {field["name"] for group in SETTINGS_GROUPS for field in group["fields"]
+                      if field["name"].startswith(("LLM_", "VISION_"))} | {"OLLAMA_NUM_CTX"}
 
 
 @app.exception_handler(RequestValidationError)
 async def settings_validation_error(request: Request, exc: RequestValidationError):
-    if request.url.path == "/api/settings":
+    if request.url.path == "/api/settings" or request.url.path.startswith("/api/settings/llm/"):
         return JSONResponse({"code": "invalid_settings", "message": "设置格式有误，请检查输入"}, status_code=422)
     return await request_validation_exception_handler(request, exc)
 
@@ -1742,6 +1749,12 @@ async def update_settings(body: SettingsUpdate, request: Request):
     updates = local_config.validate(body.values, body.clear)
     if updates:
         before = all_settings()
+        for prefix in ("LLM", "VISION"):
+            key = f"{prefix}_CAPABILITIES"
+            fields = {f"{prefix}_{part}" for part in ("PROVIDER", "PRESET", "BASE_URL", "MODEL", "API_KEY",
+                                                     "AUTH_STYLE", "EXTRA_HEADERS", "PROXY")}
+            if key not in updates and fields.intersection(updates):
+                updates[key] = None
         try:
             write_local(updates)
         except (OSError, ValueError):
@@ -1749,7 +1762,40 @@ async def update_settings(body: SettingsUpdate, request: Request):
         after = all_settings()
         if any(before.get(name) != after.get(name) for name in _LLM_CLIENT_FIELDS):
             reset_llm()
-    return {"values": local_config.view()}
+    return {"values": local_config.view(), "vision": all_settings().get("VISION_MODE", "same").strip().lower() != "off"}
+
+
+def model_settings_access(request: Request, role: str) -> str:
+    if visitors.enabled():
+        raise HTTPException(403, "公开演示不能测试服务器配置")
+    local_config.local_only(request)
+    if role not in {"text", "vision"}:
+        raise HTTPException(400, "请选择文本或视觉模型")
+    return "LLM" if role == "text" else "VISION"
+
+
+@app.get("/api/settings/llm/models")
+@app.post("/api/settings/llm/models")
+async def list_local_models(request: Request, role: str = "text", body: SettingsUpdate | None = None):
+    prefix = model_settings_access(request, role)
+    saved = all_settings()
+    draft = local_config.preview(local_config.validate(body.values, body.clear)) if body else saved
+    return await llm_probe.models(draft, saved, prefix)
+
+
+@app.post("/api/settings/llm/test")
+async def test_local_model(body: SettingsUpdate, request: Request, role: str = "text"):
+    prefix = model_settings_access(request, role)
+    saved = all_settings()
+    draft = local_config.preview(local_config.validate(body.values, body.clear))
+    try:
+        result = await llm_probe.probe(draft, saved, prefix, checks={"vision", "tools"})
+    except LLMError as exc:
+        result = {"connection": {"ok": False, "code": exc.code, "message": exc.message}}
+    except (ValueError, httpx.HTTPError):
+        result = {"connection": {"ok": False, "code": "invalid_settings", "message": "请检查模型配置"}}
+    return {"checks": result, "capabilities": ",".join(
+        f"{name}={int(result[name]['ok'])}" for name in ("vision", "tools", "usage") if name in result)}
 
 
 class CookieBody(BaseModel):

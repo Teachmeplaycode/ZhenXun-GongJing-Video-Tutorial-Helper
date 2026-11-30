@@ -1,18 +1,20 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { useEscape } from '../lib/useEscape'
-import { getSettings, saveSettings } from '../api/client'
+import { getSettings, probeModel, saveSettings } from '../api/client'
 import { AccountsList } from './AccountsDrawer'
 import { IconClose, IconSettings } from './Icons'
 import { useStaggeredDrawer } from './SessionList'
 
 const SOURCE_LABEL = { local: '设置面板', environment: '环境变量', env: 'backend/.env', accounts: '扫码登录', overlay: '本次请求' }
+const CHECK_LABELS = { connection: '连接', stream: '流式回复', usage: '用量', vision: '看图', tools: '工具调用', reasoning: '推理字段' }
+const BASIC_MODEL = ['PROVIDER', 'PRESET', 'BASE_URL', 'MODEL', 'API_KEY', 'REUSE_KEY']
 const TABS = [
   { id: 'model', label: '模型与 API' },
   { id: 'accounts', label: '平台账号' },
   { id: 'runtime', label: '本地运行' },
 ]
 
-function FieldRow({ field, value, formValue, secretInput, cleared, onField, onSecret, onClearSecret, disabled, provider }) {
+function FieldRow({ field, value, formValue, secretInput, cleared, onField, onSecret, onClearSecret, disabled, placeholder, models }) {
   const isSecret = field.type === 'secret'
   const source = value?.source
   const overridden = value?.overridden_by_env
@@ -40,9 +42,13 @@ function FieldRow({ field, value, formValue, secretInput, cleared, onField, onSe
           {field.options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
         </select>
       ) : (
-        <input id={`set-${field.name}`} type={field.type === 'number' ? 'number' : 'text'} min={field.min} max={field.max} step={field.name === 'LLM_TEMPERATURE' ? 'any' : undefined} value={formValue}
-          onChange={(e) => onField(field.name, e.target.value)} disabled={disabled}
-          autoComplete="off" spellCheck={false} placeholder={field.name === 'LLM_BASE_URL' ? (provider === 'ollama' ? 'http://localhost:11434' : 'https://api.deepseek.com') : field.name === 'LLM_MODEL' ? (provider === 'ollama' ? 'qwen3.5:9b' : 'deepseek-flash') : undefined} />
+        <>
+          <input id={`set-${field.name}`} type={field.type === 'number' ? 'number' : 'text'} min={field.min} max={field.max}
+            step={field.step} value={formValue} list={models?.length ? `choices-${field.name}` : undefined}
+            onChange={(e) => onField(field.name, e.target.value)} disabled={disabled}
+            autoComplete="off" spellCheck={false} placeholder={placeholder} />
+          {models?.length ? <datalist id={`choices-${field.name}`}>{models.map((item) => <option key={item} value={item} />)}</datalist> : null}
+        </>
       )}
       {field.hint ? <p className="mono-sm muted settings-field__hint">{field.hint}</p> : null}
       <p className="mono-sm muted settings-field__source">
@@ -53,7 +59,7 @@ function FieldRow({ field, value, formValue, secretInput, cleared, onField, onSe
   )
 }
 
-export default function SettingsPanel({ open, initialTab = 'model', accountFocus = null, onClose, publicDemo = false }) {
+export default function SettingsPanel({ open, initialTab = 'model', accountFocus = null, onClose, publicDemo = false, onModelChange }) {
   useEscape(onClose, open)
   const rootRef = useRef(null)
   useStaggeredDrawer(rootRef, open)
@@ -62,12 +68,12 @@ export default function SettingsPanel({ open, initialTab = 'model', accountFocus
       <div className="history__backdrop" onClick={onClose} />
       <span className="history__layer history__layer--accent" aria-hidden="true" />
       <span className="history__layer history__layer--ink" aria-hidden="true" />
-      {open ? <SettingsContent key={`${initialTab}-${accountFocus}`} initialTab={initialTab} accountFocus={accountFocus} onClose={onClose} publicDemo={publicDemo} /> : null}
+      {open ? <SettingsContent key={`${initialTab}-${accountFocus}`} initialTab={initialTab} accountFocus={accountFocus} onClose={onClose} publicDemo={publicDemo} onModelChange={onModelChange} /> : null}
     </div>
   )
 }
 
-function SettingsContent({ initialTab, accountFocus, onClose, publicDemo }) {
+function SettingsContent({ initialTab, accountFocus, onClose, publicDemo, onModelChange }) {
   const [tab, setTab] = useState(initialTab)
   const [groups, setGroups] = useState([])
   const [values, setValues] = useState({})
@@ -78,6 +84,9 @@ function SettingsContent({ initialTab, accountFocus, onClose, publicDemo }) {
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [saved, setSaved] = useState(false)
+  const [diagnostics, setDiagnostics] = useState({})
+  const [probing, setProbing] = useState('')
+  const probeRequest = useRef(null)
 
   const alive = useRef(true)
   const dialog = useRef(null)
@@ -95,7 +104,7 @@ function SettingsContent({ initialTab, accountFocus, onClose, publicDemo }) {
       else focusFrame = requestAnimationFrame(focusWhenVisible)
     }
     focusWhenVisible()
-    return () => { alive.current = false; cancelAnimationFrame(focusFrame); previous?.focus?.({ preventScroll: true }) }
+    return () => { alive.current = false; probeRequest.current?.abort(); cancelAnimationFrame(focusFrame); previous?.focus?.({ preventScroll: true }) }
   }, [])
   const apply = useCallback((data) => {
     if (data.groups) setGroups(data.groups)
@@ -103,7 +112,7 @@ function SettingsContent({ initialTab, accountFocus, onClose, publicDemo }) {
     const initial = {}
     for (const [name, meta] of Object.entries(data.values || {})) if ('value' in meta) initial[name] = meta.value ?? ''
     setForm(initial)
-    setSecrets({}); setClearSecrets({})
+    setSecrets({}); setClearSecrets({}); setDiagnostics({})
   }, [])
 
   useEffect(() => {
@@ -118,27 +127,65 @@ function SettingsContent({ initialTab, accountFocus, onClose, publicDemo }) {
     return () => abort.abort()
   }, [apply, retry])
 
-  const onField = (name, v) => { setForm((f) => ({ ...f, [name]: v })); setSaved(false) }
-  const onSecret = (name, v) => { setSecrets((s) => ({ ...s, [name]: v })); setClearSecrets((c) => ({ ...c, [name]: false })); setSaved(false) }
-  const onClearSecret = (name) => { setSecrets((s) => ({ ...s, [name]: '' })); setClearSecrets((c) => ({ ...c, [name]: !c[name] })); setSaved(false) }
+  const clearProbe = () => { setDiagnostics({}); setSaved(false) }
+  const onField = (name, value) => {
+    const field = groups.flatMap((group) => group.fields).find((f) => f.name === name)
+    const preset = field?.presets?.[value]
+    const prefix = name.split('_')[0]
+    setForm((old) => ({ ...old, [name]: value, ...(preset ? { [`${prefix}_BASE_URL`]: preset.url } : {}) }))
+    clearProbe()
+  }
+  const onSecret = (name, value) => {
+    setSecrets((old) => ({ ...old, [name]: value }))
+    setClearSecrets((old) => ({ ...old, [name]: false }))
+    clearProbe()
+  }
+  const onClearSecret = (name) => {
+    setSecrets((old) => ({ ...old, [name]: '' }))
+    setClearSecrets((old) => ({ ...old, [name]: !old[name] }))
+    clearProbe()
+  }
+
+  const edits = () => {
+    const result = { values: {}, clear: [] }
+    for (const group of groups) for (const field of group.fields) {
+      const name = field.name
+      if (field.type === 'secret') {
+        if (secrets[name]) result.values[name] = secrets[name]
+        else if (clearSecrets[name]) result.clear.push(name)
+      } else if (!field.internal && (form[name] ?? '') !== (values[name]?.value || '')) {
+        result.values[name] = form[name] ?? ''
+      }
+    }
+    return result
+  }
+
+  const runProbe = async (role, action) => {
+    const controller = new AbortController()
+    probeRequest.current = controller
+    setProbing(role + action)
+    setError('')
+    try {
+      const data = await probeModel(action, role, edits(), controller.signal)
+      if (alive.current) setDiagnostics((old) => ({ ...old, [role]: { ...old[role], ...data } }))
+    } catch (err) {
+      if (alive.current && !controller.signal.aborted) setError(err.message)
+    } finally {
+      if (alive.current) setProbing('')
+    }
+  }
 
   const save = async () => {
     setBusy(true); setError(''); setSaved(false)
     try {
-      const vals = {}
-      for (const g of groups) for (const f of g.fields) {
-        if (f.type === 'secret') {
-          if (secrets[f.name]) vals[f.name] = secrets[f.name]
-        } else {
-          const orig = values[f.name]?.value || ''
-          if ((form[f.name] ?? '') !== orig) vals[f.name] = form[f.name] ?? ''
-        }
+      const { values: changed, clear } = edits()
+      for (const [role, prefix] of [['text', 'LLM'], ['vision', 'VISION']]) {
+        if (diagnostics[role]?.capabilities) changed[`${prefix}_CAPABILITIES`] = diagnostics[role].capabilities
       }
-      const clear = []
-      for (const g of groups) for (const f of g.fields) if (f.type === 'secret' && clearSecrets[f.name]) clear.push(f.name)
-      const data = await saveSettings(vals, clear)
+      const data = await saveSettings(changed, clear)
       if (!alive.current) return
       apply(data)
+      onModelChange?.(data.vision !== false)
       setSaved(true)
     } catch (err) {
       if (alive.current) setError(err.message)
@@ -147,8 +194,49 @@ function SettingsContent({ initialTab, accountFocus, onClose, publicDemo }) {
     }
   }
 
-  const disabled = readonly || busy || loading
+  const disabled = readonly || busy || loading || Boolean(probing)
   const activeGroup = groups.find((g) => g.id === tab)
+
+  const drawField = (field, profile) => (
+    <FieldRow key={field.name} field={field} value={values[field.name]} formValue={form[field.name] ?? ''}
+      secretInput={secrets[field.name] || ''} cleared={Boolean(clearSecrets[field.name])}
+      placeholder={field.name.endsWith('_MODEL') ? profile?.model : field.name.endsWith('_BASE_URL') ? profile?.url : undefined}
+      models={field.name.endsWith('_MODEL') ? profile?.models : undefined}
+      onField={onField} onSecret={onSecret} onClearSecret={onClearSecret} disabled={disabled} />
+  )
+  const modelSection = (prefix, role, title) => {
+    const fields = activeGroup.fields.filter((f) => f.name.startsWith(prefix + '_') && !f.internal && f.name !== 'VISION_MODE')
+    if (!fields.length) return null
+    const preset = fields.find((f) => f.name === `${prefix}_PRESET`)
+    const service = preset?.presets?.[form[preset.name] || preset.default]
+    const profile = { ...service, models: diagnostics[role]?.models }
+    const basic = fields.filter((f) => BASIC_MODEL.includes(f.name.slice(prefix.length + 1)))
+    const advanced = fields.filter((f) => !basic.includes(f))
+    return (
+      <section className="settings-model" aria-label={title}>
+        <h3>{title}</h3>
+        <ul className="settings-fields">{basic.map((f) => drawField(f, profile))}</ul>
+        {advanced.length ? <details><summary>协议选项</summary><ul className="settings-fields">{advanced.map((f) => drawField(f))}</ul></details> : null}
+        {preset ? (
+          <div className="settings-model__controls">
+            <button type="button" disabled={disabled} onClick={() => runProbe(role, 'models')}>读取模型列表</button>
+            <button type="button" disabled={disabled} onClick={() => runProbe(role, 'test')}>测试连接</button>
+          </div>
+        ) : null}
+        {probing.startsWith(role) ? <p role="status">正在请求模型服务…</p> : null}
+        {diagnostics[role]?.message ? <p role="status">{diagnostics[role].message}</p> : null}
+        {diagnostics[role]?.models?.length ? <p role="status">已读取 {diagnostics[role].models.length} 个模型，可在模型名中选择。</p> : null}
+        {diagnostics[role]?.checks ? (
+          <ul aria-label={title + '测试结果'}>
+            {Object.entries(diagnostics[role].checks).map(([name, result]) => (
+              <li key={name}>{CHECK_LABELS[name]} · {result.ok ? '通过' : '未通过'} {result.message}</li>
+            ))}
+          </ul>
+        ) : null}
+      </section>
+    )
+  }
+  const visionMode = activeGroup?.fields.find((f) => f.name === 'VISION_MODE')
 
   return (
       <aside ref={dialog} className="history__panel settings-panel" role="dialog" aria-modal="true" aria-label="设置" onKeyDown={(e) => {
@@ -187,15 +275,17 @@ function SettingsContent({ initialTab, accountFocus, onClose, publicDemo }) {
               {publicDemo ? <p className="mono-sm muted">绑定你自己的平台账号后，登录凭证加密保存，只用于你自己导入的视频，随时可以解除绑定</p> : null}
               <AccountsList focus={accountFocus} mine={publicDemo} />
             </>
-          ) : activeGroup ? (
-            <ul className="settings-fields">
-              {activeGroup.fields.map((f) => (
-                <FieldRow key={f.name} field={f} value={values[f.name]} formValue={form[f.name] ?? ''}
-                  secretInput={secrets[f.name] || ''} cleared={Boolean(clearSecrets[f.name])}
-                  provider={form.LLM_PROVIDER} onField={onField} onSecret={onSecret} onClearSecret={onClearSecret} disabled={disabled} />
-              ))}
-            </ul>
-          ) : null}
+          ) : activeGroup && tab === 'model' ? (
+            <>
+              {modelSection('LLM', 'text', '文本模型')}
+              {visionMode ? <ul className="settings-fields">{drawField(visionMode)}</ul> : null}
+              {form.VISION_MODE === 'separate' ? modelSection('VISION', 'vision', '视觉模型') : null}
+              {form.VISION_MODE === 'off' ? <p className="mono-sm muted">仅使用语音转写和画面文字。截图问答和浏览器查证不可用。</p> : null}
+              {diagnostics.text?.checks?.vision?.ok === false && (!form.VISION_MODE || form.VISION_MODE === 'same')
+                ? <p role="status">可配置独立视觉模型，或切换到仅文字模式。</p> : null}
+              <ul className="settings-fields">{activeGroup.fields.filter((f) => !/^(LLM|VISION)_/.test(f.name)).map((f) => drawField(f))}</ul>
+            </>
+          ) : activeGroup ? <ul className="settings-fields">{activeGroup.fields.map((f) => drawField(f))}</ul> : null}
           {tab !== 'accounts' && activeGroup ? (
             <div className="settings-actions">
               <button type="button" className="btn btn--dark" onClick={save} disabled={disabled}>

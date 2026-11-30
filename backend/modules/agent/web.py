@@ -22,7 +22,11 @@ import socket
 import urllib.parse
 from dataclasses import dataclass
 
+from urllib.parse import urlsplit
+
 import httpx
+
+from ..llm_protocol import preset_name
 
 from modules.settings import settings
 
@@ -149,7 +153,10 @@ def deepseek_key(config: dict) -> str:
     if key:
         return key
     base = config.get("LLM_BASE_URL", "").strip()
-    deepseek = config.get("LLM_PROVIDER", "").strip().lower() in ("", "deepseek") and (not base or "deepseek.com" in base)
+    # An explicit preset can identify a trusted DeepSeek gateway. Legacy custom bases keep their own key.
+    deepseek = (config.get("LLM_PROVIDER", "").strip().lower() != "ollama" and preset_name(config) == "deepseek"
+                and (config.get("LLM_PRESET") == "deepseek" or not base
+                     or urlsplit(base).hostname == "api.deepseek.com"))
     return setting(config, "LLM_API_KEY") if deepseek else ""
 
 

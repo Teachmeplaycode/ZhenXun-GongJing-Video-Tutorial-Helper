@@ -1642,3 +1642,9 @@ span.ev-chip { cursor: help; }
 .chat__start:focus-visible { outline: 2px solid var(--border-focus, var(--text-primary)); outline-offset: 2px; }
 .chat__start[data-start="stuck"] strong::before { content: ''; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: var(--accent-active); vertical-align: middle; }
 @media (max-width: 560px) { .chat__starts { grid-template-columns: 1fr; } }
+
+.settings-model { margin-block: var(--sp-16); }
+.settings-model h3 { font-size: var(--fs-body); margin-block: var(--sp-8); }
+.settings-model__controls { display: flex; flex-wrap: wrap; gap: var(--sp-8); margin-block: var(--sp-8); }
+.settings-model__controls button { padding: var(--sp-8); border: var(--border-hairline); border-radius: var(--radius-md); background: var(--bg-surface); color: var(--text-primary); cursor: pointer; }
+.settings-model details > summary { cursor: pointer; }
