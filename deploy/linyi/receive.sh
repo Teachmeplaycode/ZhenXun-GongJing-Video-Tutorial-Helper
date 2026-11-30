@@ -26,7 +26,7 @@ healthy() {
 }
 
 rm -rf "$PREV"
-mv "$APP" "$PREV"
+[ -d "$APP" ] && mv "$APP" "$PREV"  # the very first deployment has nothing to keep
 mv "$NEW" "$APP"
 cd "$APP"
 if sudo docker compose -f "$COMPOSE" up -d --build && healthy; then
@@ -37,6 +37,7 @@ fi
 echo "deploy failed: putting the previous version back" >&2
 rm -rf "$APP.failed"
 mv "$APP" "$APP.failed"
+[ -d "$PREV" ] || { echo "no previous version to go back to (first deployment)" >&2; exit 1; }
 mv "$PREV" "$APP"
 cd "$APP"
 sudo docker compose -f "$COMPOSE" up -d --build

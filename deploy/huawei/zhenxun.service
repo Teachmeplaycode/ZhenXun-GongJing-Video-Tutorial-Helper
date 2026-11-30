@@ -1,0 +1,25 @@
+# 帧寻 on a plain cloud host (not the platform card, which supervises platform-start.sh itself).
+#   sudo cp deploy/huawei/zhenxun.service /etc/systemd/system/ && sudo systemctl daemon-reload
+#   sudo systemctl enable --now zhenxun && journalctl -u zhenxun -f
+# Adjust the paths if the project isn't in /root/workspace/gongjing. Secrets go in backend/.env.
+[Unit]
+Description=帧寻 GongJing (uvicorn cloud_app)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/root/workspace/gongjing
+Environment=GONGJING_DATA_DIR=/root/runtime/gongjing/data
+Environment=HF_HOME=/root/runtime/gongjing/cache/huggingface
+Environment=ASR_LOCAL_MODEL_DIR=/root/runtime/gongjing/models/whisper-small
+Environment=PORT=17080
+ExecStart=/bin/bash /root/workspace/gongjing/deploy/huawei/start.sh
+Restart=on-failure
+RestartSec=5
+# uvicorn finishes answers in flight before it stops
+TimeoutStopSec=45
+KillSignal=SIGINT
+
+[Install]
+WantedBy=multi-user.target

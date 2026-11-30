@@ -22,4 +22,7 @@ else
 fi
 cd "$PROJECT_ROOT/front"
 npm ci --no-audit --no-fund
-npm run build
+# Served from the site root by cloud_app.py, API on the same origin: both bases empty on purpose. Every
+# real session has a job, so its requests go to this backend; only the built-in offline sample (no job)
+# answers from front/src/api/mock.js.
+VITE_BASE=/ VITE_API_BASE= npm run build
