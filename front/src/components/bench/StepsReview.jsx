@@ -49,7 +49,7 @@ export default function StepsReview({ jobId, steps, onSeek = null }) {
         <button type="button" className="btn btn--ghost btn--sm" onClick={check} disabled={running}>{label}</button>
       </div>
       {issues.length ? (
-        <details className="steps-review__list" open>
+        <details className="steps-review__list" open={issues.length <= 3 || undefined}> {/* a long list starts folded: the cards come first */}
           <summary>逐条看</summary>
           <ul>
             {issues.map((x) => (
