@@ -75,6 +75,16 @@ async def recognize(client, download, url, model, options):
             return result, seconds
 
 
+def clip_segments(result: dict, offset: float, duration: float) -> list[dict]:
+    rows = []
+    for row in paraformer.segments(result):
+        start = round(offset + max(row["start"], 0), 3)
+        end = round(offset + min(row["end"], duration), 3)
+        if start < end:
+            rows.append({**row, "start": start, "end": end})
+    return rows
+
+
 async def transcribe(wav: Path, config: dict[str, str]) -> list[dict]:
     api_key = key(config)
     if not api_key:
@@ -93,14 +103,13 @@ async def transcribe(wav: Path, config: dict[str, str]) -> list[dict]:
                         httpx.AsyncClient(timeout=40, trust_env=False, follow_redirects=True) as download):
                 async def part(offset, path):
                     async with gate:
+                        duration = paraformer._seconds(path)
                         audio = await asyncio.to_thread(paraformer.squeeze, path, folder / f"{uuid4().hex}.opus")
                         url = await paraformer._upload(client, audio, model)
                         result, seconds = await recognize(client, download, url, model, options)
-                        rows = [{**row, "start": round(row["start"] + offset, 3),
-                                 "end": round(row["end"] + offset, 3)} for row in paraformer.segments(result)]
                         if isinstance(seconds, (float, int)) and math.isfinite(seconds) and seconds >= 0:
                             spend.qwen_asr(seconds, base, model)
-                        return rows
+                        return clip_segments(result, offset, duration)
 
                 with timing.stage("recognize"):
                     async with asyncio.TaskGroup() as tasks:

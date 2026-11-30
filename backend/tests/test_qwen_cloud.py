@@ -78,6 +78,7 @@ def test_no_speech_status_yields_an_empty_result():
 def test_parts_shift_and_clean_timestamps(tmp_path, monkeypatch):
     wav = tmp_path / "input.wav"
     monkeypatch.setattr(qwen_cloud.paraformer, "pieces", lambda path, _: [(11, path), (0, path)])
+    monkeypatch.setattr(qwen_cloud.paraformer, "_seconds", lambda _: 3.0)
     monkeypatch.setattr(qwen_cloud.paraformer, "squeeze", lambda _, output: output)
     billed = []
     monkeypatch.setattr(qwen_cloud.spend, "qwen_asr", lambda seconds, *_: billed.append(seconds))
@@ -89,6 +90,9 @@ def test_parts_shift_and_clean_timestamps(tmp_path, monkeypatch):
         return {"transcripts": [{"sentences": [
             {"begin_time": 1000, "end_time": 1500, "text": "上一段"},
             {"begin_time": 2000, "end_time": 2200, "text": "字幕志愿者 李宗盛"},
+            {"begin_time": 2400, "end_time": 2400, "text": "零时长重复"},
+            {"begin_time": 2800, "end_time": 5000, "text": "切分边界"},
+            {"begin_time": 3100, "end_time": 3300, "text": "在音频之外"},
         ]}]}, 4
 
     monkeypatch.setattr(qwen_cloud.paraformer, "_upload", upload)
@@ -96,7 +100,10 @@ def test_parts_shift_and_clean_timestamps(tmp_path, monkeypatch):
     monkeypatch.setenv("ASR_BACKEND", "qwen-cloud")
     monkeypatch.setenv("QWEN_API_KEY", "fixture-only")
     segments = asyncio.run(asr.transcribe(wav))
-    assert [(s.start, s.end, s.text) for s in segments] == [(1, 1.5, "上一段"), (12, 12.5, "上一段")]
+    assert [(s.start, s.end, s.text) for s in segments] == [
+        (1, 1.5, "上一段"), (2.8, 3, "切分边界"),
+        (12, 12.5, "上一段"), (13.8, 14, "切分边界"),
+    ]
     assert billed == [4, 4]
 
 
