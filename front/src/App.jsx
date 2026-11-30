@@ -397,7 +397,7 @@ export default function App() {
 
   // Backend job flow, for links and uploaded files alike: create the job under the upload screen
   // (resolving the link, or uploading with progress), then follow its frames and transcript.
-  const runJob = async ({ link, file, images = null, task, sampling }, signal) => {
+  const runJob = async ({ link, file, images = null, task, sampling, autoAsk = false }, signal) => {
     const baseMeta = link
       ? { name: link, size: 0, type: 'link', duration: NaN, width: 0, height: 0, link: true, backend: true, sample: false }
       : images
@@ -429,7 +429,7 @@ export default function App() {
       signal.throwIfAborted()
       const v = job.video
       setMeta({ ...baseMeta, name: link || images ? v.title || v.video_id : file.name, duration: v.duration, platform: v.platform, videoId: v.video_id, author: v.author, part: v.part, partCount: v.parts.length, kind: v.kind || 'video', description: v.description || '', tags: v.tags || [], stats: v.stats || {} })
-      setVideo({ videoId: job.job_id, jobId: job.job_id, task, title: v.title, description: v.description, ocrMode: sampling?.ocr_fps === 0 ? 'server' : v.ocr_mode || 'server' })
+      setVideo({ videoId: job.job_id, jobId: job.job_id, task, autoAsk, title: v.title, description: v.description, ocrMode: sampling?.ocr_fps === 0 ? 'server' : v.ocr_mode || 'server' })
       setFrames(byTime(job.slots.map((slot) => ({ index: slot.index, time: slot.time, src: null, status: 'pending' }))))
       setAnalysis({ ...EMPTY_ANALYSIS, meta: true, total: job.slots.length, transcript: job.transcript, screentext: job.screentext || null })
       if (v.notes?.length) setNotice(v.notes.join('；'))
@@ -513,14 +513,14 @@ export default function App() {
     }
   }
 
-  const start = useCallback(async ({ file, task, link, links = null, images = null, sampling = null }) => {
+  const start = useCallback(async ({ file, task, link, links = null, images = null, sampling = null, autoAsk = false, topic = '' }) => {
     if (publicDemo && member && !member.user) { // the web demo: importing needs an account
       setMemberDialog({ mode: 'register', reason: '登录后才能导入视频和提问。可以直接点「游客体验」试用，或注册一个账号。' })
       return
     }
     if (links?.length) { // tutorials of the same task: each imported, then compared (stages/CompareStage.jsx)
       setImportError('')
-      setComparing({ links, sampling, key: Date.now() })
+      setComparing({ links, sampling, topic, key: Date.now() })
       wipeThrough(() => setStage('compare'))
       return
     }
@@ -540,7 +540,7 @@ export default function App() {
     setRetrying(false)
     setInitialMessages([])
     if (link || file || images?.length) {
-      await runJob({ link, file, images, task, sampling }, signal)
+      await runJob({ link, file, images, task, sampling, autoAsk }, signal)
       return
     }
 
@@ -927,7 +927,7 @@ export default function App() {
 
         {stage === 'compare' && comparing ? (
           <div className="layer layer--ui layer--compare">
-            <CompareStage key={comparing.key} links={comparing.links} sampling={comparing.sampling} onOpenSession={(id, at) => openSession(id, at)} />
+            <CompareStage key={comparing.key} links={comparing.links} sampling={comparing.sampling} topic={comparing.topic} onOpenSession={(id, at) => openSession(id, at)} />
           </div>
         ) : null}
 
