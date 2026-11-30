@@ -185,8 +185,9 @@ async def take_shots(root: Path, steps: list[dict], sharp: Sharp, at_once: int =
     await asyncio.gather(*(one(s) for s in steps))
 
 
-async def build(job, complete: Completer, sharp: Sharp | None = None) -> dict:
-    """Ask, parse, attach frames (and, with `sharp`, each step's own sharper picture), cache. A model
+async def build(job, complete: Completer, sharp: Sharp | None = None, recognize=None) -> dict:
+    """Ask, parse, attach frames (and, with `sharp`, each step's own sharper picture), box each step's
+    control on its picture (modules/step_marks.py; `recognize` stands in for the OCR), cache. A model
     failure raises; nothing usable is a done empty record."""
     lines = timed_lines(job.transcript.segments if job.transcript else [],
                         job.screentext.segments if job.screentext else [])
@@ -212,4 +213,8 @@ async def build(job, complete: Completer, sharp: Sharp | None = None) -> dict:
         return save(job.root, {"status": "empty", "steps": [], "message": "这段视频里读不出可以列成步骤的内容"})
     if sharp is not None:
         await take_shots(job.root, steps, sharp)
+    import asyncio
+
+    from . import step_marks  # it reads shot_path from here
+    await asyncio.to_thread(step_marks.apply, job, steps, recognize)
     return save(job.root, {"status": "done", "kind": kind, "steps": steps, "message": f"{len(steps)} 步"})

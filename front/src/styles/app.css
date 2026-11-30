@@ -1126,6 +1126,9 @@ img { display: block; }
 .step-card { display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: var(--sp-10); padding: var(--sp-8); border: var(--border-hairline); border-radius: 10px; background: var(--surface-1, var(--bg-elevated, transparent)); }
 .step-card__shot { position: relative; padding: 0; border: 0; border-radius: 6px; overflow: hidden; aspect-ratio: 16 / 9; background: var(--grid-line); cursor: pointer; }
 .step-card__shot img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.step-card__shot--marked img { object-fit: contain; }
+.step-card__mark { position: absolute; box-sizing: content-box; margin: -2px 0 0 -2px; border: 2px solid var(--accent-active); border-radius: 3px; box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.55); pointer-events: none; }
+.step-card__mark-label { align-self: flex-start; padding: 0 6px; border-radius: 4px; background: var(--accent-active); color: var(--text-on-accent, #1A1A1A); }
 .step-card__no { position: absolute; left: 4px; top: 4px; padding: 0 5px; border-radius: 4px; background: var(--text-primary); color: var(--bg, #fff); }
 .step-card__body { display: flex; flex-direction: column; gap: var(--sp-4); min-width: 0; font-size: var(--fs-body-sm); }
 .step-card__body strong { font-weight: 600; line-height: 1.4; }
