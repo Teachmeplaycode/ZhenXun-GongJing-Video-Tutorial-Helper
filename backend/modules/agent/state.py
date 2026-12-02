@@ -152,13 +152,32 @@ class ToolBudget:
     max_online_rounds: int = 12
     max_total_calls: int = 16
     max_inspect_calls: int = 8
+    max_scout_calls: int = 6
     max_stagnant_turns: int = 2
     iou_dedup_threshold: float = 0.70
     dynamic_steps: bool = True
     used_total_calls: int = 0
     used_inspect_calls: int = 0
+    used_scout_calls: int = 0
     stagnant_turns: int = 0
     visited_windows: list[VisitedWindow] = field(default_factory=list)
+    scouted_keys: set[str] = field(default_factory=set)
+
+    def check_scout(self, key: str) -> str | None:
+        if self.used_scout_calls >= self.max_scout_calls:
+            return (
+                f"语音/字幕时间轴探路次数已达上限（{self.max_scout_calls}/{self.max_scout_calls} 次）。"
+                f"请根据已获线索调用 fast_forward 或 step_forward 查看画面。"
+            )
+        if key in self.scouted_keys:
+            return "相同的关键词与区间已经探路检索过，请直接根据已有时间锚点推进或快进查看画面。"
+        return None
+
+    def record_scout(self, key: str) -> None:
+        self.used_total_calls += 1
+        self.used_scout_calls += 1
+        self.stagnant_turns += 1
+        self.scouted_keys.add(key)
 
     def check_inspect(self, tool: str, start_sec: float, end_sec: float, *,
                       param_key: str = "", fps: float = 0.0) -> str | None:
@@ -220,9 +239,10 @@ class VideoAgentState:
     evidence_pool: list[EvidenceRecord] = field(default_factory=list)
     budget: ToolBudget = field(default_factory=ToolBudget)
 
-    # Ephemeral buffers populated by inspection tools so `save_evidence` can attach them cleanly
+    # Ephemeral buffers populated by inspection/scout tools
     recent_visuals: list[tuple[float, float, str, Path, str]] = field(default_factory=list)  # (start, end, label, path, url)
     recent_calibrations: list[tuple[float, float, dict[str, Any]]] = field(default_factory=list)
+    scout_candidates: list[dict[str, Any]] = field(default_factory=list)
 
     # Offline Two-Stage Review outputs
     stage1_reasoning: str = ""
@@ -592,7 +612,9 @@ class VideoAgentState:
                 "max_total_calls": self.budget.max_total_calls,
                 "used_inspect_calls": self.budget.used_inspect_calls,
                 "max_inspect_calls": self.budget.max_inspect_calls,
+                "used_scout_calls": self.budget.used_scout_calls,
             },
+            "scout_candidates": list(self.scout_candidates[:16]),
             "stage1_draft_answer": self.stage1_draft_answer,
             "stage2_blind_answer": self.stage2_blind_answer,
             "stages_agreed": self.stages_agreed,

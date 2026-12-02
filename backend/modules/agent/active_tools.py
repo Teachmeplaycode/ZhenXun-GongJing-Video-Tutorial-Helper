@@ -66,6 +66,7 @@ ACTIVE_TRACE_NAMES = {
     "step_forward": "player.step_forward",
     "pause_at": "player.pause_at",
     "fast_forward": "player.fast_forward",
+    "scout_timeline": "timeline.scout",
     "rewind_and_slowmo": "player.rewind_slowmo",
     "crop_and_zoom": "player.crop_zoom",
     "run_perception_calibration": "perception.calibrate",
@@ -76,6 +77,7 @@ ACTIVE_ARGS = {
     "step_forward": ("duration", "fps", "observation", "confidence", "impression", "uncertainties", "next_reason"),
     "pause_at": ("timestamp", "run_ocr", "observation", "target_uncertainty"),
     "fast_forward": ("to_sec", "skip_seconds", "reason", "observation", "impression", "uncertainties", "next_reason"),
+    "scout_timeline": ("query", "start_sec", "end_sec", "top_k", "target_uncertainty"),
     "rewind_and_slowmo": ("start_sec", "end_sec", "fps", "target_uncertainty"),
     "crop_and_zoom": ("timestamp", "bbox", "target_uncertainty"),
     "run_perception_calibration": ("start_sec", "end_sec", "mode", "target_uncertainty"),
@@ -144,6 +146,24 @@ ACTIVE_VIDEO_DEFINITIONS = [
                     "description": "当前待确认盲点列表（U）；全部清零则传 []",
                 },
                 "next_reason": {"type": "string", "description": "快进落地后拟重点核实的线索（R）"},
+            },
+        },
+    }},
+    {"type": "function", "function": {
+        "name": "scout_timeline",
+        "description": (
+            "零图像开销的语音/字幕/章节/切镜时间轴探路工具（参考 OmniAgent 声文主动探路）："
+            "无需解码任何视频画面，直接在全片或指定时段的语音转写（ASR）、屏幕文字时间轴（OCR）、章节目录与镜头切换点中检索关键词或生成全片结构路标，"
+            "返回高相关候选时间窗，供下一步调用 fast_forward 或 step_forward 精准前往看图核实。"
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "要定位的关键词或短语（多个词用空格分隔；留空则返回全片章节、切镜密集区与语音路标概览）"},
+                "start_sec": {"type": ["number", "string"], "description": "可选：限定检索起始时间（默认 00:00，支持跨未来全片探路）"},
+                "end_sec": {"type": ["number", "string"], "description": "可选：限定检索结束时间（默认视频结尾）"},
+                "top_k": {"type": "integer", "description": "最多返回几个候选时间锚点（1–12，默认 8）"},
+                "target_uncertainty": {"type": "string", "description": "本次时间轴探路拟定位的具体盲点 U"},
             },
         },
     }},
@@ -701,6 +721,163 @@ class ActiveVideoTools:
                 "committed_observation": str(observation or ""),
                 "impression": self.state.global_impression,
             },
+        )
+
+    async def scout_timeline(self, query: str = "", start_sec=None, end_sec=None,
+                             top_k: int = 8, target_uncertainty: str = "") -> "ToolResult":
+        """Zero-image-cost timeline scout across ASR speech, screen OCR captions, chapters, and shot cuts."""
+        import re as _re
+        from modules.chapters import load as load_chapters
+        from .tools import ToolResult, clamp, parse_time
+
+        vid_dur = float(self.job.video.duration or 0.0)
+        a = parse_time(start_sec) if start_sec not in (None, "") else 0.0
+        b = parse_time(end_sec) if end_sec not in (None, "") else vid_dur
+        a = max(0.0, float(a or 0.0))
+        b = max(a, min(vid_dur, float(b if b is not None else vid_dur))) if vid_dur > 0 else max(a, float(b or 0.0))
+        k = clamp(top_k, 1, 12, 8)
+        q_clean = str(query or "").strip()
+        scout_key = f"{q_clean.lower()}:{a:.1f}:{b:.1f}"
+
+        scout_err = self.state.budget.check_scout(scout_key)
+        if scout_err:
+            return ToolResult(scout_err, "重复或超限探路已拦截", error=True)
+
+        if target_uncertainty:
+            self.state.update_next_reason(f"时间轴探路定位盲点：{target_uncertainty}")
+
+        texts = [x for x in self.base._texts() if x[1] >= a - 0.2 and x[0] <= b + 0.2]
+        ch_rec = load_chapters(self.job.root) or {}
+        chapters = [
+            ch for ch in (ch_rec.get("chapters") or [])
+            if ch_rec.get("status") == "done" and float(ch.get("end", 0)) >= a and float(ch.get("start", 0)) <= b
+        ]
+        all_cuts = _shot_cuts_in_window(self.job.root, a, b)
+
+        def _chapter_for(t_mid: float) -> str:
+            for ch in chapters:
+                cs, ce = float(ch.get("start", 0)), float(ch.get("end", 0))
+                if cs - 0.5 <= t_mid <= ce + 0.5:
+                    return str(ch.get("title", "")).strip()
+            return ""
+
+        raw_terms = [t for t in _re.split(r"[\s,，、。;；:：/]+", q_clean) if t]
+        cjk_subterms: list[str] = []
+        for tok in raw_terms:
+            if len(tok) >= 3 and any("\u4e00" <= ch <= "\u9fff" for ch in tok):
+                cjk_subterms.extend(tok[i:i + 2] for i in range(len(tok) - 1))
+
+        self.state.budget.record_scout(scout_key)
+
+        if not raw_terms:
+            lines = [f"【零图像开销 · 时间轴结构探路】区间 {fine_clock(a)}–{fine_clock(b)}（消耗图像 0 帧）："]
+            candidates: list[dict] = []
+            if chapters:
+                ch_lines = [
+                    f"  · [{clock(float(c['start']))}–{clock(float(c['end']))}] {c.get('title', '')}：{str(c.get('summary', ''))[:60]}"
+                    for c in chapters[:k]
+                ]
+                lines.append(f"章节路标（共 {len(chapters)} 章）：\n" + "\n".join(ch_lines))
+                for c in chapters[:k]:
+                    candidates.append({"start": round(float(c["start"]), 2), "end": round(float(c["end"]), 2), "kind": "chapter", "label": c.get("title", "")})
+            if all_cuts:
+                lines.append(f"镜头切换分布：区间内共 {len(all_cuts)} 处切镜（示例：{', '.join(fine_clock(c) for c in all_cuts[:8])}）")
+            if texts:
+                stride = max(1, len(texts) // k)
+                sampled = texts[::stride][:k]
+                ms_lines = [
+                    f"  · [{fine_clock(x[0])}] {'〔画面字〕' if x[3] == 'screen' else '〔原声〕'}{x[2][:70]}"
+                    for x in sampled
+                ]
+                lines.append("全片均匀语音/字幕路标：\n" + "\n".join(ms_lines))
+                if not candidates:
+                    candidates = [{"start": round(x[0], 2), "end": round(x[1], 2), "kind": x[3], "label": x[2][:40]} for x in sampled]
+            if not chapters and not texts and not all_cuts:
+                lines.append("该视频暂无可用的语音转写、屏幕字幕或切镜索引，请使用 step_forward 按画面顺序观看。")
+            else:
+                lines.append("提示：以上仅为零图像成本的声文探路索引（未查看实际画面）；定位目标秒数后请调用 fast_forward 或 step_forward 前往核实画面。")
+            self.state.scout_candidates = candidates[:16]
+            return ToolResult(
+                "\n".join(lines),
+                f"结构探路 {clock(a)}–{clock(b)} · {len(candidates)} 路标",
+                len(candidates),
+                images=[],
+                data={"query": "", "start": a, "end": b, "candidates": candidates},
+            )
+
+        def _score_text(txt: str) -> float:
+            low = txt.lower()
+            exact_hits = sum(3.0 for t in raw_terms if t.lower() in low)
+            sub_hits = sum(0.8 for bg in cjk_subterms if bg.lower() in low)
+            return exact_hits + sub_hits
+
+        scored_events: list[tuple[float, float, float, str]] = []
+        for s_t, e_t, txt, src in texts:
+            sc = _score_text(txt)
+            if sc > 0:
+                tag = "〔画面字〕" if src == "screen" else "〔原声〕"
+                scored_events.append((float(s_t), float(e_t), sc, f"[{fine_clock(s_t)}] {tag}{txt}"))
+        for ch in chapters:
+            ch_blob = f"{ch.get('title', '')} {ch.get('summary', '')}"
+            sc = _score_text(ch_blob)
+            if sc > 0:
+                cs, ce = float(ch.get("start", 0)), float(ch.get("end", 0))
+                scored_events.append((cs, min(ce, cs + 4.0), sc + 0.5, f"[{clock(cs)}–{clock(ce)}] 〔章节〕{ch.get('title', '')}"))
+
+        if not scored_events:
+            msg = (
+                f"【零图像开销 · 时间轴探路】在 {fine_clock(a)}–{fine_clock(b)} 的语音转写、屏幕文字与章节中未找到「{q_clean}」。"
+                f"（ASR/OCR 可能有同音异字，可换同义词重试，或直接用 step_forward 浏览画面。）"
+            )
+            return ToolResult(msg, f"探路「{q_clean[:12]}」· 0 处", 0, images=[], data={"query": q_clean, "start": a, "end": b, "candidates": []})
+
+        scored_events.sort(key=lambda x: x[0])
+        clusters: list[dict] = []
+        for s_t, e_t, sc, snippet in scored_events:
+            if clusters and s_t <= clusters[-1]["end"] + 1.8:
+                clusters[-1]["end"] = max(clusters[-1]["end"], e_t)
+                clusters[-1]["score"] = round(clusters[-1]["score"] + sc, 2)
+                if len(clusters[-1]["snippets"]) < 4 and snippet not in clusters[-1]["snippets"]:
+                    clusters[-1]["snippets"].append(snippet)
+            else:
+                clusters.append({"start": round(s_t, 2), "end": round(max(s_t, e_t), 2), "score": round(sc, 2), "snippets": [snippet]})
+
+        ranked_clusters = sorted(clusters, key=lambda c: (-c["score"], c["start"]))[:k]
+        top_clusters = sorted(ranked_clusters, key=lambda c: c["start"])
+
+        out_lines = [f"【零图像开销 · 时间轴探路】检索「{q_clean}」命中 {len(top_clusters)} 个候选时间窗（消耗图像 0 帧）："]
+        for idx, cl in enumerate(top_clusters, 1):
+            near_cuts = [c for c in all_cuts if cl["start"] - 1.5 <= c <= cl["end"] + 1.5]
+            ch_title = _chapter_for((cl["start"] + cl["end"]) / 2.0)
+            meta_bits = [f"相关度 {cl['score']:g}"]
+            if ch_title:
+                meta_bits.append(f"所属章节：{ch_title}")
+            if near_cuts:
+                meta_bits.append(f"邻近切镜 {len(near_cuts)} 处")
+            rel_pos = (
+                "已看进度内，可直接 pause_at / rewind_and_slowmo"
+                if cl["end"] <= self.state.watched_until_sec + 0.5
+                else f"未来时段，可用 fast_forward(to_sec={max(0.0, round(cl['start'] - 1.0, 2))}) 空降"
+            )
+            meta_bits.append(rel_pos)
+            cl["chapter"] = ch_title
+            cl["near_cuts"] = len(near_cuts)
+            out_lines.append(
+                f"{idx}. 候选窗 {fine_clock(cl['start'])}–{fine_clock(cl['end'])}（{' | '.join(meta_bits)}）：\n   "
+                + "\n   ".join(cl["snippets"])
+            )
+        out_lines.append("注意：探路结果仅来自语音/字幕文本，尚未查看对应画面；若需引用 [画面 mm:ss] 或确认视觉细节，请先快进或回看该时段。")
+
+        self.state.scout_candidates = [
+            {"start": c["start"], "end": c["end"], "score": c["score"], "snippets": c["snippets"][:2]}
+            for c in ranked_clusters
+        ][:16]
+        return ToolResult(
+            "\n".join(out_lines),
+            f"探路「{q_clean[:12]}」· {len(top_clusters)} 窗",
+            len(top_clusters),
+            images=[],
+            data={"query": q_clean, "start": a, "end": b, "candidates": top_clusters},
         )
 
     async def rewind_and_slowmo(self, start_sec=0, end_sec=None, fps=None,

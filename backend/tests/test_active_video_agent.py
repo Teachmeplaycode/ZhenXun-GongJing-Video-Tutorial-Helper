@@ -629,3 +629,93 @@ def test_two_stage_conflict_triggers_targeted_tiebreaker(tmp_path: Path, monkeyp
     assert extract_choice(final_reply) == "C"
     checked = next(e for e in events if e["type"] == "evidence.checked")
     assert checked["summary"]["failed"] == 0
+
+
+# ── 6. Zero-Image Timeline Scout (`scout_timeline`) & ReViSe Summary Sufficiency (`bench.py`) ──
+
+def test_scout_timeline_zero_image_future_anchor_and_dedup(tmp_path: Path):
+    job = make_video_job(tmp_path, duration=12.0, n_slots=6)
+    cuts.save(job.root, "done", [6.6])
+    (job.root / "chapters.json").write_text(json.dumps({
+        "status": "done",
+        "chapters": [
+            {"start": 0.0, "end": 6.0, "title": "修改器添加与细分", "summary": "打开面板设置参数"},
+            {"start": 6.0, "end": 12.0, "title": "修改器最终应用", "summary": "点击应用完成建模"},
+        ],
+    }, ensure_ascii=False), encoding="utf-8")
+
+    state = VideoAgentState(video_id=job.id, video_duration=12.0, cursor_sec=0.0, watched_until_sec=0.0)
+    active = ActiveVideoTools(AgentTools(job), state, allow_unwatched=False)
+
+    async def scenario():
+        # Structural overview mode (empty query) returns chapters + cut summary + speech milestones with 0 images
+        ov = await active.scout_timeline(query="")
+        assert not ov.error and ov.images == []
+        assert "章节路标" in ov.text and "修改器最终应用" in ov.text
+        assert state.seen_spans == []  # Zero visual frames consumed -> `P` must stay empty!
+
+        # Keyword search locates future [6.5, 8.8] speech & screen caption even while cursor is at 0.0s!
+        hit = await active.scout_timeline(query="应用修改器", target_uncertainty="定位结尾应用修改器的时间点")
+        assert not hit.error and hit.images == []
+        assert "消耗图像 0 帧" in hit.text
+        assert "修改器最终应用" in hit.text
+        assert "fast_forward" in hit.text
+        assert state.seen_spans == []
+        assert len(state.scout_candidates) >= 1 and state.scout_candidates[0]["start"] >= 6.0
+
+        # Duplicate scout on identical query & span is blocked by anti-loop guard
+        dup = await active.scout_timeline(query="应用修改器")
+        assert dup.error and "已经探路检索过" in dup.text
+
+    asyncio.run(scenario())
+
+
+def test_revise_summary_sufficiency_probe_and_metrics():
+    from scripts import bench
+
+    st = VideoAgentState(video_id="v_suff", video_duration=18.0, cursor_sec=18.0, watched_until_sec=18.0, early_stopped=True)
+    st.update_impression("全程先打开面板，随后连续点击三次细分")
+    st.update_uncertainties(["确认点击次数"])
+    st.resolve_uncertainty("确认点击次数")
+    st.append_memory(0.0, 6.0, "打开右侧修改器菜单", source_tool="step_forward")
+    st.add_evidence(3.5, 5.8, "慢放与运动仪器确认共点击三次细分按钮", confidence=0.95, attach_visual=False)
+    st.evidence_pool[-1].calibration = {"peak_count": 6, "energy_bar": "▁▇▁▇▁▇", "count_calibration": "约 3 次"}
+    st.stage1_draft_answer = "秘密初稿泄露标记_答案：B"
+    st.stage2_blind_answer = "秘密盲审泄露标记_答案：B"
+
+    summary_dict = st.as_summary_dict()
+    blob = bench.format_committed_state_summary(summary_dict)
+    assert "连续点击三次细分" in blob
+    assert "峰值数=6" in blob
+    # Must NEVER leak Stage 1 or Stage 2 answers into the sufficiency probe!
+    assert "秘密初稿泄露标记" not in blob
+    assert "秘密盲审泄露标记" not in blob
+    assert "答案：B" not in blob
+
+    captured: list[dict] = []
+
+    def probe_handler(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content)
+        captured.append(body)
+        return httpx.Response(200, text=text_sse("根据归档观察与峰值读数，共点击三次。\n答案：B", prompt_tokens=150))
+
+    llm = ChatClient(LLMConfig("https://api.deepseek.com", "deepseek-flash", "sk-test"),
+                     transport=httpx.MockTransport(probe_handler))
+    probe_res = asyncio.run(bench.ask_from_summary_only(llm, "细分按钮按了几次？", summary_dict))
+    assert probe_res["summary_choice"] == "B" and probe_res["summary_tokens"] == 150
+    # Verify 0 images and no tools were sent in the sufficiency probe
+    sent_str = json.dumps(captured[0], ensure_ascii=False)
+    assert "image_url" not in sent_str and "tools" not in captured[0]
+
+    rows = [
+        {"uid": "q1", "type": "Action Count", "choice": "B", "answer": "B", "correct": True,
+         "early_stopped": True, "summary_choice": "B", "summary_correct": True, "prompt_tokens": 900, "seconds": 4.0, "tools": ["player.step_forward"]},
+        {"uid": "q2", "type": "Action Count", "choice": "C", "answer": "C", "correct": True,
+         "early_stopped": False, "summary_choice": "A", "summary_correct": False, "prompt_tokens": 1100, "seconds": 5.0, "tools": ["player.step_forward"]},
+    ]
+    tbl = bench.table(rows)["全部"]
+    assert tbl["acc"] == 1.0
+    assert tbl["early_stop_rate"] == 0.5
+    assert tbl["sufficiency_acc"] == 0.5
+    assert tbl["sufficiency_retention"] == 0.5
+    assert tbl["choice_consistency"] == 0.5

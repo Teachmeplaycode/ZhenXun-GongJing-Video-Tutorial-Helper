@@ -59,10 +59,142 @@ COMMON = {"LLM_WEB": "off", "BROWSER": "off", "KEEP_UPLOADS": "on", "GONGJING_DA
 # (the first runs of A abstained on 11 of 204, B on 1 — worth keeping in mind as a signal of its own).
 SUFFIX = ("\n\n这是一道单选题，请根据视频画面作答。即使不确定，也必须选出最可能的一项（可以先说明不确定的原因）。"
           "回答的最后单独一行写：答案：X（X 是选项字母）。")
+SUFFICIENCY_SUFFIX = ("\n\n这是一道单选题，请仅根据上方已持久化的纯文本观看状态摘要作答（无任何视频画面图片）。"
+                      "即使摘要信息有限，也必须选出最可能的一项，并在最后单独一行严格写：答案：X（X 是选项字母）。")
+SUFFICIENCY_SYSTEM_PROMPT = (
+    "你是帧寻摘要充分性评测器（ReViSe Summary Sufficiency Probe）。"
+    "你将只看到智能体在观看视频时归档下来的纯文本状态摘要（包含 POHUR 已看区间 P、全局印象 H、分段客观观察链 O 与证据池量化记录），"
+    "不会看到任何原始视频帧图片，也不会看到先前的回答结论。"
+    "请严格依据这些已归档的文本线索推理并回答单选题。"
+)
 ANSWER_RE = re.compile(r"答案\s*[:：]\s*\**\s*([A-F])")
 
 
 TEST_N, TEST_SEED = 100, 0  # the held-out questions every reported comparison uses
+
+
+def _fmt_sec(sec: float) -> str:
+    t = max(0.0, float(sec or 0.0))
+    return f"{int(t // 60):02d}:{t % 60:05.2f}"
+
+
+def format_committed_state_summary(agent_state: dict | None) -> str:
+    """Serialize ONLY the persistent committed textual state from `agent_state` for ReViSe Summary Sufficiency."""
+    if not isinstance(agent_state, dict):
+        return ""
+    dur = float(agent_state.get("video_duration") or 0.0)
+    pohur = agent_state.get("pohur") or {}
+    seen_spans = pohur.get("seen_spans") or []
+    resolved_u = pohur.get("resolved_uncertainties") or []
+    open_u = pohur.get("open_uncertainties") or []
+    impression = ANSWER_RE.sub("", str(agent_state.get("global_impression") or "")).strip()
+
+    lines = [f"视频总时长：{_fmt_sec(dur)}（{dur:.1f}s）"]
+    if seen_spans:
+        lines.append("P（已查看画面区间）：" + "、".join(f"{_fmt_sec(s)}–{_fmt_sec(e)}" for s, e in seen_spans))
+    if impression:
+        lines.append(f"H（全局滚动印象摘要）：{impression}")
+    if resolved_u:
+        lines.append("已核实消解的盲点：" + "；".join(str(x) for x in resolved_u[:8]))
+    if open_u:
+        lines.append("剩余未决盲点 U：" + "；".join(str(x) for x in open_u[:5]))
+
+    mem = agent_state.get("memory_chain") or []
+    if mem:
+        lines.append("\nO（分段客观观察链 memory_chain）：")
+        for n in mem:
+            obs = ANSWER_RE.sub("", str(n.get("observation") or "")).strip()
+            lines.append(
+                f"- [{_fmt_sec(n.get('start_sec', 0))}–{_fmt_sec(n.get('end_sec', 0))}] "
+                f"（来源 {n.get('source_tool', 'step')}，置信度 {n.get('confidence', 0.8)}）{obs}"
+            )
+
+    evs = agent_state.get("evidence_pool") or []
+    if evs:
+        lines.append("\n证据池文本与感知校准读数（evidence_pool）：")
+        for ev in evs:
+            note = ANSWER_RE.sub("", str(ev.get("note") or "")).strip()
+            row = f"- [{ev.get('evidence_id', 'EV')} | {_fmt_sec(ev.get('start_sec', 0))}–{_fmt_sec(ev.get('end_sec', 0))}] {note}"
+            calib = ev.get("calibration") if isinstance(ev.get("calibration"), dict) else None
+            if calib:
+                bits = []
+                if calib.get("camera"):
+                    bits.append(f"镜头={calib['camera']}" + (f"（{calib['camera_calibration']}）" if calib.get("camera_calibration") else ""))
+                if calib.get("peak_count") is not None:
+                    bits.append(f"峰值数={calib['peak_count']}，能量曲线={calib.get('energy_bar', '')}")
+                if calib.get("count_calibration"):
+                    bits.append(f"校准计数={calib['count_calibration']}")
+                if calib.get("ocr_lines"):
+                    bits.append("OCR=" + " | ".join(str(x) for x in calib["ocr_lines"][:8]))
+                if bits:
+                    row += "\n  仪器读数：" + "；".join(bits)
+            lines.append(row)
+    return "\n".join(lines).strip()
+
+
+async def ask_from_summary_only(llm, question: str, agent_state: dict | None) -> dict:
+    """ReViSe Summary Sufficiency probe: re-ask the MCQ using ONLY committed text summary (0 images, no tools)."""
+    from modules.llm import LLMError, Usage, exact
+
+    summary_blob = format_committed_state_summary(agent_state)
+    if not summary_blob:
+        return {"summary_choice": None, "summary_reply": "", "summary_tokens": 0, "summary_error": "无可用状态摘要"}
+
+    messages = [
+        {"role": "system", "content": SUFFICIENCY_SYSTEM_PROMPT},
+        {"role": "user", "content": f"【已持久化的纯文本状态摘要】\n{summary_blob}\n\n【问题】\n{question}{SUFFICIENCY_SUFFIX}"},
+    ]
+    usage = Usage()
+    chunks: list[str] = []
+    try:
+        with exact():
+            async for delta in llm.stream(messages, usage, max_tokens=1024, tools=None):
+                chunks.append(delta)
+    except LLMError as err:
+        return {"summary_choice": None, "summary_reply": "", "summary_tokens": usage.prompt_tokens or 0, "summary_error": err.message}
+
+    reply = "".join(chunks)
+    found = ANSWER_RE.findall(reply)
+    return {
+        "summary_choice": found[-1].upper() if found else None,
+        "summary_reply": reply,
+        "summary_tokens": usage.prompt_tokens or 0,
+        "summary_error": None,
+    }
+
+
+def sufficiency_metrics(results: list[dict]) -> dict:
+    """Aggregate ReViSe Summary Sufficiency & POHUR early-stop statistics across a result slice."""
+    active_rows = [r for r in results if isinstance(r.get("agent_state"), dict) or "early_stopped" in r]
+    early_stop_rate = (
+        sum(bool(r.get("early_stopped") or (r.get("agent_state") or {}).get("early_stopped")) for r in active_rows) / len(active_rows)
+        if active_rows else None
+    )
+
+    eval_rows = [r for r in results if r.get("summary_correct") is not None]
+    if not eval_rows:
+        return {
+            "early_stop_rate": early_stop_rate,
+            "sufficiency_evaluated": 0,
+            "sufficiency_acc": None,
+            "sufficiency_retention": None,
+            "choice_consistency": None,
+        }
+
+    suff_correct = sum(bool(r["summary_correct"]) for r in eval_rows)
+    orig_correct_rows = [r for r in eval_rows if r.get("correct")]
+    retained = sum(bool(r["summary_correct"]) for r in orig_correct_rows)
+    comparable = [r for r in eval_rows if r.get("choice") is not None and r.get("summary_choice") is not None]
+    consistent = sum(r["choice"] == r["summary_choice"] for r in comparable)
+
+    return {
+        "early_stop_rate": early_stop_rate,
+        "sufficiency_evaluated": len(eval_rows),
+        "sufficiency_acc": suff_correct / len(eval_rows),
+        "sufficiency_retention": (retained / len(orig_correct_rows)) if orig_correct_rows else None,
+        "choice_consistency": (consistent / len(comparable)) if comparable else None,
+        "total_rows": len(results),
+    }
 
 
 def sample(n: int, seed: int, exclude: set[str] | None = None) -> list[dict]:
@@ -175,9 +307,21 @@ async def ask(api: httpx.AsyncClient, job_id: str, question: str) -> dict:
     answer = "".join(text)
     found = ANSWER_RE.findall(answer)
     usage = final.get("usage") or {}
-    return {"reply": answer, "choice": found[-1] if found else None, "tools": tools, "trace": list(trace.values()), "ok": final.get("type") == "run.completed",
-            "error": final.get("message") if final.get("type") != "run.completed" else None,
-            "seconds": round(time.perf_counter() - started, 1), "prompt_tokens": usage.get("prompt") or 0}
+    agent_state = final.get("agent_state") if isinstance(final.get("agent_state"), dict) else None
+    out = {
+        "reply": answer,
+        "choice": found[-1].upper() if found else None,
+        "tools": tools,
+        "trace": list(trace.values()),
+        "ok": final.get("type") == "run.completed",
+        "error": final.get("message") if final.get("type") != "run.completed" else None,
+        "seconds": round(time.perf_counter() - started, 1),
+        "prompt_tokens": usage.get("prompt") or 0,
+    }
+    if agent_state is not None:
+        out["early_stopped"] = bool(agent_state.get("early_stopped", False))
+        out["agent_state"] = agent_state
+    return out
 
 
 def wilson(k: int, n: int) -> tuple[float, float]:
@@ -197,11 +341,22 @@ def table(results: list[dict]) -> dict:
     out = {}
     for kind, rs in by.items():
         k = sum(r["correct"] for r in rs)
-        out[kind] = {"n": len(rs), "correct": k, "acc": k / len(rs) if rs else 0, "ci": wilson(k, len(rs)),
-                     "tokens": sum(r["prompt_tokens"] for r in rs) / max(1, len(rs)),
-                     "seconds": sum(r["seconds"] for r in rs) / max(1, len(rs)),
-                     "tool_use": sum(bool(r["tools"]) for r in rs) / max(1, len(rs)),
-                     "unparsed": sum(r["choice"] is None for r in rs)}
+        suff = sufficiency_metrics(rs)
+        out[kind] = {
+            "n": len(rs),
+            "correct": k,
+            "acc": k / len(rs) if rs else 0,
+            "ci": wilson(k, len(rs)),
+            "tokens": sum(r["prompt_tokens"] for r in rs) / max(1, len(rs)),
+            "seconds": sum(r["seconds"] for r in rs) / max(1, len(rs)),
+            "tool_use": sum(bool(r["tools"]) for r in rs) / max(1, len(rs)),
+            "unparsed": sum(r["choice"] is None for r in rs),
+            "early_stop_rate": suff["early_stop_rate"],
+            "sufficiency_evaluated": suff["sufficiency_evaluated"],
+            "sufficiency_acc": suff["sufficiency_acc"],
+            "sufficiency_retention": suff["sufficiency_retention"],
+            "choice_consistency": suff["choice_consistency"],
+        }
     return out
 
 
@@ -236,6 +391,16 @@ def report(folder: Path = RESULTS) -> None:
         print(f"{kind:<26}" + "".join(f"{x:>18}" for x in cells))
     for label, key, fmt in (("平均输入 token", "tokens", "{:.0f}"), ("平均用时 s", "seconds", "{:.1f}"), ("调用了工具的比例", "tool_use", "{:.0%}")):
         print(f"{label:<24}" + "".join(f"{fmt.format(first[c]['table']['全部'][key]):>18}" for c in configs))
+    for label, key in (
+        ("POHUR 早停比例", "early_stop_rate"),
+        ("摘要充分性准确率", "sufficiency_acc"),
+        ("摘要信息保持率", "sufficiency_retention"),
+        ("摘要结论一致率", "choice_consistency"),
+    ):
+        vals = [first[c]["table"]["全部"].get(key) for c in configs]
+        if any(v is not None for v in vals):
+            cells = [f"{v * 100:.1f}%" if isinstance(v, (int, float)) else "—" for v in vals]
+            print(f"{label:<24}" + "".join(f"{x:>18}" for x in cells))
     for c in configs:
         lo, hi = first[c]["table"]["全部"]["ci"]
         print(f"{c}: 总正确率 95% 区间 {lo * 100:.1f}%–{hi * 100:.1f}%（{first[c]['started']}，{first[c]['table']['全部']['unparsed']} 题没读出答案）")
@@ -256,6 +421,53 @@ def report(folder: Path = RESULTS) -> None:
             print(f"  {a} vs {b}：只有 {a} 对 {oa} 题，只有 {b} 对 {ob} 题，p = {p:.3f}{' 显著' if p < 0.05 else ''}")
 
 
+async def run_sufficiency_pass(results: list[dict], env: dict | None = None, concurrency: int = 4) -> int:
+    """Evaluate ReViSe Summary Sufficiency in-place on rows containing `agent_state`."""
+    sys.path.insert(0, str(ROOT))
+    from modules.llm import LLMConfig, create_client
+
+    candidates = [r for r in results if isinstance(r.get("agent_state"), dict) and r.get("ok", True)]
+    if not candidates:
+        return 0
+
+    llm = create_client(LLMConfig.from_env(env))
+    gate = asyncio.Semaphore(max(1, concurrency))
+    try:
+        async def _probe(row: dict) -> None:
+            async with gate:
+                probe = await ask_from_summary_only(llm, row["question"], row["agent_state"])
+                row["summary_choice"] = probe["summary_choice"]
+                row["summary_correct"] = (probe["summary_choice"] == row["answer"]) if probe["summary_choice"] is not None else False
+                row["summary_tokens"] = probe["summary_tokens"]
+                if probe.get("summary_error"):
+                    row["summary_error"] = probe["summary_error"]
+
+        await asyncio.gather(*(_probe(r) for r in candidates))
+    finally:
+        await llm.aclose()
+    return len(candidates)
+
+
+async def audit_saved_run(path: Path, concurrency: int = 4) -> None:
+    """Run ReViSe Summary Sufficiency post-hoc on an existing saved `bench.py` JSON file."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    results = data.get("results") or []
+    evaluated = await run_sufficiency_pass(results, env=data.get("env"), concurrency=concurrency)
+    if not evaluated:
+        print(f"{path} 中没有包含 agent_state 的主动感知运行记录（请使用配置 F 或 G 运行）。")
+        return
+    data["table"] = table(results)
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    all_row = data["table"]["全部"]
+    print(
+        f"摘要充分性审计完成（共 {evaluated} 题，已写回 {path}）：\n"
+        f"  原多模态准确率：{all_row['acc'] * 100:.1f}%\n"
+        f"  纯摘要准确率（Summary Sufficiency）：{(all_row['sufficiency_acc'] or 0) * 100:.1f}%\n"
+        f"  摘要信息保持率（原答对题仍答对比例）：{(all_row['sufficiency_retention'] or 0) * 100:.1f}%\n"
+        f"  摘要结论一致率（与原选项相同比例）：{(all_row['choice_consistency'] or 0) * 100:.1f}%"
+    )
+
+
 async def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--config", choices=sorted(CONFIGS))
@@ -268,7 +480,11 @@ async def main() -> None:
     parser.add_argument("--types", default="", help="only these question types (comma-separated)")
     parser.add_argument("--set", action="append", default=[], metavar="KEY=VALUE", help="override a backend setting for this run")
     parser.add_argument("--tag", default="", help="suffix for the result file and the backend folder (parallel runs)")
+    parser.add_argument("--check-sufficiency", action="store_true", help="run ReViSe Summary Sufficiency text-only probe on active runs")
+    parser.add_argument("--audit-sufficiency", default="", metavar="JSON_FILE", help="run post-hoc Summary Sufficiency audit on a saved result JSON")
     args = parser.parse_args()
+    if args.audit_sufficiency:
+        return await audit_saved_run(Path(args.audit_sufficiency), concurrency=args.concurrency)
     if args.report or not args.config:
         return report(Path(args.report) if args.report else RESULTS)
 
@@ -319,6 +535,12 @@ async def main() -> None:
                 return {**item, **r, "correct": r["choice"] == item["answer"]}
 
             results = await asyncio.gather(*(one(i, j) for i, j in zip(items, ids)))
+
+    if args.check_sufficiency or env.get("SUFFICIENCY_EVAL", "").lower() in ("on", "1", "true"):
+        probed = await run_sufficiency_pass(results, env=env, concurrency=args.concurrency)
+        if probed:
+            print(f"已完成 ReViSe Summary Sufficiency 纯摘要重问评测：{probed} 题")
+
     RESULTS.mkdir(parents=True, exist_ok=True)
     started = time.strftime("%Y-%m-%d %H:%M")
     run = {"config": args.config, "env": env, "n": args.n, "seed": args.seed, "started": started,
@@ -330,7 +552,11 @@ async def main() -> None:
     (folder / name).write_text(json.dumps(run, ensure_ascii=False, indent=1))
     if args.train or args.val:
         t = run["table"]["全部"]
-        print(f"{'训练' if args.train else '验证'}集 {args.config}{(' ' + args.tag) if args.tag else ''}：{t['acc'] * 100:.1f}%（{t['correct']}/{t['n']}），结果 {folder / name}")
+        suff_str = (
+            f" · 摘要充分性 {t['sufficiency_acc'] * 100:.1f}%（保持率 {(t['sufficiency_retention'] or 0) * 100:.1f}%）"
+            if t.get("sufficiency_acc") is not None else ""
+        )
+        print(f"{'训练' if args.train else '验证'}集 {args.config}{(' ' + args.tag) if args.tag else ''}：{t['acc'] * 100:.1f}%（{t['correct']}/{t['n']}）{suff_str}，结果 {folder / name}")
     else:
         report()
 
