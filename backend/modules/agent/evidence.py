@@ -49,6 +49,8 @@ LOOKED = {
     "frames.replay",
     "frames.motion",
     "player.step_forward",
+    "player.pause_at",
+    "player.fast_forward",
     "player.rewind_slowmo",
     "player.crop_zoom",
     "perception.calibrate",

@@ -216,12 +216,12 @@ class VideoAgentState:
         start_sec = max(0.0, min(float(start_sec), self.video_duration or float(start_sec)))
         end_sec = max(start_sec, min(float(end_sec), self.video_duration or float(end_sec)))
 
-        # Enforce non-decreasing progression across consecutive forward steps (new start >= previous forward end)
-        if source_tool == "step_forward":
-            forward_nodes = [n for n in self.memory_chain if n.source_tool == "step_forward"]
+        # Enforce non-decreasing progression across consecutive forward steps (step_forward / fast_forward)
+        if source_tool in ("step_forward", "fast_forward"):
+            forward_nodes = [n for n in self.memory_chain if n.source_tool in ("step_forward", "fast_forward")]
             if forward_nodes and start_sec < forward_nodes[-1].end_sec - 0.05:
                 raise ValueError(
-                    f"step_forward timestamp must be monotonic: {start_sec:.2f} < {forward_nodes[-1].end_sec:.2f}"
+                    f"{source_tool} timestamp must be monotonic: {start_sec:.2f} < {forward_nodes[-1].end_sec:.2f}"
                 )
 
         node = MemoryNode(

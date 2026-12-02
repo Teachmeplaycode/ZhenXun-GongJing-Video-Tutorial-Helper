@@ -1,15 +1,17 @@
 """Interactive playback control & perception calibration tools for sequential video perception.
 
-Exposes five peer tools to the agent so it watches video progressively like a human viewer:
+Exposes seven peer tools to the agent so it watches video progressively like a human viewer:
   1. `step_forward(duration, fps, observation, confidence, impression)`
-  2. `rewind_and_slowmo(start_sec, end_sec, fps)`
-  3. `crop_and_zoom(timestamp, bbox)`
-  4. `run_perception_calibration(start_sec, end_sec, mode)`
-  5. `save_evidence(start_sec, end_sec, note)`
+  2. `pause_at(timestamp, run_ocr, observation)`
+  3. `fast_forward(to_sec, skip_seconds, reason, observation, impression)`
+  4. `rewind_and_slowmo(start_sec, end_sec, fps)`
+  5. `crop_and_zoom(timestamp, bbox)`
+  6. `run_perception_calibration(start_sec, end_sec, mode)`
+  7. `save_evidence(start_sec, end_sec, note)`
 
 Wraps existing media & perception primitives (`frames/grabber.py`, `frames/replay.py`,
-`frames/cuts.py`, `frames/instruments.py`, `screentext/ocr.py`) while enforcing causal playhead
-ordering, duplicate-interval IoU circuit breakers, and sample-gated calibration notes.
+`frames/cuts.py`, `frames/instruments.py`, `screentext/ocr.py`, `chapters/`) while enforcing
+causal playhead ordering, duplicate-interval IoU circuit breakers, and sample-gated calibration notes.
 """
 from __future__ import annotations
 
@@ -31,6 +33,7 @@ if TYPE_CHECKING:
 MAX_STEP_FRAMES = 6
 MIN_STEP_DURATION = 1.0
 MAX_STEP_DURATION = 20.0
+MAX_FAST_FORWARD_SPAN = 180.0
 MIN_STEP_FPS = 0.2
 MAX_STEP_FPS = 3.0
 MAX_EVIDENCE_POOL_CAP = 12
@@ -59,6 +62,8 @@ def default_step_fps(span: float) -> float:
 
 ACTIVE_TRACE_NAMES = {
     "step_forward": "player.step_forward",
+    "pause_at": "player.pause_at",
+    "fast_forward": "player.fast_forward",
     "rewind_and_slowmo": "player.rewind_slowmo",
     "crop_and_zoom": "player.crop_zoom",
     "run_perception_calibration": "perception.calibrate",
@@ -67,6 +72,8 @@ ACTIVE_TRACE_NAMES = {
 
 ACTIVE_ARGS = {
     "step_forward": ("duration", "fps", "observation", "confidence", "impression"),
+    "pause_at": ("timestamp", "run_ocr", "observation"),
+    "fast_forward": ("to_sec", "skip_seconds", "reason", "observation", "impression"),
     "rewind_and_slowmo": ("start_sec", "end_sec", "fps"),
     "crop_and_zoom": ("timestamp", "bbox"),
     "run_perception_calibration": ("start_sec", "end_sec", "mode"),
@@ -86,8 +93,41 @@ ACTIVE_VIDEO_DEFINITIONS = [
                 "duration": {"type": "number", "description": "本次向后推进的秒数（如 2.5 或 8.0）；不填则按视频长度自动选择合适步长"},
                 "fps": {"type": "number", "description": f"本次推进每秒抽取几帧（低帧率浏览，最高 {MAX_STEP_FPS:g}，每步最多 {MAX_STEP_FRAMES} 帧）"},
                 "observation": {"type": "string", "description": "对上一段已观看窗口的客观画面观察记录（首步可留空；严禁包含对选项 A/B/C/D 的主观站队）"},
-                "confidence": {"type": "number", "description": "对上一段观察的确定度（0.0 到 1.0，看不清或动作太快时填低置信度如 0.4，并考虑回溯慢放）"},
+                "confidence": {"type": "number", "description": "对上一段观察的确定度（0.0 到 1.0，看不清或动作太快时填低置信度如 0.4，并考虑暂停或回溯慢放）"},
                 "impression": {"type": "string", "description": "截至目前串联全片的滚动全局印象摘要（Summary-as-State，简明连贯）"},
+            },
+        },
+    }},
+    {"type": "function", "function": {
+        "name": "pause_at",
+        "description": (
+            "像人看视频按下暂停键一样，在已观看范围内的精确时间点定格画面：自动拉取该时刻的高清完整原帧（最高 1080p/4K）"
+            "并可选运行单帧高精度文字检测（带归一化坐标 bbox），适合看清当前整屏界面布局、黑板公式、字幕或准备下一步 crop_and_zoom 的坐标。"
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "timestamp": {"type": ["number", "string"], "description": "暂停定格的时间点（秒数如 4.2 或 mm:ss，须在当前已看进度内）"},
+                "run_ocr": {"type": "boolean", "description": "是否同时对该定格高清帧做本机文字与文本框识别，默认 true"},
+                "observation": {"type": "string", "description": "可选：补充记录暂停前已观察到的画面线索"},
+            },
+            "required": ["timestamp"],
+        },
+    }},
+    {"type": "function", "function": {
+        "name": "fast_forward",
+        "description": (
+            f"快进跳过明显无关的片头寒暄、纯等待画面或与问题无关的章节（单次最多快进 {int(MAX_FAST_FORWARD_SPAN)} 秒）。"
+            "快进期间会自动返回被跳过区间的章节/切镜提示与稀疏语音速览摘要，并在落地时刻截取最新画面，若发现速览摘要里出现了关键内容可随时 rewind_and_slowmo 回溯。"
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "to_sec": {"type": ["number", "string"], "description": "快进目标时间点（秒数或 mm:ss，必须大于当前游标）"},
+                "skip_seconds": {"type": "number", "description": "或者指定从当前游标向后快进跳过的秒数（如 30.0）"},
+                "reason": {"type": "string", "description": "快进原因（如：'跳过片头口播介绍直达实操演示'）"},
+                "observation": {"type": "string", "description": "快进前对上一已看窗口的客观观察归档"},
+                "impression": {"type": "string", "description": "更新后的滚动全局印象摘要"},
             },
         },
     }},
@@ -95,7 +135,7 @@ ACTIVE_VIDEO_DEFINITIONS = [
         "name": "rewind_and_slowmo",
         "description": (
             f"对已观看过的模糊、快速动作或低置信度片段回溯并提高帧率慢放（最长 {int(slowmo.MAX_SPAN)} 秒，最高 {int(slowmo.MAX_FPS)} fps，"
-            f"最多 {slowmo.MAX_FRAMES} 帧）。用于看清动作先后顺序、接触瞬间或细微位移。注意：只能回溯当前游标已看过的时段，不能跳看未播放的结尾。"
+            f"最多 {slowmo.MAX_FRAMES} 帧）。用于看清动作先后顺序、接触瞬间或细微位移。注意：只能回溯当前游标已到达过的时段，不能跳看未播放的结尾。"
         ),
         "parameters": {
             "type": "object",
@@ -154,7 +194,7 @@ ACTIVE_VIDEO_DEFINITIONS = [
     {"type": "function", "function": {
         "name": "save_evidence",
         "description": (
-            "将当前已确认的高价值画面事实、关键帧/局部放大图及同区间的感知校准读数存入结构化证据池（evidence_pool），供后续独立复盘核验。"
+            "将当前已确认的高价值画面事实、关键帧/定格帧/局部放大图及同区间的感知校准读数存入结构化证据池（evidence_pool），供后续全局复习对照使用。"
             "note 必须客观记录看到的画面事实与数值，不要写选项字母结论。"
         ),
         "parameters": {
@@ -181,7 +221,6 @@ def _normalize_bbox(bbox) -> tuple[float, float, float, float] | None:
         return None
     if any(math.isnan(v) or math.isinf(v) for v in vals):
         return None
-    # VLM models occasionally emit [0..1000] coordinates instead of [0..1].
     scale = 1000.0 if max(abs(v) for v in vals) > 1.5 else 1.0
     x1, y1, x2, y2 = [max(0.0, min(1.0, v / scale)) for v in vals]
     if x2 < x1:
@@ -197,7 +236,7 @@ def _normalize_bbox(bbox) -> tuple[float, float, float, float] | None:
     return round(x1, 4), round(y1, 4), round(x2, 4), round(y2, 4)
 
 
-def _window_text_slice(tools: "AgentTools", a: float, b: float) -> list[str]:
+def _window_text_slice(tools: "AgentTools", a: float, b: float, *, max_chars: int = 1200) -> list[str]:
     """Timed speech & on-screen captions strictly overlapping [a, b] for causal online playback."""
     picked = [x for x in tools._texts() if x[1] >= a - 0.3 and x[0] <= b + 0.3]
     out: list[str] = []
@@ -205,8 +244,8 @@ def _window_text_slice(tools: "AgentTools", a: float, b: float) -> list[str]:
     for start, _end, text, src in picked:
         prefix = "〔画面字〕" if src == "screen" else "〔原声〕"
         line = f"[{clock(start)}] {prefix}{text}"
-        if used + len(line) > 1200:
-            out.append("…（本段其余字幕可按需用 read_transcript 查看）")
+        if used + len(line) > max_chars:
+            out.append("…（本段其余字幕可按需用 pause_at 或 read_transcript 查看）")
             break
         out.append(line)
         used += len(line)
@@ -218,6 +257,20 @@ def _shot_cuts_in_window(root: Path, a: float, b: float) -> list[float]:
     if record.get("status") != "done":
         return []
     return [round(float(c), 2) for c in (record.get("cuts") or []) if a < float(c) < b]
+
+
+def _chapters_in_window(root: Path, a: float, b: float) -> list[str]:
+    from modules.chapters import load as load_chapters
+
+    record = load_chapters(root) or {}
+    if record.get("status") != "done":
+        return []
+    out = []
+    for ch in record.get("chapters") or []:
+        cs, ce = float(ch.get("start", 0)), float(ch.get("end", 0))
+        if ce >= a and cs <= b:
+            out.append(f"[{clock(cs)}–{clock(ce)}] {ch.get('title', '')}")
+    return out
 
 
 class ActiveVideoTools:
@@ -235,7 +288,6 @@ class ActiveVideoTools:
 
         defs = list(ACTIVE_VIDEO_DEFINITIONS)
         if not base_tools.instruments_enabled():
-            # Keep screen_ocr available even if motion instruments are disabled
             defs = [
                 d if d["function"]["name"] != "run_perception_calibration" else {
                     "type": "function",
@@ -254,7 +306,7 @@ class ActiveVideoTools:
                 for d in defs
             ]
         if include_transcript_search:
-            defs += [d for d in base_tools.DEFINITIONS if d["function"]["name"] in ("read_transcript", "lookup_software", "read_chapters")]
+            defs += [d for d in base_tools.DEFINITIONS if d["function"]["name"] in ("lookup_software", "read_chapters")]
         if audience:
             defs += [base_tools.AUDIENCE_DEFINITIONS[a] for a in audience if a in base_tools.AUDIENCE_DEFINITIONS]
         if include_web and base_tools.web_enabled():
@@ -268,6 +320,10 @@ class ActiveVideoTools:
         args = args or {}
         if name == "step_forward":
             return await self.step_forward(**{k: v for k, v in args.items() if k in ACTIVE_ARGS["step_forward"]})
+        if name == "pause_at":
+            return await self.pause_at(**{k: v for k, v in args.items() if k in ACTIVE_ARGS["pause_at"]})
+        if name == "fast_forward":
+            return await self.fast_forward(**{k: v for k, v in args.items() if k in ACTIVE_ARGS["fast_forward"]})
         if name == "rewind_and_slowmo":
             return await self.rewind_and_slowmo(**{k: v for k, v in args.items() if k in ACTIVE_ARGS["rewind_and_slowmo"]})
         if name == "crop_and_zoom":
@@ -276,7 +332,6 @@ class ActiveVideoTools:
             return await self.run_perception_calibration(**{k: v for k, v in args.items() if k in ACTIVE_ARGS["run_perception_calibration"]})
         if name == "save_evidence":
             return await self.save_evidence(**{k: v for k, v in args.items() if k in ACTIVE_ARGS["save_evidence"]})
-        # Delegate optional read-only tools (lookup_software, web_search, etc.) to base AgentTools
         self.state.budget.record_auxiliary()
         res = await self.base.run(name, args)
         return res if isinstance(res, ToolResult) else ToolResult(str(res), "完成")
@@ -288,19 +343,15 @@ class ActiveVideoTools:
         if start_sec > limit:
             return (
                 f"无法在 {fine_clock(start_sec)}–{fine_clock(end_sec)} 调用 {tool_label}："
-                f"当前顺序观看仅推进到 {fine_clock(self.state.watched_until_sec)}，禁止跳看尚未播放的未来片段。"
-                f"请先调用 step_forward 顺序向后观看。"
+                f"当前顺序观看仅推进到 {fine_clock(self.state.watched_until_sec)}，禁止直接跳看尚未播放的未来细节。"
+                f"请先调用 step_forward 顺序观看，或用 fast_forward 快进推进游标。"
             )
         return None
 
-    async def step_forward(self, duration=None, fps=None, observation: str = "",
-                           confidence: float = 0.8, impression: str = "") -> "ToolResult":
-        from .tools import ToolResult
-
-        vid_dur = float(self.job.video.duration or 0.0)
-        # 1. Commit memory & impression from the previous forward window if present
+    def _commit_previous_step_window(self, observation: str = "", confidence: float = 0.8, impression: str = "") -> str:
+        """Archive pending observation & rolling impression from the last step_forward window."""
         committed_note = ""
-        if self.state.last_step_window is not None and (observation or impression):
+        if self.state.last_step_window is not None:
             prev_a, prev_b = self.state.last_step_window
             if observation:
                 try:
@@ -310,54 +361,19 @@ class ActiveVideoTools:
                 node = self.state.append_memory(prev_a, prev_b, str(observation), confidence=conf_val, source_tool="step_forward")
                 if node:
                     committed_note = f"已归档上一段 [{fine_clock(prev_a)}–{fine_clock(prev_b)}] 观察记录。"
-            if impression:
-                self.state.update_impression(str(impression))
-        elif self.state.last_step_window is not None and not observation:
-            prev_a, prev_b = self.state.last_step_window
-            self.state.append_memory(prev_a, prev_b, "（常规推进，无特殊异常记录）", confidence=0.6, source_tool="step_forward")
+            else:
+                self.state.append_memory(prev_a, prev_b, "（常规推进，无特殊异常记录）", confidence=0.6, source_tool="step_forward")
+            self.state.last_step_window = None
+        if impression:
+            self.state.update_impression(str(impression))
+        return committed_note
 
-        if self.state.finished_watching:
-            return ToolResult(
-                f"{committed_note}\n视频已播放至结尾（{fine_clock(vid_dur)} / {fine_clock(vid_dur)}）。"
-                f"若无需对存疑片段做最后核对，请停止调用工具并给出完整回答。\n{self.state.format_online_status()}".strip(),
-                "已到结尾",
-                0,
-                data={"start": vid_dur, "end": vid_dur, "finished": True},
-            )
-
-        # 2. Compute next sequential window [a, b]
-        a = self.state.cursor_sec
-        rec_dur = default_step_duration(vid_dur)
-        try:
-            step_dur = float(duration) if duration not in (None, "", 0) else rec_dur
-        except (TypeError, ValueError):
-            step_dur = rec_dur
-        step_dur = max(MIN_STEP_DURATION, min(MAX_STEP_DURATION, step_dur))
-        b = min(vid_dur, round(a + step_dur, 2)) if vid_dur > 0 else round(a + step_dur, 2)
-        if vid_dur > 0 and (vid_dur - b) < 0.8:
-            b = vid_dur  # Snap tiny trailing sliver cleanly to video end
-        span = max(0.2, b - a)
-
-        rec_fps = default_step_fps(span)
-        try:
-            rate = float(fps) if fps not in (None, "", 0) else rec_fps
-        except (TypeError, ValueError):
-            rate = rec_fps
-        rate = max(MIN_STEP_FPS, min(MAX_STEP_FPS, rate))
-        n_frames = max(1, min(MAX_STEP_FRAMES, round(span * rate)))
-        times = [round(a + span * (i + 0.5) / n_frames, 2) for i in range(n_frames)]
-
-        # 3. Fetch chronological frames (reusing nearby cached slots first to minimize latency)
+    async def _fetch_moments(self, times: list[float], label_prefix: str = "顺序画面") -> tuple[list[tuple[str, Path]], list[str], list[float], str]:
         ok_slots = [s for s in self.job.in_time_order() if s.status == "ok" and self.job.frame_path(s.index).is_file()]
         extra_dir = self.job.root / "extra"
         extra_dir.mkdir(parents=True, exist_ok=True)
 
-        chosen_images: list[tuple[str, Path]] = []
-        chosen_urls: list[str] = []
-        chosen_secs: list[float] = []
-
         async def resolve_one(t: float) -> tuple[float, Path | None, str]:
-            # Reuse an existing sampled keyframe if within 0.35s
             nearest = min(ok_slots, key=lambda s: abs(s.time - t), default=None)
             if nearest is not None and abs(nearest.time - t) <= 0.35:
                 return round(nearest.time, 2), self.job.frame_path(nearest.index), f"/api/link-jobs/{self.job.id}/frames/{nearest.index}.jpg"
@@ -370,23 +386,67 @@ class ActiveVideoTools:
         if not all(p is not None for _, p, _ in fetched) and await self.base._refresh():
             fetched = await asyncio.gather(*(resolve_one(t) for t in times))
 
+        chosen_images: list[tuple[str, Path]] = []
+        chosen_urls: list[str] = []
+        chosen_secs: list[float] = []
         for t_actual, path, url in fetched:
             if path is not None and path.is_file():
-                chosen_images.append((f"顺序画面 · {fine_clock(t_actual)}", path))
+                chosen_images.append((f"{label_prefix} · {fine_clock(t_actual)}", path))
                 chosen_urls.append(url)
                 chosen_secs.append(t_actual)
 
         fallback_note = ""
-        if not chosen_images:
-            in_window = [s for s in ok_slots if a - 1.0 <= s.time <= b + 1.0][:MAX_STEP_FRAMES]
+        if not chosen_images and times:
+            a, b = min(times), max(times)
+            in_window = [s for s in ok_slots if a - 1.5 <= s.time <= b + 1.5][:MAX_STEP_FRAMES]
             for s in in_window:
-                chosen_images.append((f"顺序画面 · {fine_clock(s.time)}", self.job.frame_path(s.index)))
+                chosen_images.append((f"{label_prefix} · {fine_clock(s.time)}", self.job.frame_path(s.index)))
                 chosen_urls.append(f"/api/link-jobs/{self.job.id}/frames/{s.index}.jpg")
                 chosen_secs.append(round(s.time, 2))
             if chosen_images:
                 fallback_note = "（原流不可重读，已使用该时段预抽关键帧）"
+        return chosen_images, chosen_urls, chosen_secs, fallback_note
 
-        # 4. Advance cursor & state
+    async def step_forward(self, duration=None, fps=None, observation: str = "",
+                           confidence: float = 0.8, impression: str = "") -> "ToolResult":
+        from .tools import ToolResult
+
+        vid_dur = float(self.job.video.duration or 0.0)
+        committed_note = self._commit_previous_step_window(observation, confidence, impression)
+
+        if self.state.finished_watching:
+            return ToolResult(
+                f"{committed_note}\n视频已播放至结尾（{fine_clock(vid_dur)} / {fine_clock(vid_dur)}）。"
+                f"若无需对存疑片段做最后核对，请停止调用工具并给出完整回答。\n{self.state.format_online_status()}".strip(),
+                "已到结尾",
+                0,
+                data={"start": vid_dur, "end": vid_dur, "finished": True,
+                      "committed_observation": str(observation or ""), "impression": self.state.global_impression},
+            )
+
+        a = self.state.cursor_sec
+        rec_dur = default_step_duration(vid_dur)
+        try:
+            step_dur = float(duration) if duration not in (None, "", 0) else rec_dur
+        except (TypeError, ValueError):
+            step_dur = rec_dur
+        step_dur = max(MIN_STEP_DURATION, min(MAX_STEP_DURATION, step_dur))
+        b = min(vid_dur, round(a + step_dur, 2)) if vid_dur > 0 else round(a + step_dur, 2)
+        if vid_dur > 0 and (vid_dur - b) < 0.8:
+            b = vid_dur
+        span = max(0.2, b - a)
+
+        rec_fps = default_step_fps(span)
+        try:
+            rate = float(fps) if fps not in (None, "", 0) else rec_fps
+        except (TypeError, ValueError):
+            rate = rec_fps
+        rate = max(MIN_STEP_FPS, min(MAX_STEP_FPS, rate))
+        n_frames = max(1, min(MAX_STEP_FRAMES, round(span * rate)))
+        times = [round(a + span * (i + 0.5) / n_frames, 2) for i in range(n_frames)]
+
+        chosen_images, chosen_urls, chosen_secs, fallback_note = await self._fetch_moments(times, "顺序画面")
+
         self.state.cursor_sec = b
         self.state.watched_until_sec = max(self.state.watched_until_sec, b)
         self.state.last_step_window = (a, b)
@@ -394,7 +454,6 @@ class ActiveVideoTools:
         if chosen_images:
             self.state.remember_visuals(a, b, chosen_images, chosen_urls)
 
-        # 5. Assemble incremental multimodal context (shot cuts + timed speech/OCR in [a, b])
         window_cuts = _shot_cuts_in_window(self.job.root, a, b)
         text_lines = _window_text_slice(self.base, a, b)
         lines = []
@@ -411,11 +470,11 @@ class ActiveVideoTools:
             lines.append("本段无识别到的语音或字幕。")
         lines.append(self.state.format_online_status())
         if self.state.finished_watching:
-            lines.append("提示：已顺序看完整个视频！请在记录完最后一段观察或对存疑点回溯/校准后，给出最终回答。")
+            lines.append("提示：已顺序看完整个视频！请在记录完最后一段观察或对存疑点暂停/慢放/校准后，给出初版总结回答。")
         else:
             lines.append(
-                "下一步指引：若本段动作过快、模糊或涉及计数/运镜/小字细节，可立即调用 rewind_and_slowmo、crop_and_zoom "
-                "或 run_perception_calibration 取证并用 save_evidence 入池；若清晰无误，请调用 step_forward 继续推进并填写本段 observation 与 impression。"
+                "下一步指引：可按需调用 pause_at 定格看高清全屏、rewind_and_slowmo 慢放、crop_and_zoom 放大局部、"
+                "run_perception_calibration 运行感知仪器、fast_forward 快进无关段落，或调用 step_forward 继续推进并更新 observation 与 impression。"
             )
 
         return ToolResult(
@@ -431,6 +490,181 @@ class ActiveVideoTools:
                 "frames": chosen_urls,
                 "cursor_sec": self.state.cursor_sec,
                 "finished": self.state.finished_watching,
+                "committed_observation": str(observation or ""),
+                "impression": self.state.global_impression,
+            },
+        )
+
+    async def pause_at(self, timestamp=0, run_ocr: bool = True, observation: str = "") -> "ToolResult":
+        """Pause at an exact watched moment to inspect a full-resolution frame and optional OCR boxes."""
+        from modules.screentext import ocr
+        from .tools import ToolResult, parse_time
+
+        t_raw = parse_time(timestamp)
+        if t_raw is None:
+            return ToolResult("timestamp 时间格式无效。", "参数错误", error=True)
+        vid_dur = float(self.job.video.duration or 0.0)
+        t = max(0.0, min(t_raw, vid_dur)) if vid_dur > 0 else max(0.0, t_raw)
+
+        causal_err = self._check_causal_range(t, t, "pause_at")
+        if causal_err:
+            return ToolResult(causal_err, "越界暂停已拦截", error=True)
+
+        pkey = "ocr" if run_ocr else "raw"
+        budget_err = self.state.budget.check_inspect("pause_at", max(0.0, t - 0.25), t + 0.25, param_key=pkey)
+        if budget_err:
+            return ToolResult(budget_err, "重复或超预算已拦截", error=True)
+
+        extra_dir = self.job.root / "extra"
+        extra_dir.mkdir(parents=True, exist_ok=True)
+        hd_name = f"{int(round(t * 100)):08d}-hd.jpg"
+        hd_path = extra_dir / hd_name
+        public_url = f"/api/link-jobs/{self.job.id}/extra/{hd_name}"
+
+        got_frame = hd_path.is_file() or await self.base.sharp(t, hd_path, DETAIL_WIDTH)
+        if not got_frame:
+            reg_name = f"{int(round(t * 100)):08d}.jpg"
+            reg_path = extra_dir / reg_name
+            if reg_path.is_file() or await self.base._grab_at(t, reg_path):
+                hd_path, public_url, got_frame = reg_path, f"/api/link-jobs/{self.job.id}/extra/{reg_name}", True
+            else:
+                ok_slots = [s for s in self.job.in_time_order() if s.status == "ok" and self.job.frame_path(s.index).is_file()]
+                nearest = min(ok_slots, key=lambda s: abs(s.time - t), default=None)
+                if nearest is not None and abs(nearest.time - t) <= 3.0:
+                    hd_path = self.job.frame_path(nearest.index)
+                    public_url = f"/api/link-jobs/{self.job.id}/frames/{nearest.index}.jpg"
+                    got_frame = True
+
+        if not got_frame or not hd_path.is_file():
+            return ToolResult(f"无法在 {fine_clock(t)} 定格读取画面。", "读取失败", error=True)
+
+        if observation:
+            self.state.append_memory(t, t, str(observation), confidence=0.85, source_tool="pause_at")
+
+        ocr_lines: list[str] = []
+        if run_ocr and ocr.available():
+            found = await asyncio.to_thread(ocr.recognize, str(hd_path))
+            for ln in found:
+                if ln.text.strip():
+                    ocr_lines.append(
+                        f"「{ln.text.strip()}」（置信度 {ln.confidence:.2f}，"
+                        f"bbox=[{ln.x:.2f},{ln.y:.2f},{ln.x + ln.w:.2f},{ln.y + ln.h:.2f}]）"
+                    )
+            if ocr_lines:
+                self.state.remember_calibration(t, t, {"start": t, "end": t, "mode": "pause_ocr", "ocr_lines": ocr_lines[:20]})
+
+        nearby_speech = _window_text_slice(self.base, max(0.0, t - 1.5), t + 1.5, max_chars=600)
+        label = f"暂停定格高清帧 · {fine_clock(t)}"
+        self.state.budget.record_inspect("pause_at", max(0.0, t - 0.25), t + 0.25, param_key=pkey, summary=f"定格 {fine_clock(t)}")
+        self.state.remember_visuals(t, t, [(label, hd_path)], [public_url])
+
+        lines = [f"【已暂停在 {fine_clock(t)}】完整高清定格帧见下一条消息。"]
+        if ocr_lines:
+            lines.append(f"当前画面识别到 {len(ocr_lines)} 处文字（可据此直接读取或用 bbox 调 crop_and_zoom 放大）：\n" + "\n".join(ocr_lines[:18]))
+        if nearby_speech:
+            lines.append("暂停点前后 1.5 秒同步语音/字幕：\n" + "\n".join(nearby_speech))
+        lines.append("提示：确认关键信息后可调用 save_evidence 入池，再调用 step_forward 恢复向后播放。")
+
+        return ToolResult(
+            "\n".join(lines),
+            f"定格 {fine_clock(t)}" + (f" · {len(ocr_lines)} 处字" if ocr_lines else ""),
+            1,
+            [(label, hd_path)],
+            data={"timestamp": t, "start": t, "end": t, "frames": [public_url], "ocr_lines": ocr_lines[:20]},
+        )
+
+    async def fast_forward(self, to_sec=None, skip_seconds=None, reason: str = "",
+                           observation: str = "", impression: str = "") -> "ToolResult":
+        """Fast-forward playhead past irrelevant stretches while returning a skim digest + landing frame."""
+        from .tools import ToolResult, parse_time
+
+        vid_dur = float(self.job.video.duration or 0.0)
+        committed_note = self._commit_previous_step_window(observation, 0.8, impression)
+
+        if self.state.finished_watching:
+            return ToolResult("视频已在结尾，无需继续快进。", "已在结尾", 0,
+                              data={"start": vid_dur, "end": vid_dur, "finished": True})
+
+        cur = self.state.cursor_sec
+        target: float | None = parse_time(to_sec) if to_sec not in (None, "") else None
+        if target is None and skip_seconds not in (None, ""):
+            try:
+                target = cur + float(skip_seconds)
+            except (TypeError, ValueError):
+                target = None
+        if target is None:
+            target = cur + max(12.0, default_step_duration(vid_dur) * 2.5)
+
+        if target <= cur + 0.5:
+            return ToolResult(
+                f"fast_forward 目标时间（{fine_clock(target)}）必须大于当前游标（{fine_clock(cur)}）；"
+                f"若需回看过去片段，请调用 rewind_and_slowmo 或 pause_at。",
+                "快进方向错误",
+                error=True,
+            )
+
+        capped_target = min(cur + MAX_FAST_FORWARD_SPAN, target)
+        if vid_dur > 0:
+            capped_target = min(vid_dur, capped_target)
+            if (vid_dur - capped_target) < 0.8:
+                capped_target = vid_dur
+        capped_target = round(capped_target, 2)
+        span = round(capped_target - cur, 2)
+
+        # Build skim digest across [cur, capped_target] so fast-forwarding never misses major topic shifts silently
+        crossed_chapters = _chapters_in_window(self.job.root, cur, capped_target)
+        crossed_cuts = _shot_cuts_in_window(self.job.root, cur, capped_target)
+        all_texts = [x for x in self.base._texts() if x[1] >= cur and x[0] <= capped_target]
+        skim_step = max(1, len(all_texts) // 6) if all_texts else 1
+        skim_lines = [
+            f"[{clock(x[0])}] {'〔画面字〕' if x[3] == 'screen' else '〔原声〕'}{x[2]}"
+            for x in all_texts[::skim_step][:6]
+        ]
+
+        # Grab 1–2 landing preview frames at the destination playhead
+        landing_times = [capped_target] if vid_dur <= 0 or capped_target < vid_dur else [max(cur, round(vid_dur - 0.5, 2))]
+        landing_imgs, landing_urls, landing_secs, fb_note = await self._fetch_moments(landing_times, "快进落地画面")
+
+        why = reason.strip() or "快进略过中间过渡段"
+        skim_brief = f"快进略过（{why}）；期间经过 {len(crossed_cuts)} 处切镜"
+        if skim_lines:
+            skim_brief += "，速览摘要：" + " / ".join(s[:40] for s in skim_lines[:3])
+        self.state.append_memory(cur, capped_target, skim_brief, confidence=0.55, source_tool="fast_forward")
+
+        self.state.cursor_sec = capped_target
+        self.state.watched_until_sec = max(self.state.watched_until_sec, capped_target)
+        self.state.last_step_window = None
+        self.state.budget.record_step()
+        if landing_imgs:
+            self.state.remember_visuals(capped_target, capped_target, landing_imgs, landing_urls)
+
+        lines = []
+        if committed_note:
+            lines.append(committed_note)
+        lines.append(f"【已快进 {span:.1f}s】游标从 {fine_clock(cur)} 推进至 {fine_clock(capped_target)}（原因：{why}）。{fb_note}")
+        if crossed_chapters:
+            lines.append("快进跨越的章节：" + "；".join(crossed_chapters))
+        if crossed_cuts:
+            lines.append(f"快进区间共检测到 {len(crossed_cuts)} 处镜头切换（如 {', '.join(fine_clock(c) for c in crossed_cuts[:6])}）。")
+        if skim_lines:
+            lines.append("快进区间语音/字幕速览（若发现其中有你要找的关键点，可立即调用 rewind_and_slowmo 回溯该秒数）：\n" + "\n".join(skim_lines))
+        lines.append(self.state.format_online_status())
+
+        return ToolResult(
+            "\n".join(lines),
+            f"快进 {fine_clock(cur)}→{fine_clock(capped_target)}",
+            len(landing_imgs),
+            landing_imgs,
+            data={
+                "start": cur,
+                "end": capped_target,
+                "secs": landing_secs,
+                "frames": landing_urls,
+                "cursor_sec": self.state.cursor_sec,
+                "finished": self.state.finished_watching,
+                "reason": why,
+                "committed_observation": str(observation or ""),
+                "impression": self.state.global_impression,
             },
         )
 
@@ -459,7 +693,6 @@ class ActiveVideoTools:
 
         res = await self.base.replay(start=a, end=b, fps=rate)
         if res.error:
-            # Fallback to view_frames if source stream is gone but cached keyframes exist
             fallback = await self.base.view_frames(start=a, end=b, count=6)
             if not fallback.error:
                 self.state.budget.record_inspect("rewind_and_slowmo", a, b, fps=rate, summary=fallback.summary)
@@ -515,7 +748,6 @@ class ActiveVideoTools:
             src_path = hd_dir / f"zoomsrc-{int(round(t * 1000)):09d}.jpg"
             got_hd = src_path.is_file() or await self.base.sharp(t, src_path, DETAIL_WIDTH)
             if not got_hd:
-                # Fall back to nearest available keyframe slot
                 ok_slots = [s for s in self.job.in_time_order() if s.status == "ok" and self.job.frame_path(s.index).is_file()]
                 nearest = min(ok_slots, key=lambda s: abs(s.time - t), default=None)
                 if nearest is None or abs(nearest.time - t) > 3.0:
@@ -690,7 +922,6 @@ class ActiveVideoTools:
                             )
 
         if not collected_lines:
-            # Fallback to pre-extracted screentext segments
             segs = [c for c in (self.job.screentext.segments if self.job.screentext else []) if c.end >= a - 0.5 and c.start <= b + 0.5]
             collected_lines = [f"[{fine_clock(c.start)}] 「{c.text}」（预识别字幕）" for c in segs]
 
