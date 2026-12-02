@@ -186,3 +186,80 @@ def test_new_key_does_not_go_to_an_environment_locked_origin(files, monkeypatch)
     assert client.put("/api/settings", json={"values": values}).status_code == 400
     probe = client.post("/api/settings/llm/test", json={"values": values}).json()
     assert probe["checks"]["connection"]["code"] == "locked_origin"
+
+
+@pytest.mark.parametrize(("prefix", "role"), [("LLM", "text"), ("VISION", "vision")])
+def test_new_key_does_not_carry_saved_private_headers_to_another_origin(files, monkeypatch, prefix, role):
+    from modules.llm import probe
+    from modules.settings import read_local, write_local
+
+    field = f"{prefix}_EXTRA_HEADERS"
+    saved_header = '{"X-Service-Token":"fixture-old-header"}'
+    base = f"{prefix}_BASE_URL"
+    write_local({
+        "VISION_MODE": "separate",
+        f"{prefix}_PRESET": "openai",
+        f"{prefix}_API_KEY": "fixture-old-key",
+        f"{prefix}_MODEL": "fixture-model",
+        base: "https://first.test/v1",
+        field: saved_header,
+    })
+    monkeypatch.setattr(probe, "create_client", lambda *_: pytest.fail("Blocked drafts must not contact the provider"))
+    client = _client()
+    assert client.put("/api/settings", json={"values": {base: "https://first.test/subpath/v1"}}).status_code == 200
+
+    destination = {base: "https://second.test/v1", f"{prefix}_API_KEY": "fixture-new-key"}
+    draft = {"values": destination}
+    response = client.put("/api/settings", json=draft)
+    assert response.status_code == 400 and "自定义请求头" in response.json()["detail"]
+    assert read_local()[base] == "https://first.test/subpath/v1"
+    result = client.post(f"/api/settings/llm/test?role={role}", json=draft).json()
+    assert result["checks"]["connection"]["code"] == "new_headers_origin"
+    models = client.post(f"/api/settings/llm/models?role={role}", json=draft).json()
+    assert not models["models"] and "自定义请求头" in models["message"]
+
+    assert client.put("/api/settings", json={**draft, "clear": [field]}).status_code == 200
+    assert field not in read_local()
+    assert client.put("/api/settings", json={"values": {
+        base: "https://third.test/v1", field: '{"X-Service-Token":"fixture-new-header"}',
+    }}).status_code == 400
+    assert client.put("/api/settings", json={"values": {
+        base: "https://third.test/v1", f"{prefix}_API_KEY": "fixture-third-key",
+        field: '{"X-Service-Token":"fixture-third-header"}',
+    }}).status_code == 200
+
+
+def test_headers_in_incomplete_profile_stay_at_their_origin(files):
+    from modules.settings import read_local, write_local
+
+    write_local({"LLM_BASE_URL": "https://first.test/v1",
+                 "LLM_EXTRA_HEADERS": '{"X-Service-Token":"fixture-header"}'})
+    response = _client().put("/api/settings", json={"values": {"LLM_BASE_URL": "https://second.test/v1"}})
+    assert response.status_code == 400 and "自定义请求头" in response.json()["detail"]
+    assert read_local()["LLM_BASE_URL"] == "https://first.test/v1"
+
+
+def test_environment_overrides_protect_effective_private_headers(files, monkeypatch):
+    from modules.settings import write_local
+
+    write_local({"LLM_BASE_URL": "https://first.test/v1", "LLM_API_KEY": "fixture-key", "LLM_MODEL": "m"})
+    monkeypatch.setenv("LLM_EXTRA_HEADERS", '{"X-Service-Token":"fixture-environment-header"}')
+    client = _client()
+    destination = {"LLM_BASE_URL": "https://second.test/v1", "LLM_API_KEY": "fixture-new-key"}
+    for payload in (
+        {"values": destination, "clear": ["LLM_EXTRA_HEADERS"]},
+        {"values": {**destination, "LLM_EXTRA_HEADERS": '{"X-Service-Token":"fixture-new-header"}'}},
+    ):
+        response = client.put("/api/settings", json=payload)
+        assert response.status_code == 400 and "自定义请求头" in response.json()["detail"]
+        checks = client.post("/api/settings/llm/test", json=payload).json()["checks"]
+        assert checks["connection"]["code"] == "new_headers_origin"
+
+    monkeypatch.delenv("LLM_EXTRA_HEADERS")
+    monkeypatch.setenv("LLM_BASE_URL", "https://first.test/v1")
+    payload = {"values": {"LLM_BASE_URL": "https://second.test/v1",
+                          "LLM_EXTRA_HEADERS": '{"X-Service-Token":"fixture-new-header"}'}}
+    response = client.put("/api/settings", json=payload)
+    assert response.status_code == 400 and "被环境变量覆盖" in response.json()["detail"]
+    checks = client.post("/api/settings/llm/test", json=payload).json()["checks"]
+    assert checks["connection"]["code"] == "locked_origin"

@@ -5,7 +5,8 @@ import zlib
 
 import httpx
 
-from .client import LLMConfig, LLMError, Usage, create_client, origin_of
+from ..llm_protocol import PRESETS, endpoint_parts, preset_name
+from .client import LLMConfig, LLMError, OLLAMA_BASE_URL, Usage, create_client, extra_headers, origin_of
 
 _CREDENTIAL_FIELDS = {"DEEPSEEK_API_KEY", "VISION_REUSE_KEY"} | {
     f"{prefix}_{part}" for prefix in ("LLM", "VISION")
@@ -16,6 +17,20 @@ _CREDENTIAL_FIELDS = {"DEEPSEEK_API_KEY", "VISION_REUSE_KEY"} | {
 def _credential_config(env, prefix):
     routing = {name: env[name] for name in _CREDENTIAL_FIELDS if name in env}
     return LLMConfig.from_env(routing, prefix=prefix, require_model=False)
+
+
+def _service_origin(env, prefix):
+    """Read the service address even while the model name or key is still missing."""
+    base = env.get(f"{prefix}_BASE_URL", "").strip()
+    if not base:
+        provider = env.get(f"{prefix}_PROVIDER", "").strip().lower()
+        preset = PRESETS.get(preset_name(env, prefix))
+        base = OLLAMA_BASE_URL if provider == "ollama" else (preset[1] if preset else "")
+    try:
+        endpoint, _ = endpoint_parts(base, allow_api_version=True)
+        return origin_of(endpoint)
+    except ValueError:
+        return None
 
 
 def red_sample() -> str:
@@ -51,8 +66,31 @@ def check_saved_key_origin(config, env, saved, prefix, updates):
         raise LLMError("new_origin", "更换服务地址后，请填写该服务的 API Key")
 
 
+def check_saved_headers_origin(env, saved, prefix, updates):
+    """A new API key does not authorize forwarding the previous service's private headers."""
+    field = f"{prefix}_EXTRA_HEADERS"
+    value = env.get(field, "").strip()
+    if not value or env == saved:
+        return
+    try:
+        if not extra_headers(value):
+            return
+    except LLMError:
+        # A malformed stored header can still be explicitly cleared or replaced.
+        pass
+    origin = _service_origin(env, prefix)
+    if updates.get(field) == value:
+        submitted_url = updates.get(f"{prefix}_BASE_URL")
+        if submitted_url and origin_of(submitted_url) != origin:
+            raise LLMError("locked_origin", "服务地址被环境变量覆盖，请先解除覆盖再更换自定义请求头")
+        return
+    if origin != _service_origin(saved, prefix):
+        raise LLMError("new_headers_origin", "更换服务地址后，请清除或重新填写自定义请求头")
+
+
 def check_settings_save(env, saved, updates):
     for prefix in ("LLM", "VISION"):
+        check_saved_headers_origin(env, saved, prefix, updates)
         fields = {f"{prefix}_{part}" for part in ("PROVIDER", "PRESET", "BASE_URL", "API_KEY", "REUSE_KEY")}
         if not any(env.get(name) != saved.get(name) for name in fields):
             continue
@@ -65,6 +103,7 @@ def check_settings_save(env, saved, updates):
 
 
 def _client(env, saved, prefix, updates, require_model=True):
+    check_saved_headers_origin(env, saved, prefix, updates)
     config = LLMConfig.from_env(env, prefix=prefix, require_model=require_model)
     check_saved_key_origin(config, env, saved, prefix, updates)
     config.first_token_timeout = min(20, config.first_token_timeout)
@@ -86,7 +125,7 @@ async def models(env, saved, prefix, updates):
         finally:
             await client.aclose()
     except LLMError as exc:
-        if exc.code in {"new_origin", "locked_origin"}:
+        if exc.code in {"new_origin", "new_headers_origin", "locked_origin"}:
             return {"models": [], "message": exc.message}
     except (httpx.HTTPError, ValueError, TypeError, AttributeError):
         pass
