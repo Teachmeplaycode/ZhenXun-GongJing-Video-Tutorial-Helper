@@ -173,13 +173,15 @@ function blocks(text) {
       result.push(table)
     } else if (!line.trim()) {
       para = null
+      code = code
     } else if (/^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(line)) {
       para = null
       result.push({ kind: 'hr' })
     } else if (/^\s*>\s?/.test(line)) {
       const quoted = line.replace(/^\s*>\s?/, '')
+      const prevLineIsQuote = i > 0 && /^\s*>\s?/.test(lines[i - 1])
       const last = result[result.length - 1]
-      if (last?.kind === 'quote' && !para) last.lines.push(quoted)
+      if (last?.kind === 'quote' && prevLineIsQuote) last.lines.push(quoted)
       else result.push({ kind: 'quote', lines: [quoted] })
       para = null
     } else if (heading) {
@@ -217,6 +219,26 @@ export function renderMarkdown(text, { onTime = null, duration = null, tail = nu
     }
     if (b.kind === 'hr') return <hr key={key} className="md-hr" />
     if (b.kind === 'quote') {
+      const cotHead = (b.lines[0] || '').match(/^\*\*\[([^\]]*(?:边看边想|边看边记|收尾推导|第一遍印象串联|POHUR\s*置信早停|复盘对照)[^\]]*)\]\*\*\s*(.*)$/)
+      const isMetaOnlyCot = !cotHead && /^\*\*(?:当前印象|待确认盲点)\*\*[：:]/.test(b.lines[0] || '')
+      if (cotHead || isMetaOnlyCot) {
+        const badgeLabel = cotHead ? cotHead[1] : '当前状态更新'
+        const firstBody = cotHead ? cotHead[2] : ''
+        const restLines = cotHead ? b.lines.slice(1) : b.lines
+        const cotKind = /早停/.test(badgeLabel) ? 'early-stop' : /复盘对照/.test(badgeLabel) ? 'review' : 'watch'
+        return (
+          <blockquote key={key} className="md-quote md-quote--cot" data-cot-kind={cotKind}>
+            <div className="md-cot__head">
+              <span className="md-cot__badge mono-sm">{inline(badgeLabel, ctx, `${key}-badge`)}</span>
+              {firstBody ? <span className="md-cot__lead">{inline(firstBody, ctx, `${key}-lead`)}</span> : null}
+            </div>
+            {restLines.map((l, j) => (
+              <div key={j} className="md-cot__sub">{inline(l, ctx, `${key}-sub-${j}`)}</div>
+            ))}
+            {end}
+          </blockquote>
+        )
+      }
       return <blockquote key={key} className="md-quote">{b.lines.map((l, j) => <React.Fragment key={j}>{j ? <br /> : null}{inline(l, ctx, `${key}-${j}`)}</React.Fragment>)}{end}</blockquote>
     }
     if (b.kind === 'table') {

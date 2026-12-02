@@ -11,11 +11,19 @@ export function collectExtras(messages) {
       if (part.kind !== 'steps') continue
       for (const call of part.calls) {
         const d = call.data
-        const kind = call.tool === 'frames.replay' ? 'replay' : call.tool === 'frames.view' ? 'view' : null
+        const isReplay = call.tool === 'frames.replay' || call.tool === 'player.rewind_slowmo'
+        const isView = (
+          call.tool === 'frames.view'
+          || call.tool === 'player.step_forward'
+          || call.tool === 'player.fast_forward'
+          || call.tool === 'player.pause_at'
+          || call.tool === 'player.crop_zoom'
+        )
+        const kind = isReplay ? 'replay' : isView ? 'view' : null
         if (!kind || !d?.frames?.length) continue
-        const times = kind === 'replay' ? d.times : d.secs
+        const times = isReplay ? (d.times || d.secs) : (d.secs || (d.timestamp != null ? [d.timestamp] : d.times))
         const frames = d.frames
-          .map((path, i) => ({ src: apiUrl(path), time: Number(times?.[i]), kind }))
+          .map((path, i) => ({ src: apiUrl(path), time: Number(times?.[i] ?? d.timestamp ?? d.start), kind }))
           .filter((f) => Number.isFinite(f.time) && !seen.has(f.src))
         if (!frames.length) continue
         frames.forEach((f) => seen.add(f.src))
