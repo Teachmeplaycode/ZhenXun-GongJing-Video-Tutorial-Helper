@@ -1,6 +1,7 @@
 """Comprehensive unit & integration tests for Sequential Incremental Memory,
-Interactive Playback & Perception Calibration Tools (including pause_at & fast_forward),
-Chronological Frame Sampling, Live Step-by-Step CoT Streaming, and Two-Stage Full-Video Review.
+ReViSe POHUR Belief Tracking & Confidence-Gated Early Stopping,
+OmniAgent Duration-Adaptive Turn Budgets & Strict Distill-Before-Purge Frame Eviction,
+Interactive Playback & Perception Calibration Tools, and Two-Stage Full-Video Review.
 """
 from __future__ import annotations
 
@@ -15,6 +16,8 @@ import numpy as np
 import pytest
 
 from modules.agent.active_run import (
+    TransientVisualTurn,
+    compute_adaptive_budgets,
     evict_transient_frames,
     extract_choice,
     sanitize_live_cot,
@@ -23,7 +26,7 @@ from modules.agent.active_run import (
 from modules.agent.active_tools import ActiveVideoTools
 from modules.agent.evidence import with_evidence
 from modules.agent.run import TOOL_MARKUP, image_message, run_agent
-from modules.agent.state import VideoAgentState, span_iou
+from modules.agent.state import VideoAgentState, requires_full_video_pass, span_iou
 from modules.agent.tools import AgentTools
 from modules.frames import FrameJob, GrabResult, cuts, instruments
 from modules.frames import replay as slowmo
@@ -165,6 +168,120 @@ def test_state_monotonic_memory_and_anti_anchoring():
     assert "DSML" not in clean_cot
 
 
+def test_pohur_uncertainty_tracking_seen_spans_and_early_stop_guards():
+    state = VideoAgentState(video_id="v_pohur", video_duration=30.0, cursor_sec=6.0, watched_until_sec=6.0)
+
+    # `P` merges contiguous/overlapping visual intervals, while `fast_forward` does NOT mark skipped stretches seen
+    state.append_memory(0.0, 3.0, "打开 Blender 修改器菜单", source_tool="step_forward")
+    state.append_memory(3.0, 6.0, "添加细分曲面修改器", source_tool="step_forward")
+    state.record_seen_span(2.2, 4.5)
+    state.append_memory(6.0, 18.0, "快进略过中间渲染等待", source_tool="fast_forward")
+    assert state.seen_spans == [(0.0, 6.0)]
+
+    # `U` tracks open uncertainties and never leaks into Stage 2A blind timeline
+    state.update_uncertainties(["尚未看清 Levels 参数具体数值；因此选 B", "尚未确认是否开启平滑着色"])
+    assert len(state.open_uncertainties) == 2
+    assert "选 B" not in state.open_uncertainties[0]
+    assert state.open_uncertainties[0] not in state.format_blind_timeline()
+
+    # Early stop is blocked while `U` is non-empty or no high-confidence evidence exists
+    ok, why = state.can_early_stop("面板里的 Levels 参数设成了多少？")
+    assert ok is False and "盲点 U" in why
+
+    state.resolve_uncertainty("Levels 参数")
+    assert len(state.open_uncertainties) == 1
+    assert len(state.resolved_uncertainties) == 1
+
+    state.resolve_uncertainty("全部")
+    assert state.open_uncertainties == []
+
+    # Still blocked until `evidence_pool` has a high-confidence (`>= 0.85`) EvidenceRecord
+    ok, why = state.can_early_stop("面板里的 Levels 参数设成了多少？")
+    assert ok is False and "证据池" in why
+
+    state.add_evidence(3.2, 4.0, "定格确认细分曲面 Levels 参数为 3", confidence=0.92, attach_visual=False)
+
+    # Global/counting/ordering/ending queries MUST still refuse early stop!
+    assert requires_full_video_pass("细分按钮一共按了几次？") is True
+    assert requires_full_video_pass("请按先后顺序总结所有步骤") is True
+    assert state.can_early_stop("细分按钮一共按了几次？")[0] is False
+
+    # Localized query with cleared `U` + high-confidence evidence succeeds!
+    ok, why = state.can_early_stop("面板里的 Levels 参数设成了多少？")
+    assert ok is True and "EV01" in why
+
+
+def test_omniagent_adaptive_step_budget_scaling(monkeypatch):
+    monkeypatch.delenv("ACTIVE_MAX_ROUNDS", raising=False)
+    monkeypatch.delenv("ACTIVE_MAX_INSPECT", raising=False)
+    monkeypatch.setenv("ACTIVE_DYNAMIC_STEPS", "on")
+
+    short_rounds, short_inspect, _, is_dyn = compute_adaptive_budgets(6.0)
+    mid_rounds, mid_inspect, _, _ = compute_adaptive_budgets(180.0)
+    long_rounds, long_inspect, _, _ = compute_adaptive_budgets(600.0)
+    hour_rounds, hour_inspect, _, _ = compute_adaptive_budgets(3600.0)
+
+    assert is_dyn is True
+    assert short_rounds == 8 and short_inspect == 8
+    assert short_rounds < mid_rounds < long_rounds <= hour_rounds == 32
+    assert long_inspect >= 12 and hour_inspect == 14
+
+    # Explicit override disables dynamic calculation cleanly
+    monkeypatch.setenv("ACTIVE_MAX_ROUNDS", "11")
+    r_override, _, _, is_dyn_override = compute_adaptive_budgets(600.0)
+    assert r_override == 11 and is_dyn_override is False
+
+
+def test_omniagent_strict_distill_before_purge_eviction(tmp_path: Path):
+    f1, f2, f3, f4 = [tmp_path / f"f{i}.jpg" for i in range(1, 5)]
+    for p in (f1, f2, f3, f4):
+        _write_test_jpg(p)
+
+    # Legacy 2-tuple behavior remains backward-compatible
+    legacy_msgs = [
+        {"role": "system", "content": "sys"},
+        image_message([("帧 1", f1)]),
+        {"role": "assistant", "content": "继续"},
+        image_message([("帧 2", f2)]),
+    ]
+    evict_transient_frames(legacy_msgs, [(1, "00:00-00:03"), (3, "00:03-00:06")], keep_recent=1)
+    assert isinstance(legacy_msgs[1]["content"], str)
+    assert isinstance(legacy_msgs[3]["content"], list)
+
+    # Strict Distill-Before-Purge with `TransientVisualTurn` + `VideoAgentState`
+    state = VideoAgentState(video_id="v_ota", video_duration=20.0)
+    msgs = [
+        {"role": "system", "content": "sys"},
+        image_message([("窗口 1", f1)]),   # idx 1: [0.0, 3.0], NOT YET distilled!
+        {"role": "assistant", "content": "先暂停细看 1.5s"},
+        image_message([("暂停帧", f2)]),   # idx 3: [1.5, 1.5], latest
+    ]
+    turns = [
+        TransientVisualTurn(msg_idx=1, label="00:00-00:03", start_sec=0.0, end_sec=3.0, kind="step", distilled=False),
+        TransientVisualTurn(msg_idx=3, label="定格 00:01.50", start_sec=1.5, end_sec=1.5, kind="inspect", distilled=False),
+    ]
+
+    # Because [0.0, 3.0] has NOT been distilled into `memory_chain` or `evidence_pool`, it MUST NOT be evicted!
+    evicted_n = evict_transient_frames(msgs, turns, state=state, keep_recent=1, max_uncommitted=3)
+    assert evicted_n == 0
+    assert isinstance(msgs[1]["content"], list) and turns[0].evicted is False
+
+    # Once [0.0, 3.0] observation `O` is committed into `memory_chain`, Distill-Before-Purge evicts idx 1 cleanly
+    state.append_memory(0.0, 3.0, "前 3 秒打开右侧属性面板", source_tool="step_forward")
+    evicted_n = evict_transient_frames(msgs, turns, state=state, keep_recent=1, max_uncommitted=3)
+    assert evicted_n == 1
+    assert isinstance(msgs[1]["content"], str) and turns[0].evicted is True
+    assert isinstance(msgs[3]["content"], list)  # latest percept kept!
+
+    # Overflow safety valve (`max_uncommitted=1`): if two new uncommitted inspect turns pile up, oldest auto-distills
+    msgs.append(image_message([("放大 1", f3)]))  # idx 4
+    turns.append(TransientVisualTurn(msg_idx=4, label="放大 00:04.20", start_sec=4.2, end_sec=4.2, kind="inspect"))
+    evicted_overflow = evict_transient_frames(msgs, turns, state=state, keep_recent=1, max_uncommitted=1)
+    assert evicted_overflow == 1
+    assert turns[1].evicted is True
+    assert any(n.source_tool == "auto_distill" for n in state.memory_chain)
+
+
 def test_tool_budget_iou_dedup_and_stagnation():
     state = VideoAgentState(video_id="v1", video_duration=20.0)
     state.budget.max_inspect_calls = 4
@@ -173,36 +290,15 @@ def test_tool_budget_iou_dedup_and_stagnation():
     assert state.budget.check_inspect("rewind_and_slowmo", 2.0, 6.0, fps=6.0) is None
     state.budget.record_inspect("rewind_and_slowmo", 2.0, 6.0, fps=6.0, summary="6fps 慢放")
 
-    # Duplicate overlapping request at same fps is blocked
     dup_err = state.budget.check_inspect("rewind_and_slowmo", 2.2, 5.8, fps=6.0)
     assert dup_err is not None and "高度重叠" in dup_err
 
-    # Higher frame rate (>= 1.45x) escalation on same range is permitted once
     assert state.budget.check_inspect("rewind_and_slowmo", 2.2, 5.8, fps=12.0) is None
     state.budget.record_inspect("rewind_and_slowmo", 2.2, 5.8, fps=12.0, summary="12fps 加密慢放")
 
-    # After 2 consecutive inspect turns without step_forward/fast_forward, forced advance triggers
     assert state.budget.needs_forced_advance(cursor_sec=6.0, duration=20.0) is True
     state.budget.record_step()
     assert state.budget.needs_forced_advance(cursor_sec=10.0, duration=20.0) is False
-
-
-def test_ephemeral_frame_eviction_keeps_only_latest_window(tmp_path: Path):
-    f1, f2 = tmp_path / "f1.jpg", tmp_path / "f2.jpg"
-    _write_test_jpg(f1)
-    _write_test_jpg(f2)
-    messages = [
-        {"role": "system", "content": "sys"},
-        image_message([("帧 1", f1)]),
-        {"role": "assistant", "content": "继续"},
-        image_message([("帧 2", f2)]),
-    ]
-    records = [(1, "00:00-00:03"), (3, "00:03-00:06")]
-    evict_transient_frames(messages, records, keep_recent=1)
-
-    assert isinstance(messages[1]["content"], str) and "已浓缩归入记忆链" in messages[1]["content"]
-    assert isinstance(messages[3]["content"], list)
-    assert any(p.get("type") == "image_url" for p in messages[3]["content"])
 
 
 # ── 3. Perception Calibration Sample-Size Gating ─────────────────────────────────────────
@@ -218,7 +314,7 @@ def test_calibration_sample_size_gating(tmp_path: Path, monkeypatch):
             },
         },
         "count": {
-            "n": 20,  # Below default MIN_COUNT_SAMPLES=30 -> must NOT use noisy quantiles!
+            "n": 20,
             "ratio_median": 0.58,
             "ratio_q1": 0.46,
             "ratio_q3": 2.12,
@@ -242,9 +338,7 @@ def test_calibration_sample_size_gating(tmp_path: Path, monkeypatch):
 
 def test_active_tools_pause_fast_forward_causal_guard_and_evidence(tmp_path: Path, monkeypatch):
     job = make_video_job(tmp_path, duration=12.0, n_slots=8)
-    (job.root / "cuts.json").write_text(
-        json.dumps({"status": "done", "cuts": [4.2, 7.5]}, ensure_ascii=False), encoding="utf-8"
-    )
+    cuts.save(job.root, "done", [4.2, 7.5])
     state = VideoAgentState(video_id=job.id, video_duration=12.0)
 
     async def fake_grab(stream, t, out, timeout=40, width=640):
@@ -262,41 +356,42 @@ def test_active_tools_pause_fast_forward_causal_guard_and_evidence(tmp_path: Pat
     active = ActiveVideoTools(base, state, allow_unwatched=False)
 
     async def scenario():
-        # Step 1: advance [0.0, 3.0]
-        r1 = await active.step_forward(duration=3.0)
+        r1 = await active.step_forward(duration=3.0, uncertainties=["待确认细分参数"])
         assert not r1.error and state.cursor_sec == 3.0
         assert "第一步先打开修改器面板" in r1.text
         assert "最后点击应用完成建模" not in r1.text
+        assert state.open_uncertainties == ["待确认细分参数"]
 
-        # Attempting to pause_at or rewind unwatched future [8.0] MUST be blocked
         future_pause = await active.pause_at(timestamp=8.0)
         assert future_pause.error and "禁止直接跳看尚未播放的未来细节" in future_pause.text
 
         peek = await active.rewind_and_slowmo(start_sec=6.0, end_sec=8.0, fps=8.0)
         assert peek.error and "禁止直接跳看尚未播放的未来细节" in peek.text
 
-        # Pause at watched 2.0s grabs HD still frame + OCR boxes
-        paused = await active.pause_at(timestamp=2.0, run_ocr=True, observation="定格核对修改器面板参数")
+        paused = await active.pause_at(
+            timestamp=2.0, run_ocr=True, observation="定格核对修改器面板参数", target_uncertainty="待确认细分参数"
+        )
         assert not paused.error and len(paused.images) == 1
         assert "细分曲面 Levels: 3" in paused.text
         assert paused.data["frames"][0].startswith(f"/api/link-jobs/{job.id}/extra/")
-        # Duplicate pause at identical timestamp is blocked by budget deduplicator
+
         dup_pause = await active.pause_at(timestamp=2.0, run_ocr=True)
         assert dup_pause.error and "高度重叠" in dup_pause.text
 
-        # Cropping & zooming at watched timestamp 1.5s succeeds
         zoom = await active.crop_and_zoom(timestamp=1.5, bbox=[200, 150, 600, 550])
         assert not zoom.error and len(zoom.images) == 1
         assert zoom.images[0][1].is_file()
         assert zoom.data["frames"][0].startswith(f"/api/link-jobs/{job.id}/crops/")
 
-        # Save evidence attaches visual & OCR calibration automatically
-        saved = await active.save_evidence(start_sec=1.5, end_sec=2.2, note="右上角菜单为细分曲面 Levels: 3，答案：A")
+        saved = await active.save_evidence(
+            start_sec=1.5, end_sec=2.2, note="右上角菜单为细分曲面 Levels: 3，答案：A",
+            resolved_uncertainty="待确认细分参数",
+        )
         assert not saved.error and len(state.evidence_pool) == 1
         assert "答案" not in state.evidence_pool[0].note
         assert state.evidence_pool[0].calibration is not None
+        assert state.open_uncertainties == []
 
-        # Fast-forward rejects backward target, then skips [3.0 -> 8.5] returning shot cuts + speech skim digest
         bad_ff = await active.fast_forward(to_sec=2.0)
         assert bad_ff.error and "必须大于当前游标" in bad_ff.text
 
@@ -310,11 +405,13 @@ def test_active_tools_pause_fast_forward_causal_guard_and_evidence(tmp_path: Pat
         assert "2 处镜头切换" in ff.text
         assert "第二步连续按三次细分按钮" in ff.text
         assert any(n.source_tool == "fast_forward" for n in state.memory_chain)
+        # Skipped stretch [3.0, 8.5) was NOT added to visually inspected `seen_spans`!
+        assert state.seen_spans == [(0.0, 3.0), (8.5, 8.5)]
 
     asyncio.run(scenario())
 
 
-# ── 5. End-to-End Two-Stage Holistic Review, Live CoT Streaming & Conflict Tie-Breaker ───
+# ── 5. End-to-End Two-Stage Holistic Review, POHUR Early Stop & Conflict Tie-Breaker ─────
 
 def test_two_stage_holistic_review_live_cot_and_isolation(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("AGENT_MODE", "two_stage")
@@ -334,28 +431,25 @@ def test_two_stage_holistic_review_live_cot_and_isolation(tmp_path: Path, monkey
         seen_requests.append(body)
         n = len(seen_requests)
         if n == 1:
-            # Online Round 0 (cursor at 3.0s) -> emits interim CoT prose + pause_at(1.8)
             return httpx.Response(200, text=tool_call_sse(
                 "c1", "pause_at",
                 {"timestamp": 1.8, "run_ocr": False, "observation": "定格看清修改器菜单"},
                 content="前 3 秒画面打开了右侧修改器菜单，我先暂停定格看一眼。\n答案：A\n",
             ))
         if n == 2:
-            # Online Round 1 -> fast_forward to 9.0s (end)
             return httpx.Response(200, text=tool_call_sse(
                 "c2", "fast_forward",
                 {"to_sec": 9.0, "reason": "快进浏览后半段并结合速览核对", "observation": "前段已看清菜单",
-                 "impression": "内部主观印象锚点词_不应泄露给Stage2A"},
+                 "impression": "内部主观印象锚点词_不应泄露给Stage2A",
+                 "uncertainties": ["内部未决盲点_不应泄露给Stage2A"]},
                 content="定格确认无误，现在向后推进看完剩余部分。\n",
             ))
         if n == 3:
-            # Online Round 2 (cursor at 9.0s, finished) -> Stage 1 Impression Draft
             return httpx.Response(200, text=text_sse(
                 "【思考过程】按时间顺序先开面板再按三次细分最后应用。\n"
                 "【初版结论】共点击了三次细分按钮 [画面 00:02] [原声 00:04-00:05]。\n答案：B"
             ))
         if n == 4:
-            # Stage 2A Holistic Full-Video Review -> sees full-video keyframes + full transcript + evidence, agrees on B!
             return httpx.Response(200, text=text_sse(
                 "【思考过程】通览全片 6 张全局关键帧与完整语音时间轴，03.50-05.80 明确连续三次细分。\n"
                 "【初版结论】全片复习确认共点击了三次细分按钮 [画面 00:02] [原声 00:04] [画面文字 00:07]。\n答案：B"
@@ -371,7 +465,6 @@ def test_two_stage_holistic_review_live_cot_and_isolation(tmp_path: Path, monkey
     assert state_summary["stages_agreed"] is True
 
     full_streamed = "".join(e["delta"] for e in events if e["type"] == "assistant.message.delta")
-    # Verify live step-by-step CoT streamed BEFORE ## 最终结论, with premature "答案：A" sanitized out!
     assert "边看边想" in full_streamed
     assert "当前印象" in full_streamed
     assert "## 最终结论" in full_streamed
@@ -380,8 +473,6 @@ def test_two_stage_holistic_review_live_cot_and_isolation(tmp_path: Path, monkey
     assert extract_choice(after_final) == "B"
     assert extract_choice(full_streamed) == "B"
 
-    # Verify Stage 2A request (request #4) receives full-video keyframes + full timeline,
-    # while remaining 100% isolated from Stage 1's draft & global_impression!
     s2_messages = seen_requests[3]["messages"]
     blind_payload = json.dumps(s2_messages, ensure_ascii=False)
     assert "Stage 2A Holistic Reviewer" in blind_payload
@@ -391,10 +482,78 @@ def test_two_stage_holistic_review_live_cot_and_isolation(tmp_path: Path, monkey
     assert "全片镜头切换时刻" in blind_payload
     s2_user_parts = s2_messages[1]["content"]
     s2_images = [p for p in s2_user_parts if isinstance(p, dict) and p.get("type") == "image_url"]
-    assert len(s2_images) >= 6  # all 6 chronological global keyframes included!
+    assert len(s2_images) >= 6
     assert "内部主观印象锚点词_不应泄露给Stage2A" not in blind_payload
+    assert "内部未决盲点_不应泄露给Stage2A" not in blind_payload
     assert "答案：B" not in blind_payload
 
+    checked = next(e for e in events if e["type"] == "evidence.checked")
+    assert checked["summary"]["failed"] == 0
+
+
+def test_end_to_end_pohur_early_stop_on_long_localized_video(tmp_path: Path, monkeypatch):
+    """On a 30s tutorial with a localized opening question, clearing POHUR `U` + high-confidence
+    `save_evidence` allows Online Pass to stop at 7.5s without wasting steps on [7.5s, 30.0s],
+    while Stage 2A still scans all chronological global keyframes across the full 30s!"""
+    monkeypatch.setenv("AGENT_MODE", "two_stage")
+    monkeypatch.setenv("ACTIVE_STREAM_COT", "on")
+    job = make_video_job(tmp_path, duration=30.0, n_slots=8)
+    seen_requests: list[dict] = []
+
+    async def fake_grab(stream, t, out, timeout=40, width=640):
+        _write_test_jpg(out)
+        return GrabResult(True)
+
+    monkeypatch.setattr("modules.agent.tools.grab_frame", fake_grab)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        seen_requests.append(body)
+        n = len(seen_requests)
+        if n == 1:
+            # Kickoff watched [0.0, 7.5s]; model saves high-confidence evidence at [0.8, 2.2] & clears U=[]
+            return httpx.Response(200, text=tool_call_sse(
+                "e1", "save_evidence",
+                {
+                    "start_sec": 0.8,
+                    "end_sec": 2.2,
+                    "note": "00:01 顶部菜单明确出现添加修改器字样",
+                    "confidence": 0.95,
+                    "remaining_uncertainties": [],
+                },
+                content="片头第 1 秒就已经看到添加修改器面板了，存入证据池并清空待确认盲点。\n",
+            ))
+        if n == 2:
+            # Online Round 1: playhead is still at 7.5s (< 30.0s), model outputs conclusion directly -> early stop!
+            return httpx.Response(200, text=text_sse(
+                "【思考过程】片头 00:01–00:02 已明确展示打开的是修改器面板，盲点已清零无需继续向后看。\n"
+                "【初版结论】片头第一步打开的是修改器面板 [画面 00:02] [原声 00:01] [画面文字 00:01]。\n答案：A"
+            ))
+        if n == 3:
+            # Stage 2A Holistic Full-Video Review still inspects all 8 global keyframes across 30s & confirms A!
+            return httpx.Response(200, text=text_sse(
+                "【思考过程】通览 30 秒全片 8 张全局关键帧与 EV01，确认片头打开修改器面板且后文无推翻。\n"
+                "【初版结论】第一步打开的是修改器面板 [画面 00:02] [原声 00:01]。\n答案：A"
+            ))
+        raise AssertionError(f"Unexpected call #{n}: POHUR early stop should prevent forced auto-advance!")
+
+    client = ChatClient(LLMConfig("https://api.deepseek.com", "deepseek-flash", "sk-test"),
+                        transport=httpx.MockTransport(handler))
+    events = collect(with_evidence(
+        run_agent(job, client, "片头第一步打开的是什么面板？\n答案：X", web=False, papers=False), job
+    ))
+
+    assert events[-1]["type"] == "run.completed"
+    st_dict = events[-1]["agent_state"]
+    assert st_dict["early_stopped"] is True
+    assert st_dict["cursor_sec"] < 30.0  # Stopped at 7.5s instead of stepping to 30.0s!
+    assert st_dict["pohur"]["open_uncertainties"] == []
+    assert st_dict["stages_agreed"] is True
+    assert len(seen_requests) == 3
+
+    streamed = "".join(e["delta"] for e in events if e["type"] == "assistant.message.delta")
+    assert "POHUR 置信早停" in streamed
+    assert extract_choice(streamed) == "A"
     checked = next(e for e in events if e["type"] == "evidence.checked")
     assert checked["summary"]["failed"] == 0
 
@@ -466,7 +625,7 @@ def test_two_stage_conflict_triggers_targeted_tiebreaker(tmp_path: Path, monkeyp
     assert "player.rewind_slowmo" in started_tools
 
     final_reply = "".join(e["delta"] for e in events if e["type"] == "assistant.message.delta")
-    assert "## 最终结论" not in final_reply  # ACTIVE_STREAM_COT=off keeps clean direct output
+    assert "## 最终结论" not in final_reply
     assert extract_choice(final_reply) == "C"
     checked = next(e for e in events if e["type"] == "evidence.checked")
     assert checked["summary"]["failed"] == 0

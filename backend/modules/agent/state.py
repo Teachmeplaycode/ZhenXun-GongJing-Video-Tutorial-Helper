@@ -1,12 +1,15 @@
-"""State container, budget guardrails, and anti-anchoring serializers for active sequential video perception.
+"""State container, POHUR belief tracker, budget guardrails, and anti-anchoring serializers.
 
-Maintains the three core memory structures across the Online Pass and Offline Two-Stage Review:
-  - `global_impression`: rolling summary updated as the playhead advances (`Summary-as-State`);
-  - `memory_chain`: monotonically ordered objective visual/audio/screen observations with confidence;
-  - `evidence_pool`: high-value keyframes, crops, and calibrated perception instrument readings.
-
-Stage 2A reads ONLY `format_blind_timeline()` and `pruned_evidence()`, which deliberately exclude
-`global_impression`, `stage1_reasoning`, and `stage1_draft_answer` to prevent anchoring bias.
+Combines three complementary designs across the Online Pass and Offline Two-Stage Review:
+  - ReViSe `POHUR` Summary-as-State:
+      * `P` (`seen_spans`): merged timeline intervals where visual frames were actually inspected;
+      * `O` (`memory_chain`): monotonically ordered objective visual/audio/screen observations;
+      * `H` (`global_impression`): rolling working hypothesis / impression summary;
+      * `U` (`open_uncertainties`): explicit unresolved visual/audio unknowns driving tool selection & early stop;
+      * `R` (`next_action_reason`): explicit rationale linking `U` to the next playback or calibration call;
+  - `evidence_pool`: high-value keyframes, crops, paused HD stills, and calibrated instrument readings;
+  - Stage 2A Clean-Room Isolation: `format_blind_timeline()` and `pruned_evidence()` deliberately exclude
+    `global_impression`, `open_uncertainties`, `stage1_reasoning`, and `stage1_draft_answer`.
 """
 from __future__ import annotations
 
@@ -18,8 +21,12 @@ from typing import Any
 MAX_IMPRESSION_CHARS = 360
 MAX_OBSERVATION_CHARS = 280
 MAX_EVIDENCE_NOTE_CHARS = 320
+MAX_UNCERTAINTY_CHARS = 140
+MAX_REASON_CHARS = 160
+MAX_OPEN_UNCERTAINTIES = 5
 DEFAULT_MAX_EVIDENCE_ITEMS = 6
 DEFAULT_MAX_EVIDENCE_IMAGES = 8
+DEFAULT_EARLY_STOP_MIN_DURATION = 15.0
 
 # Strip premature option-letter verdicts ("因此选 B", "答案：C", "排除 A") from objective memory/evidence
 # so Stage 2A's clean-room review cannot be anchored by option labels smuggled into notes.
@@ -27,6 +34,20 @@ ANCHOR_PATTERNS = (
     re.compile(r"(?:因此|所以|故|综上|倾向于?|最终|初版)?\s*(?:答案|选项|结论)?\s*(?:应?该?是|选|选择|定为|为|[:：])\s*\**[A-F]\**(?![a-zA-Z0-9])", re.IGNORECASE),
     re.compile(r"(?:排除|不是|不选)\s*选项?\s*[A-F](?![a-zA-Z0-9])", re.IGNORECASE),
 )
+
+# Questions asking about counts, full-video sequences, endings, or whole-tutorial summaries must watch to the end.
+GLOBAL_QUERY_RE = re.compile(
+    r"(一共|总共|共计|几次|多少次|多少个|几个|频率|先后|顺序|全片|全程|整个视频|通篇|"
+    r"所有步骤|全部步骤|完整步骤|最后|结尾|最终|总结|概括|概述|"
+    r"how\s+many|count|total|times|in\s+order|sequence|throughout|entire\s+video|whole\s+video|"
+    r"at\s+the\s+end|finally|summarize|overview)",
+    re.IGNORECASE,
+)
+
+CLEAR_UNCERTAINTY_TOKENS = frozenset({
+    "", "无", "没有", "暂无", "无盲点", "已全部确认", "全部确认", "已确认", "已清零",
+    "none", "null", "nil", "clear", "cleared", "resolved", "empty", "[]",
+})
 
 
 def clock(seconds: float) -> str:
@@ -57,6 +78,11 @@ def span_iou(a_start: float, a_end: float, b_start: float, b_end: float) -> floa
         return 0.0
     union = max(a_end, b_end) - min(a_start, b_start)
     return inter / union if union > 1e-6 else 1.0
+
+
+def requires_full_video_pass(question: str) -> bool:
+    """Return True when the question requires global counting, ordering, ending, or full-video coverage."""
+    return bool(GLOBAL_QUERY_RE.search(question or ""))
 
 
 @dataclass
@@ -123,10 +149,12 @@ class VisitedWindow:
 
 @dataclass
 class ToolBudget:
+    max_online_rounds: int = 12
     max_total_calls: int = 16
     max_inspect_calls: int = 8
     max_stagnant_turns: int = 2
     iou_dedup_threshold: float = 0.70
+    dynamic_steps: bool = True
     used_total_calls: int = 0
     used_inspect_calls: int = 0
     stagnant_turns: int = 0
@@ -177,7 +205,17 @@ class VideoAgentState:
     cursor_sec: float = 0.0
     watched_until_sec: float = 0.0
     last_step_window: tuple[float, float] | None = None
-    global_impression: str = ""
+
+    # ReViSe POHUR belief-state slots (`O` lives in `memory_chain`, `H` in `global_impression`)
+    seen_spans: list[tuple[float, float]] = field(default_factory=list)       # P: visually inspected spans
+    global_impression: str = ""                                                # H: rolling belief / impression
+    open_uncertainties: list[str] = field(default_factory=list)                # U: unresolved unknowns
+    resolved_uncertainties: list[str] = field(default_factory=list)            # audit trail of cleared U items
+    uncertainties_initialized: bool = False
+    next_action_reason: str = ""                                               # R: rationale for next action
+    early_stopped: bool = False
+    early_stop_reason: str = ""
+
     memory_chain: list[MemoryNode] = field(default_factory=list)
     evidence_pool: list[EvidenceRecord] = field(default_factory=list)
     budget: ToolBudget = field(default_factory=ToolBudget)
@@ -202,10 +240,140 @@ class VideoAgentState:
             return True
         return self.cursor_sec >= max(0.0, self.video_duration - 0.5)
 
+    def record_seen_span(self, start_sec: float, end_sec: float) -> None:
+        """Record and merge visually inspected interval `P` in ascending order."""
+        cap = self.video_duration if self.video_duration > 0 else max(float(start_sec), float(end_sec))
+        a = round(max(0.0, min(float(start_sec), cap)), 2)
+        b = round(max(a, min(float(end_sec), cap)), 2)
+        merged: list[tuple[float, float]] = []
+        for s, e in sorted([*self.seen_spans, (a, b)]):
+            if merged and s <= merged[-1][1] + 0.15:
+                merged[-1] = (merged[-1][0], round(max(merged[-1][1], e), 2))
+            else:
+                merged.append((s, e))
+        self.seen_spans = merged
+
     def update_impression(self, impression: str) -> None:
         cleaned = sanitize_objective_text(impression, limit=MAX_IMPRESSION_CHARS)
         if cleaned:
             self.global_impression = cleaned
+
+    def update_next_reason(self, reason: str) -> None:
+        cleaned = sanitize_objective_text(reason, limit=MAX_REASON_CHARS)
+        if cleaned:
+            self.next_action_reason = cleaned
+
+    def update_uncertainties(self, uncertainties: list[str] | str | None) -> None:
+        """Update `U` (`open_uncertainties`). Passing `None` leaves `U` untouched; passing `[]` or `'无'` clears `U`."""
+        if uncertainties is None:
+            return
+        self.uncertainties_initialized = True
+        raw_items: list[str]
+        if isinstance(uncertainties, str):
+            stripped = uncertainties.strip()
+            if stripped.lower() in CLEAR_UNCERTAINTY_TOKENS:
+                raw_items = []
+            else:
+                raw_items = [p.strip() for p in re.split(r"[；;\n]+", stripped) if p.strip()]
+        elif isinstance(uncertainties, (list, tuple)):
+            raw_items = [str(x).strip() for x in uncertainties if str(x).strip()]
+        else:
+            return
+
+        cleaned_items: list[str] = []
+        for item in raw_items:
+            if item.lower() in CLEAR_UNCERTAINTY_TOKENS:
+                continue
+            c = sanitize_objective_text(item, limit=MAX_UNCERTAINTY_CHARS)
+            if c and c not in cleaned_items:
+                cleaned_items.append(c)
+            if len(cleaned_items) >= MAX_OPEN_UNCERTAINTIES:
+                break
+
+        # Track items that were previously open and are now resolved
+        for prev in self.open_uncertainties:
+            if prev not in cleaned_items and prev not in self.resolved_uncertainties:
+                self.resolved_uncertainties.append(prev)
+        self.open_uncertainties = cleaned_items
+
+    def resolve_uncertainty(self, item: str) -> None:
+        """Mark one or all (`'*'` / `'全部'`) open uncertainties as resolved."""
+        target = (item or "").strip()
+        if not target:
+            return
+        self.uncertainties_initialized = True
+        if target.lower() in ("*", "all", "全部", "全部已确认") or target.lower() in CLEAR_UNCERTAINTY_TOKENS:
+            for prev in self.open_uncertainties:
+                if prev not in self.resolved_uncertainties:
+                    self.resolved_uncertainties.append(prev)
+            self.open_uncertainties = []
+            return
+
+        cleaned_target = sanitize_objective_text(target, limit=MAX_UNCERTAINTY_CHARS)
+        remaining: list[str] = []
+        matched_any = False
+        for u in self.open_uncertainties:
+            if u == cleaned_target or cleaned_target in u or u in cleaned_target:
+                matched_any = True
+                if u not in self.resolved_uncertainties:
+                    self.resolved_uncertainties.append(u)
+            else:
+                remaining.append(u)
+        self.open_uncertainties = remaining
+        if not matched_any and cleaned_target and cleaned_target not in self.resolved_uncertainties:
+            self.resolved_uncertainties.append(cleaned_target)
+
+    def can_early_stop(
+        self,
+        question: str,
+        *,
+        min_duration: float = DEFAULT_EARLY_STOP_MIN_DURATION,
+        min_confidence: float = 0.85,
+    ) -> tuple[bool, str]:
+        """ReViSe confidence-gated early-stop criterion:
+        Allow stopping before `video_duration` ONLY when:
+          1. Video is longer than `min_duration` (short clips finish naturally in 1–2 steps anyway);
+          2. Question is NOT a global count / sequence / ending / summary query;
+          3. `U` (`open_uncertainties`) was explicitly tracked and cleared to `[]`;
+          4. At least one objective `O` node exists in `memory_chain` AND at least one high-confidence
+             (`>= min_confidence`) `EvidenceRecord` has been anchored into `evidence_pool`.
+        """
+        if self.finished_watching:
+            return False, "已观看至视频结尾"
+        if self.video_duration < min_duration:
+            return False, f"短视频（时长小于 {min_duration:.0f}s）保持全片看完"
+        if requires_full_video_pass(question):
+            return False, "全局计数/先后顺序/结尾总结类问题需看完整个视频"
+        if not self.uncertainties_initialized or self.open_uncertainties:
+            return False, "尚有未消解的待确认盲点 U"
+        if not self.memory_chain:
+            return False, "尚未归档客观画面观察记录 O"
+        strong = [ev for ev in self.evidence_pool if ev.confidence >= min_confidence]
+        if not strong:
+            return False, f"证据池尚无置信度不低于 {min_confidence:.2f} 的确凿证据"
+        best = strong[-1]
+        return (
+            True,
+            f"已在 {fine_clock(best.start_sec)}–{fine_clock(best.end_sec)} 锁定高置信度证据 [{best.evidence_id}] "
+            f"（置信度 {best.confidence:.2f}），且 POHUR 待确认盲点 U 已清零",
+        )
+
+    def has_distilled_record_for(self, start_sec: float, end_sec: float, *, kind: str = "step") -> bool:
+        """Check whether transient raw visuals in `[start_sec, end_sec]` have been distilled into
+        persistent textual memory (`memory_chain` or `evidence_pool`), per OmniAgent's OTA lifecycle.
+        Fine-grained `inspect` visuals require `evidence_pool` or a non-coarse observation node."""
+        a, b = float(start_sec), max(float(start_sec), float(end_sec))
+        for ev in self.evidence_pool:
+            if span_iou(a, b, ev.start_sec, ev.end_sec) >= 0.25 or (ev.start_sec - 0.4 <= a and b <= ev.end_sec + 0.4):
+                return True
+        for node in self.memory_chain:
+            if node.source_tool == "fast_forward":
+                continue
+            if kind == "inspect" and node.source_tool == "step_forward":
+                continue
+            if span_iou(a, b, node.start_sec, node.end_sec) >= 0.25 or (node.start_sec - 0.4 <= a and b <= node.end_sec + 0.4):
+                return True
+        return False
 
     def append_memory(self, start_sec: float, end_sec: float, observation: str, *,
                       confidence: float = 0.8, source_tool: str = "step_forward") -> MemoryNode | None:
@@ -224,6 +392,9 @@ class VideoAgentState:
                     f"{source_tool} timestamp must be monotonic: {start_sec:.2f} < {forward_nodes[-1].end_sec:.2f}"
                 )
 
+        if source_tool != "fast_forward":
+            self.record_seen_span(start_sec, end_sec)
+
         node = MemoryNode(
             seq_id=len(self.memory_chain) + 1,
             start_sec=round(start_sec, 2),
@@ -240,14 +411,19 @@ class VideoAgentState:
     def remember_visuals(self, start_sec: float, end_sec: float,
                          images: list[tuple[str, Path]], urls: list[str] | None = None) -> None:
         pub = list(urls or [])
+        recorded_any = False
         for idx, (label, path) in enumerate(images):
             if path.is_file():
+                recorded_any = True
                 u = pub[idx] if idx < len(pub) else ""
                 self.recent_visuals.append((start_sec, end_sec, label, path, u))
+        if recorded_any:
+            self.record_seen_span(start_sec, end_sec)
         if len(self.recent_visuals) > 32:
             self.recent_visuals = self.recent_visuals[-32:]
 
     def remember_calibration(self, start_sec: float, end_sec: float, payload: dict[str, Any]) -> None:
+        self.record_seen_span(start_sec, end_sec)
         self.recent_calibrations.append((start_sec, end_sec, payload))
         if len(self.recent_calibrations) > 16:
             self.recent_calibrations = self.recent_calibrations[-16:]
@@ -261,7 +437,6 @@ class VideoAgentState:
         picked_imgs: list[tuple[str, Path]] = []
         picked_urls: list[str] = []
         if attach_visual:
-            # Match recent visuals overlapping [a - 1.0, b + 1.0], newest first
             matching = [
                 (lbl, p, u) for s, e, lbl, p, u in reversed(self.recent_visuals)
                 if e >= a - 1.0 and s <= b + 1.0 and p.is_file()
@@ -323,20 +498,37 @@ class VideoAgentState:
         return out
 
     def format_online_status(self) -> str:
-        """Compact state header injected into step_forward tool output for RNN-style state tracking."""
+        """Compact POHUR state header injected into tool outputs for recurrent belief tracking."""
         pct = min(100, round(self.cursor_sec / max(0.1, self.video_duration) * 100))
-        imp = self.global_impression or "（尚未建立，请在下次 step_forward 更新 impression）"
-        return (
-            f"【观看状态】当前游标：{fine_clock(self.cursor_sec)} / {fine_clock(self.video_duration)}（{pct}%）"
-            f" | 已记观察：{len(self.memory_chain)} 条 | 证据池：{len(self.evidence_pool)} 条"
-            f" | 剩余精细工具预算：{self.budget.max_inspect_calls - self.budget.used_inspect_calls} 次\n"
-            f"【当前全局印象】：{imp}"
+        seen_txt = (
+            "、".join(f"{fine_clock(s)}–{fine_clock(e)}" for s, e in self.seen_spans[-6:])
+            if self.seen_spans else "（尚无）"
         )
+        imp = self.global_impression or "（尚未建立，请在下次推进时更新 impression）"
+        if not self.uncertainties_initialized:
+            u_txt = "（尚未登记；若有看不清或待核实的疑问请填入 uncertainties，已全部确认则传 []）"
+        elif self.open_uncertainties:
+            u_txt = "；".join(f"{i + 1}) {u}" for i, u in enumerate(self.open_uncertainties))
+        else:
+            u_txt = "已全部清零（若核心证据已调用 save_evidence 入池，局部问题可直接收尾作答）"
+
+        lines = [
+            f"【POHUR 状态面板】游标：{fine_clock(self.cursor_sec)} / {fine_clock(self.video_duration)}（{pct}%）"
+            f" | 记忆链 O：{len(self.memory_chain)} 条 | 证据池：{len(self.evidence_pool)} 条"
+            f" | 剩余精细工具预算：{self.budget.max_inspect_calls - self.budget.used_inspect_calls} 次",
+            f"- P（已看画面区间）：{seen_txt}",
+            f"- H（当前全局印象）：{imp}",
+            f"- U（待确认盲点）：{u_txt}",
+        ]
+        if self.next_action_reason:
+            lines.append(f"- R（最近取证理由）：{self.next_action_reason}")
+        return "\n".join(lines)
 
     def format_blind_timeline(self, pruned: list[EvidenceRecord] | None = None) -> str:
         """Strictly objective chronological facts for Stage 2A Clean-Room Blind Review.
 
-        Deliberately omits `global_impression`, `stage1_reasoning`, and `stage1_draft_answer`.
+        Deliberately omits `global_impression` (`H`), `open_uncertainties` (`U`),
+        `stage1_reasoning`, and `stage1_draft_answer`.
         """
         sections: list[str] = []
         if self.memory_chain:
@@ -379,13 +571,25 @@ class VideoAgentState:
             "video_duration": round(self.video_duration, 2),
             "cursor_sec": round(self.cursor_sec, 2),
             "watched_until_sec": round(self.watched_until_sec, 2),
+            "early_stopped": self.early_stopped,
+            "early_stop_reason": self.early_stop_reason,
             "global_impression": self.global_impression,
+            "pohur": {
+                "seen_spans": [[s, e] for s, e in self.seen_spans],
+                "open_uncertainties": list(self.open_uncertainties),
+                "resolved_uncertainties": list(self.resolved_uncertainties),
+                "uncertainties_initialized": self.uncertainties_initialized,
+                "next_action_reason": self.next_action_reason,
+            },
             "memory_count": len(self.memory_chain),
             "memory_chain": [n.as_dict() for n in self.memory_chain],
             "evidence_count": len(self.evidence_pool),
             "evidence_pool": [e.as_dict() for e in self.evidence_pool],
             "budget": {
+                "max_online_rounds": self.budget.max_online_rounds,
+                "dynamic_steps": self.budget.dynamic_steps,
                 "used_total_calls": self.budget.used_total_calls,
+                "max_total_calls": self.budget.max_total_calls,
                 "used_inspect_calls": self.budget.used_inspect_calls,
                 "max_inspect_calls": self.budget.max_inspect_calls,
             },

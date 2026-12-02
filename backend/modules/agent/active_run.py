@@ -1,23 +1,27 @@
-"""Sequential Incremental Memory + Interactive Player/Perception Tools + Two-Stage Full Review.
+"""Sequential Incremental Memory + POHUR Belief Tracking + Adaptive OTA Perception + Two-Stage Review.
 
-Implements two progressive modes selectable via `AGENT_MODE` (env or Settings panel):
-  - `sequential`: Online ReAct Pass (playhead advances from 00:00 via `step_forward` / `fast_forward`,
-                  pauses via `pause_at`, rewinds via `rewind_and_slowmo`, zooms via `crop_and_zoom`,
-                  calibrates via `run_perception_calibration`, streams step-by-step CoT live,
-                  and maintains rolling `global_impression` + monotonic `memory_chain`) → Stage 1 answer.
+Integrates active video perception designs across two progressive modes (`AGENT_MODE`):
+  - `sequential`: Online ReAct Pass with:
+      * ReViSe `POHUR` belief state (`seen_spans`, `memory_chain`, `global_impression`,
+        `open_uncertainties`, `next_action_reason`) + confidence-gated early stopping on localized queries;
+      * OmniAgent duration-adaptive turn budget (`USE_DYNAMIC_STEP`) + strict Distill-Before-Purge
+        (`TransientVisualTurn` retains raw frames until observations/evidence are distilled into memory);
+      * Interactive player & calibrated perception tools (`step_forward`, `pause_at`, `fast_forward`,
+        `rewind_and_slowmo`, `crop_and_zoom`, `run_perception_calibration`, `save_evidence`) + live CoT.
   - `two_stage`:  Online ReAct Pass → Stage 1 Impression Draft (`stage1_draft_answer`) →
-                  Stage 2A Holistic Full-Video Review (`stage2_blind_answer`, combining chronological
-                  full-video keyframes + complete speech/OCR timeline + high-res calibrated `evidence_pool`,
-                  strictly isolated from Stage 1's draft & impression) →
+                  Stage 2A Holistic Full-Video Review (`stage2_blind_answer`: chronological global keyframes +
+                  complete speech/OCR/cuts timeline + `evidence_pool`, isolated from Stage 1's `H`/`U`/draft) →
                   Stage 2B Cross-Check & Mandatory Targeted Conflict Adjudication.
 """
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import time
 from collections.abc import AsyncIterator
+from dataclasses import dataclass
 from pathlib import Path
 
 from modules.frames import FrameJob, cuts
@@ -26,7 +30,14 @@ from modules.llm import ChatClient, LLMError, OllamaClient, Usage, assistant_mes
 from modules.settings import settings
 
 from .active_tools import ACTIVE_TRACE_NAMES, ActiveVideoTools, default_step_duration
-from .state import VideoAgentState, clock, fine_clock, sanitize_objective_text
+from .state import (
+    DEFAULT_EARLY_STOP_MIN_DURATION,
+    VideoAgentState,
+    clock,
+    fine_clock,
+    requires_full_video_pass,
+    sanitize_objective_text,
+)
 from .tools import TRACE_NAMES, AgentTools
 
 ALL_TRACE_NAMES = {**TRACE_NAMES, **ACTIVE_TRACE_NAMES}
@@ -40,38 +51,44 @@ DEFAULT_STAGE2_GLOBAL_FRAMES = 12
 STAGE2_MAX_TRANSCRIPT_CHARS = 12000
 STAGE2_MAX_SCREEN_CHARS = 8000
 
-ONLINE_SYSTEM_PROMPT = """你是帧寻的主动视频感知智能体。你正在通过交互式视频播放器**从 00:00 开始按时间轴逐步观看视频**，像真人学教程、看动作片一样可以随时推进、暂停定格、快进跳过、回溯慢放、局部放大或调用感知校准仪器。
+MIN_DYNAMIC_ROUNDS = 8
+BASE_DISCOVERY_TURNS = 5
+MAX_DYNAMIC_ROUNDS_CAP = 32
+DEFAULT_FIXED_ROUNDS = 12
+DEFAULT_MAX_UNCOMMITTED_VISUALS = 3
+
+ONLINE_SYSTEM_PROMPT = """你是帧寻的主动视频感知智能体。你正在通过交互式视频播放器**从 00:00 开始按时间轴逐步观看视频**，像真人学教程、看动作片一样随时推进、暂停定格、快进跳过、回溯慢放、局部放大或调用感知校准仪器。
 
 核心工作纪律：
-1. **边看边思考，逐步构建记忆与全局“印象”（Summary-as-State）**：
-   - 在每一轮调用工具前，先用一两句简短文字写出你对刚看到画面的阶段性观察思考（这部分思维链会实时展示给用户，不要在中间过程写“答案：X”）；
-   - 每次调用 `step_forward` 或 `fast_forward` 推进时，把刚刚看完片段的客观事实填入 `observation`，并更新串联全片的滚动全局印象 `impression`。
-2. **像人一样灵活操控播放器与感知校准工具**：
-   - `step_forward`：正常按时间顺序向后看下一段；
-   - `pause_at`：看到关键界面、公式或定格瞬间时**按下暂停**，拉取单帧 1080p/4K 高清全图与当刻文字坐标；
-   - `fast_forward`：遇到明显与问题无关的长片头寒暄或纯等待画面时**快进跳过**（系统会返回跳过区间的语音/切镜速览，若发现关键点可随时回溯）；
-   - `rewind_and_slowmo`：遇到模糊、一闪而过或先后顺序难辨的动作时，**倒回并提高帧率慢放**；
-   - `crop_and_zoom`：对看不太清的按钮小字、参数、手部接触区域做**局部高清裁剪放大**；
-   - `run_perception_calibration`：遇到**重复动作计数、镜头推拉摇移方向、主要运动区域或密集屏幕小字**时，必须优先调用感知校准仪器读取量化峰值与校准可靠度，不要只凭肉眼硬数静态帧；
-   - `save_evidence`：一旦确认了与问题直接相关的关键证据，立即存入 `evidence_pool`，供看完后的全局复习阶段对照。
+1. **维护 POHUR 五元组增量状态（Summary-as-State）与先蒸馏后释放**：
+   - 在每一轮调用工具前，先用一两句简短文字写出你对刚看到画面的阶段性思考（实时展示给用户，切勿在中间过程写“答案：X”）；
+   - 每次调用 `step_forward` 或 `fast_forward` 时，必须把刚看过的画面事实蒸馏进 `observation`（O），更新滚动全局印象 `impression`（H），用 `uncertainties`（U）明确列出**当前仍未看清或待验证的具体盲点**，并用 `next_reason`（R）说明下一步意图；只有完成蒸馏的旧画面才会从上下文安全释放。
+2. **围绕待确认盲点 U 精准调用播放器与感知校准工具**：
+   - `step_forward`：按时间顺序向后看下一段；
+   - `pause_at`：看到关键界面、公式或定格瞬间时**按下暂停**，拉取高清完整原帧与文字坐标；
+   - `fast_forward`：跳过明显无关的片头寒暄或纯等待画面（返回切镜与语音速览摘要，发现关键线索可随时回溯）；
+   - `rewind_and_slowmo`：遇到模糊、一闪而过或先后顺序难辨的动作时**倒回并提高帧率慢放**；
+   - `crop_and_zoom`：对按钮小字、参数、手部接触区域做**局部高清裁剪放大**；
+   - `run_perception_calibration`：遇到**重复动作计数、镜头推拉摇移方向、主要运动区域或密集屏幕小字**时，优先调用感知校准仪器读取量化峰值与校准可靠度；
+   - `save_evidence`：一旦确认关键证据，立即存入 `evidence_pool`，并通过 `resolved_uncertainty` / `remaining_uncertainties` 消解已确认的盲点 U（对于非全局统计类的局部问题，当高置信度证据已入池且 `remaining_uncertainties` 清零为 `[]` 时，可直接停止工具调用进入总结）。
 3. **证据引用与输出规范**：
-   - 看完整个视频后给出结构清晰的简体中文回答，不要使用 emoji；
+   - 给出结构清晰的简体中文回答，不使用 emoji；
    - 每个关键结论后必须标明依据：`[画面 mm:ss]`、`[画面 mm:ss-mm:ss]`、`[原声 mm:ss]`、`[画面文字 mm:ss]`、`[知识]` 或 `[推断]`；
    - 若题目要求在末尾给出单选格式（如“答案：X”），仅在最终正式结论的最后一行严格写出。"""
 
-STAGE1_WRAPUP_PROMPT = """你已经完成了视频的第一遍逐步观看，并积累了完整的分段记忆链与全局“印象”。
-请不要再调用任何工具，基于你逐步观看形成的印象给出第一遍初版总结：
+STAGE1_WRAPUP_PROMPT = """你已经完成了视频的第一遍主动感知取证，并积累了分段记忆链与全局“印象”。
+请不要再调用任何工具，基于你逐步观看形成的印象与证据给出第一遍初版总结：
 1. 先写 `【思考过程】` 串联关键时间点的因果推导链；
 2. 再写 `【初版结论】` 给出完整正式回答（保留 `[画面 mm:ss]` / `[原声 mm:ss]` 等引用标记；若原问题要求末尾单独一行写 `答案：X`，必须在最后一行严格写出）。"""
 
 BLIND_FULL_REVIEW_SYSTEM_PROMPT = """你是帧寻的第二遍全局完整复习审阅员（Stage 2A Holistic Reviewer）。
 在第一遍逐步取证过程中，系统已经收集齐了关键细节的局部高清放大图、慢放帧与感知校准仪器读数。现在请你**把整段视频从头到尾完整复习通览一遍**：
 你手头同时拥有：
-1. **整段视频按时间顺序均匀抽取的全局关键帧序列**（保证全片无死角通览，防止第一遍局部观看漏掉某处画面）；
+1. **整段视频按时间顺序均匀抽取的全局关键帧序列**（保证全片无死角通览，防止第一遍局部观看或早停漏掉后文修正）；
 2. **完整的全片语音转写、画面文字时间轴与镜头切分点**；
 3. **第一遍采集的客观分段观察记录（`memory_chain`）与高精度证据池（`evidence_pool`：含慢放/定格/放大图及感知校准仪器的量化统计读数）**。
 
-注意：为防止先入为主的锚定偏差，你不会看到第一遍的主观初版结论。请你结合全局画面通览与证据池的精细校准数据，**独立做出完整的全局复习总结**：
+注意：为防止先入为主的锚定偏差，你不会看到第一遍的主观初版结论与印象。请你结合全局画面通览与证据池的精细校准数据，**独立做出完整的全局复习总结**：
 - 动作先后顺序严格对齐全局时间戳序列；重复次数、镜头运动方向优先采信感知校准仪器的量化换算并与画面核对；
 - 每个关键结论后标注 `[画面 mm:ss]`、`[原声 mm:ss]`、`[画面文字 mm:ss]` 或 `[推断]`，不使用 emoji；
 - 先写 `【思考过程】` 按时间线完整复盘全片证据，再写 `【初版结论】` 给出正式回答（若问题要求最后一行写 `答案：X`，必须在最后单独一行严格写出 `答案：X`）。"""
@@ -108,6 +125,18 @@ ARBITRATOR_SYSTEM_PROMPT = """你是帧寻的终局裁决器（Stage 2B Final Ar
 - 若用户问题要求最后单独一行写 `答案：X`，必须在回答末尾单独一行严格写出 `答案：X`。"""
 
 
+@dataclass
+class TransientVisualTurn:
+    """Tracks one transient multimodal image message in context for OmniAgent Distill-Before-Purge."""
+    msg_idx: int
+    label: str
+    start_sec: float = 0.0
+    end_sec: float = 0.0
+    kind: str = "step"        # "step" | "inspect"
+    distilled: bool = False
+    evicted: bool = False
+
+
 def active_mode() -> str:
     """Return 'classic' | 'sequential' | 'two_stage'."""
     raw = (settings().get("AGENT_MODE") or os.environ.get("AGENT_MODE") or "classic").strip().lower()
@@ -124,18 +153,62 @@ def stream_cot_enabled() -> bool:
     return raw not in ("off", "0", "false", "no")
 
 
-def max_online_rounds() -> int:
-    try:
-        return max(3, int(settings().get("ACTIVE_MAX_ROUNDS") or os.environ.get("ACTIVE_MAX_ROUNDS") or "12"))
-    except ValueError:
-        return 12
+def dynamic_steps_enabled() -> bool:
+    """Whether OmniAgent duration-adaptive turn scaling (`USE_DYNAMIC_STEP`) is active."""
+    raw = (settings().get("ACTIVE_DYNAMIC_STEPS") or os.environ.get("ACTIVE_DYNAMIC_STEPS") or "on").strip().lower()
+    return raw not in ("off", "0", "false", "no")
 
 
-def max_inspect_budget() -> int:
+def early_stop_min_duration() -> float:
     try:
-        return max(2, int(settings().get("ACTIVE_MAX_INSPECT") or os.environ.get("ACTIVE_MAX_INSPECT") or "8"))
+        raw = settings().get("ACTIVE_EARLY_STOP_MIN_DURATION") or os.environ.get("ACTIVE_EARLY_STOP_MIN_DURATION")
+        return max(4.0, float(raw)) if raw is not None and str(raw).strip() != "" else DEFAULT_EARLY_STOP_MIN_DURATION
     except ValueError:
-        return 8
+        return DEFAULT_EARLY_STOP_MIN_DURATION
+
+
+def compute_adaptive_budgets(video_duration: float = 0.0) -> tuple[int, int, int, bool]:
+    """Compute `(max_rounds, max_inspect_calls, max_auto_advances, is_dynamic)` following OmniAgent's
+    `effective_max_steps = min(MIN_MAX_STEPS + ceil(duration / step_span), MAX_STEPS)` scaling law."""
+    env = settings()
+    explicit_rounds = (env.get("ACTIVE_MAX_ROUNDS") or os.environ.get("ACTIVE_MAX_ROUNDS") or "").strip()
+    explicit_inspect = (env.get("ACTIVE_MAX_INSPECT") or os.environ.get("ACTIVE_MAX_INSPECT") or "").strip()
+
+    dur = max(0.0, float(video_duration or 0.0))
+    step_span = default_step_duration(dur)
+    est_pass_steps = math.ceil(dur / max(1.0, step_span)) if dur > 0 else 3
+
+    is_dynamic = dynamic_steps_enabled() and not explicit_rounds
+    if explicit_rounds:
+        try:
+            max_rounds = max(3, int(explicit_rounds))
+        except ValueError:
+            max_rounds = DEFAULT_FIXED_ROUNDS
+    elif is_dynamic:
+        max_rounds = min(MAX_DYNAMIC_ROUNDS_CAP, max(MIN_DYNAMIC_ROUNDS, BASE_DISCOVERY_TURNS + est_pass_steps))
+    else:
+        max_rounds = DEFAULT_FIXED_ROUNDS
+
+    if explicit_inspect:
+        try:
+            inspect_cap = max(2, int(explicit_inspect))
+        except ValueError:
+            inspect_cap = 8
+    elif is_dynamic:
+        inspect_cap = min(14, max(8, 6 + int(dur // 60.0) * 2))
+    else:
+        inspect_cap = 8
+
+    auto_adv_cap = min(10, max(4, est_pass_steps // 2 + 2))
+    return max_rounds, inspect_cap, auto_adv_cap, is_dynamic
+
+
+def max_online_rounds(video_duration: float = 0.0) -> int:
+    return compute_adaptive_budgets(video_duration)[0]
+
+
+def max_inspect_budget(video_duration: float = 0.0) -> int:
+    return compute_adaptive_budgets(video_duration)[1]
 
 
 def stage2_global_frame_limit() -> int:
@@ -177,12 +250,73 @@ def split_cot_and_answer(raw: str) -> tuple[str, str]:
     return "", text
 
 
-def evict_transient_frames(messages: list[dict], transient_records: list[tuple[int, str]], *, keep_recent: int = 1) -> None:
-    """Replace older transient multi-frame user messages with compact text placeholders in-place."""
-    if len(transient_records) <= keep_recent:
-        return
-    to_evict = transient_records[:-keep_recent] if keep_recent > 0 else transient_records
-    for msg_idx, label in to_evict:
+def sync_distilled_visuals(
+    transient_records: list,
+    state: VideoAgentState,
+    *,
+    max_uncommitted: int = DEFAULT_MAX_UNCOMMITTED_VISUALS,
+) -> int:
+    """Mark `TransientVisualTurn` entries as `distilled=True` once their time span is recorded in
+    `state.memory_chain` or `state.evidence_pool`. If uncommitted turns exceed `max_uncommitted`,
+    auto-distill the oldest turn's summary into `memory_chain` before allowing eviction."""
+    newly_distilled = 0
+    typed_turns = [r for r in transient_records if isinstance(r, TransientVisualTurn) and not r.evicted]
+    for turn in typed_turns:
+        if turn.distilled:
+            continue
+        if state.has_distilled_record_for(turn.start_sec, turn.end_sec, kind=turn.kind):
+            turn.distilled = True
+            newly_distilled += 1
+
+    uncommitted = [t for t in typed_turns if not t.distilled]
+    while len(uncommitted) > max(1, max_uncommitted):
+        oldest = uncommitted.pop(0)
+        state.append_memory(
+            oldest.start_sec,
+            oldest.end_sec,
+            f"视觉片段自动蒸馏留档：{oldest.label}",
+            confidence=0.65,
+            source_tool="auto_distill",
+        )
+        oldest.distilled = True
+        newly_distilled += 1
+    return newly_distilled
+
+
+def evict_transient_frames(
+    messages: list[dict],
+    transient_records: list,
+    *,
+    state: VideoAgentState | None = None,
+    keep_recent: int = 1,
+    max_uncommitted: int = DEFAULT_MAX_UNCOMMITTED_VISUALS,
+) -> int:
+    """OmniAgent Distill-Before-Purge eviction:
+    - Retains the most recent `keep_recent` active visual turn(s) in raw pixel form;
+    - For older `TransientVisualTurn` entries, ONLY purges raw `image_url` payloads after `turn.distilled`
+      is True (meaning its observation `O` or `EvidenceRecord` is safely stored in persistent textual memory);
+    - Remains backward-compatible with legacy `(msg_idx, label)` 2-tuples (treated as already distilled).
+    """
+    if state is not None:
+        sync_distilled_visuals(transient_records, state, max_uncommitted=max_uncommitted)
+
+    active_entries = [
+        r for r in transient_records
+        if not (isinstance(r, TransientVisualTurn) and r.evicted)
+    ]
+    if len(active_entries) <= keep_recent:
+        return 0
+
+    candidates = active_entries[:-keep_recent] if keep_recent > 0 else active_entries
+    evicted_count = 0
+    for rec in candidates:
+        if isinstance(rec, TransientVisualTurn):
+            if not rec.distilled:
+                continue  # Strictly preserve undistilled raw visual percepts!
+            msg_idx, label = rec.msg_idx, rec.label
+        else:
+            msg_idx, label = rec[0], rec[1]
+
         if 0 <= msg_idx < len(messages):
             msg = messages[msg_idx]
             if msg.get("role") == "user" and isinstance(msg.get("content"), list):
@@ -192,6 +326,10 @@ def evict_transient_frames(messages: list[dict], transient_records: list[tuple[i
                         "role": "user",
                         "content": f"（历史视觉窗口 [{label}] 已浓缩归入记忆链 memory_chain，原图已从上下文释放）",
                     }
+                    evicted_count += 1
+                    if isinstance(rec, TransientVisualTurn):
+                        rec.evicted = True
+    return evicted_count
 
 
 def _fallback_conflict_window(state: VideoAgentState, text_a: str, text_b: str) -> tuple[float, float]:
@@ -245,7 +383,7 @@ def _build_blind_full_review_messages(
     1) Chronological full-video keyframes (`global_pairs`) so the reviewer re-watches the entire video;
     2) Complete timed speech transcript, on-screen captions, and shot cuts;
     3) Objective `memory_chain` + high-res calibrated `evidence_pool` (`detail_pairs`);
-    4) Strictly ZERO `stage1_draft_answer`, `stage1_reasoning`, or `global_impression` (anti-anchoring).
+    4) Strictly ZERO `stage1_draft_answer`, `stage1_reasoning`, `open_uncertainties`, or `global_impression`.
     """
     from .run import clock as fmt_clock, frame_no, image_message, pick_screentext, pick_transcript, speech_warning, spread
 
@@ -269,7 +407,6 @@ def _build_blind_full_review_messages(
         cut_stamps = "、".join(fine_clock(float(c)) for c in (cut_rec["cuts"] or [])[:30])
         meta.append(f"全片镜头切换时刻（共 {len(cut_rec['cuts'])} 处）：{cut_stamps}")
 
-    # Full-video timed speech & on-screen text for holistic second-pass review
     speech_lines, speech_note = pick_transcript(job, None, summary=False)
     speech_text = "\n".join(speech_lines)[:STAGE2_MAX_TRANSCRIPT_CHARS]
     screen_lines, screen_note = pick_screentext(job, None, summary=False)
@@ -402,20 +539,27 @@ async def _detect_conflict(
     }
 
 
-def _format_live_step_cot(prev_window: tuple[float, float] | None, round_prose: str,
-                          committed_obs: str, impression: str) -> str:
+def _format_live_step_cot(
+    prev_window: tuple[float, float] | None,
+    round_prose: str,
+    committed_obs: str,
+    impression: str,
+    uncertainties: list[str] | None = None,
+) -> str:
     """Format a scannable live CoT note streamed into chat as the agent watches step-by-step."""
     span_tag = f"{clock(prev_window[0])}–{clock(prev_window[1])} " if prev_window else ""
     body = round_prose.strip()
     if not body and committed_obs:
         body = sanitize_objective_text(committed_obs, limit=180)
-    if not body and not impression:
+    if not body and not impression and not uncertainties:
         return ""
     parts = []
     if body:
         parts.append(f"> **[{span_tag}边看边记]** {body}")
     if impression:
         parts.append(f"> **当前印象**：{impression}")
+    if uncertainties:
+        parts.append(f"> **待确认盲点**：{'；'.join(uncertainties[:3])}")
     return "\n".join(parts) + "\n\n"
 
 
@@ -457,6 +601,8 @@ async def run_active_agent(
     model = client.config.model
     output_limit = max_output()
     live_cot = stream_cot_enabled()
+    min_early_dur = early_stop_min_duration()
+    is_global_q = requires_full_video_pass(question)
     streamed_any_cot = False
 
     def tool_ev(call_id: str, kind: str, **payload) -> dict:
@@ -513,9 +659,10 @@ async def run_active_agent(
     attachments = attached_parts(images or [], located)
 
     vid_dur = float(job.video.duration or 0.0)
-    max_rounds = max_online_rounds()
-    inspect_cap = max_inspect_budget()
+    max_rounds, inspect_cap, max_auto_advances, is_dynamic = compute_adaptive_budgets(vid_dur)
     state = VideoAgentState(video_id=job.id, video_duration=vid_dur)
+    state.budget.max_online_rounds = max_rounds
+    state.budget.dynamic_steps = is_dynamic
     state.budget.max_inspect_calls = inspect_cap
     state.budget.max_total_calls = max_rounds + inspect_cap
 
@@ -529,7 +676,6 @@ async def run_active_agent(
         audience=audience,
     )
 
-    # Build compact Online Pass opening context (chapters outline if ready, so fast_forward knows structure)
     from modules.chapters import load as load_chapters
     ch_rec = load_chapters(job.root) or {}
     ch_outline = ""
@@ -538,10 +684,16 @@ async def run_active_agent(
             f"[{clock(c['start'])}–{clock(c['end'])}] {c['title']}" for c in ch_rec["chapters"][:12]
         )
 
+    scope_hint = (
+        "问题类型判定：全局统计/顺序/总结类问题（必须完整看至视频结尾，不可中途早停）"
+        if is_global_q else
+        "问题类型判定：局部/定位类问题（若已通过 save_evidence 保存高置信度直接证据且将 uncertainties 清零为 []，可提前结束观看）"
+    )
     meta_lines = [
         f"视频标题：{job.video.title}",
         f"视频总时长：{clock(vid_dur)}（{vid_dur:.1f} 秒）",
-        f"推荐常规推进步长：约 {default_step_duration(vid_dur):.1f} 秒",
+        f"推荐常规推进步长：约 {default_step_duration(vid_dur):.1f} 秒 | 自适应交互轮数上限：{max_rounds} 轮",
+        scope_hint,
     ]
     if job.video.description:
         meta_lines.append(f"视频简介：{job.video.description[:600]}")
@@ -566,22 +718,23 @@ async def run_active_agent(
     user_opening: list[dict] = [
         {"type": "text", "text": "\n".join(meta_lines)},
         *attachments,
-        {"type": "text", "text": f"用户问题：{question}\n\n现在开始从 00:00 顺序观看视频。"},
+        {"type": "text", "text": f"用户问题：{question}\n\n现在开始从 00:00 顺序观看视频，并维护 POHUR 状态。"},
     ]
     online_messages: list[dict] = [
         {"role": "system", "content": ONLINE_SYSTEM_PROMPT},
         *past,
         {"role": "user", "content": user_opening},
     ]
-    transient_visual_turns: list[tuple[int, str]] = []
+    transient_visual_turns: list[TransientVisualTurn] = []
 
     # Kickoff Step 0: auto-advance the opening window [0.0, init_span]
     init_dur = default_step_duration(vid_dur)
     tool_calls += 1
     steps += 1
     init_cid = f"tool{tool_calls}"
-    init_args = {"duration": init_dur, "start_sec": 0.0, "end_sec": min(vid_dur, init_dur) if vid_dur > 0 else init_dur}
-    yield {"type": "progress.update", "step": f"顺序观看 {clock(0)}–{clock(init_args['end_sec'])}", "percent": 15}
+    init_end = min(vid_dur, init_dur) if vid_dur > 0 else init_dur
+    init_args = {"duration": init_dur, "start_sec": 0.0, "end_sec": init_end}
+    yield {"type": "progress.update", "step": f"顺序观看 {clock(0)}–{clock(init_end)}", "percent": 15}
     yield tool_ev(init_cid, "started", tool_name=ALL_TRACE_NAMES["step_forward"])
     yield tool_ev(init_cid, "input", input={"kind": "params", "params": init_args})
     init_res = await active_tools.step_forward(duration=init_dur)
@@ -591,15 +744,21 @@ async def run_active_agent(
     online_messages.append({"role": "user", "content": f"【播放器初始片段】\n{init_res.text}"})
     if init_res.images:
         online_messages.append(image_message(init_res.images))
-        transient_visual_turns.append((len(online_messages) - 1, init_res.summary))
+        transient_visual_turns.append(TransientVisualTurn(
+            msg_idx=len(online_messages) - 1,
+            label=init_res.summary,
+            start_sec=float((init_res.data or {}).get("start", 0.0)),
+            end_sec=float((init_res.data or {}).get("end", init_end)),
+            kind="step",
+            distilled=False,
+        ))
 
     # ==================== Phase 1: Online Sequential ReAct Loop ====================
     auto_advances = 0
-    max_auto_advances = 6
     stage1_raw_text = ""
 
     for round_idx in range(max_rounds):
-        evict_transient_frames(online_messages, transient_visual_turns, keep_recent=1)
+        evict_transient_frames(online_messages, transient_visual_turns, state=state, keep_recent=1)
         pct = min(65, 20 + round((state.cursor_sec / max(1.0, vid_dur)) * 42))
         yield {
             "type": "progress.update",
@@ -610,13 +769,14 @@ async def run_active_agent(
         m_cid = f"model_online_{round_idx}"
         yield tool_ev(m_cid, "started", tool_name=f"vision.{model}")
         yield tool_ev(m_cid, "input", input={"kind": "params", "params": {
-            "phase": "online_pass", "round": round_idx + 1,
+            "phase": "online_pass", "round": round_idx + 1, "max_rounds": max_rounds,
             "cursor": fine_clock(state.cursor_sec), "duration": fine_clock(vid_dur),
+            "open_uncertainties": len(state.open_uncertainties),
         }})
 
-        # When the video is NOT yet finished, any text emitted this round is guaranteed to be interim
-        # step-by-step CoT (never the final unverified draft), so we can stream safe chunks live!
-        can_live_stream_tokens = live_cot and not state.finished_watching
+        # Stream interim step-by-step CoT live ONLY while still actively exploring (not yet at final wrapup)
+        early_ready, _ = state.can_early_stop(question, min_duration=min_early_dur)
+        can_live_stream_tokens = live_cot and not state.finished_watching and not early_ready
         streamed_this_round = False
         live_prefix_emitted = False
 
@@ -632,7 +792,6 @@ async def run_active_agent(
                     if TOOL_MARKUP.search(pending_buf):
                         can_live_stream_tokens = False
                         continue
-                    # Flush line-by-line or every ~36 chars after sanitizing premature option labels
                     if "\n" in pending_buf or len(pending_buf) >= 36:
                         safe_piece = sanitize_live_cot(pending_buf, TOOL_MARKUP)
                         pending_buf = ""
@@ -682,7 +841,21 @@ async def run_active_agent(
         yield tool_ev(m_cid, "completed", result_count=len(asked))
 
         if not asked:
-            # Guardrail: prevent premature conclusion before watching through the end of the video
+            # Check ReViSe POHUR confidence-gated early stopping BEFORE forcing auto-advance!
+            can_stop, stop_reason = state.can_early_stop(question, min_duration=min_early_dur)
+            if not state.finished_watching and can_stop:
+                state.early_stopped = True
+                state.early_stop_reason = stop_reason
+                if state.last_step_window is not None and not state.has_distilled_record_for(*state.last_step_window):
+                    pa, pb = state.last_step_window
+                    state.append_memory(pa, pb, round_text[:220] or "局部问题已取证确认", confidence=0.85, source_tool="early_stop")
+                    state.last_step_window = None
+                if live_cot:
+                    yield {"type": "assistant.message.delta", "delta": f"> **[POHUR 置信早停]** {stop_reason}\n\n"}
+                    streamed_any_cot = True
+                stage1_raw_text = round_text
+                break
+
             if not state.finished_watching and auto_advances < max_auto_advances:
                 auto_advances += 1
                 online_messages.append({"role": "assistant", "content": round_text})
@@ -692,7 +865,10 @@ async def run_active_agent(
                 tool_calls += 1
                 steps += 1
                 f_cid = f"tool{tool_calls}"
-                f_params = {"duration": step_d, "start_sec": a_next, "end_sec": b_next, "reason": "未看完自动顺序推进"}
+                f_params = {
+                    "duration": step_d, "start_sec": a_next, "end_sec": b_next,
+                    "reason": f"未满足早停条件（{stop_reason}），自动顺序推进",
+                }
                 yield tool_ev(f_cid, "started", tool_name=ALL_TRACE_NAMES["step_forward"])
                 yield tool_ev(f_cid, "input", input={"kind": "params", "params": f_params})
                 f_res = await active_tools.step_forward(
@@ -703,23 +879,31 @@ async def run_active_agent(
                 yield tool_ev(f_cid, "completed", result_count=f_res.count)
                 online_messages.append({
                     "role": "user",
-                    "content": f"你尚未看完视频（刚才仅看到 {fine_clock(a_next)}），系统已自动向前推进一段：\n{f_res.text}",
+                    "content": (
+                        f"你尚未看完视频（刚才仅看到 {fine_clock(a_next)}，且未满足早停条件：{stop_reason}），"
+                        f"系统已自动向前推进一段：\n{f_res.text}"
+                    ),
                 })
                 if f_res.images:
                     online_messages.append(image_message(f_res.images))
-                    transient_visual_turns.append((len(online_messages) - 1, f_res.summary))
+                    transient_visual_turns.append(TransientVisualTurn(
+                        msg_idx=len(online_messages) - 1,
+                        label=f_res.summary,
+                        start_sec=float((f_res.data or {}).get("start", a_next)),
+                        end_sec=float((f_res.data or {}).get("end", b_next)),
+                        kind="step",
+                        distilled=False,
+                    ))
                 continue
 
-            if state.last_step_window is not None and not any(
-                abs(n.end_sec - state.last_step_window[1]) < 0.05 for n in state.memory_chain
-            ):
+            if state.last_step_window is not None and not state.has_distilled_record_for(*state.last_step_window):
                 prev_a, prev_b = state.last_step_window
-                state.append_memory(prev_a, prev_b, round_text[:220] or "完成结尾段观看", confidence=0.8)
+                state.append_memory(prev_a, prev_b, round_text[:220] or "完成结尾段观看", confidence=0.8, source_tool="wrapup")
+                state.last_step_window = None
             stage1_raw_text = round_text
             break
 
-        # If state.finished_watching was already True on this round yet the model STILL chose to call an
-        # inspection tool (e.g., pausing or replaying the ending), flush any buffered CoT prose safely now!
+        # Flush buffered prose safely when model chose to call an inspection tool after finishing/early-ready
         if live_cot and not streamed_this_round and round_text.strip():
             safe_prose = sanitize_live_cot(round_text, TOOL_MARKUP)
             if safe_prose:
@@ -732,8 +916,10 @@ async def run_active_agent(
         online_messages.append(assistant_message(round_text, asked, usage.reasoning))
         batch_images: list[tuple[str, Path]] = []
         batch_labels: list[str] = []
+        batch_spans: list[tuple[float, float, str]] = []
         committed_obs_this_turn = ""
         impression_updated_this_turn = ""
+        uncertainties_updated_this_turn: list[str] = []
 
         for call in asked:
             tool_calls += 1
@@ -749,33 +935,64 @@ async def run_active_agent(
             yield tool_ev(tid, "started", tool_name=ALL_TRACE_NAMES.get(call.name, call.name))
             yield tool_ev(tid, "input", input={"kind": "params", "params": t_args})
             res = await active_tools.run(call.name, call.arguments or {})
-            yield tool_ev(tid, "output", stdout=res.text, data=res.data, exit_code=1 if res.error else 0)
+
+            # If POHUR early-stop just became satisfied after `save_evidence` / `step_forward`, inform the agent
+            post_can_stop, post_stop_why = state.can_early_stop(question, min_duration=min_early_dur)
+            tool_reply_text = res.text
+            if post_can_stop:
+                tool_reply_text += f"\n【POHUR 早停就绪】{post_stop_why}。下一轮无需继续推进，可直接输出初版总结回答。"
+
+            yield tool_ev(tid, "output", stdout=tool_reply_text, data=res.data, exit_code=1 if res.error else 0)
             yield tool_ev(tid, "completed", result_count=res.count)
-            online_messages.append(tool_message(call, res.text))
+            online_messages.append(tool_message(call, tool_reply_text))
             if res.images:
                 batch_images.extend(res.images)
                 batch_labels.append(res.summary)
+                d_start = float((res.data or {}).get("landing_sec", (res.data or {}).get("start", state.cursor_sec)))
+                d_end = float((res.data or {}).get("end", d_start))
+                t_kind = "step" if call.name in ("step_forward", "fast_forward") else "inspect"
+                batch_spans.append((d_start, max(d_start, d_end), t_kind))
             if call.name in ("step_forward", "fast_forward"):
                 committed_obs_this_turn = str((res.data or {}).get("committed_observation") or "")
                 if t_args.get("impression"):
                     impression_updated_this_turn = state.global_impression
+            if "uncertainties" in t_args or "remaining_uncertainties" in t_args or "resolved_uncertainty" in t_args:
+                uncertainties_updated_this_turn = list(state.open_uncertainties)
 
-        # If the model jumped straight to tool_calls without prose content, still stream its structured
-        # step observation & evolving impression so the user always sees step-by-step thinking live!
-        if live_cot and not streamed_this_round and (committed_obs_this_turn or impression_updated_this_turn):
-            fallback_cot = _format_live_step_cot(prev_window_snapshot, "", committed_obs_this_turn, impression_updated_this_turn)
+        if live_cot and not streamed_this_round and (
+            committed_obs_this_turn or impression_updated_this_turn or uncertainties_updated_this_turn
+        ):
+            fallback_cot = _format_live_step_cot(
+                prev_window_snapshot, "", committed_obs_this_turn, impression_updated_this_turn, uncertainties_updated_this_turn
+            )
             if fallback_cot:
                 yield {"type": "assistant.message.delta", "delta": fallback_cot}
                 streamed_any_cot = True
-        elif live_cot and streamed_this_round and impression_updated_this_turn:
-            yield {"type": "assistant.message.delta", "delta": f"> **当前印象**：{impression_updated_this_turn}\n\n"}
+        elif live_cot and streamed_this_round and (impression_updated_this_turn or uncertainties_updated_this_turn):
+            extra_lines = []
+            if impression_updated_this_turn:
+                extra_lines.append(f"> **当前印象**：{impression_updated_this_turn}")
+            if uncertainties_updated_this_turn:
+                extra_lines.append(f"> **待确认盲点**：{'；'.join(uncertainties_updated_this_turn[:3])}")
+            yield {"type": "assistant.message.delta", "delta": "\n".join(extra_lines) + "\n\n"}
 
         if batch_images:
             online_messages.append(image_message(batch_images))
-            transient_visual_turns.append((len(online_messages) - 1, " | ".join(batch_labels)))
+            span_a = min(s[0] for s in batch_spans) if batch_spans else state.cursor_sec
+            span_b = max(s[1] for s in batch_spans) if batch_spans else state.cursor_sec
+            dom_kind = "step" if any(s[2] == "step" for s in batch_spans) else "inspect"
+            transient_visual_turns.append(TransientVisualTurn(
+                msg_idx=len(online_messages) - 1,
+                label=" | ".join(batch_labels),
+                start_sec=span_a,
+                end_sec=span_b,
+                kind=dom_kind,
+                distilled=state.has_distilled_record_for(span_a, span_b, kind=dom_kind),
+            ))
 
-        # Stagnation circuit breaker
-        if state.budget.needs_forced_advance(state.cursor_sec, vid_dur) and auto_advances < max_auto_advances:
+        # Stagnation circuit breaker (skipped if POHUR early-stop is already ready!)
+        can_stop_now, _ = state.can_early_stop(question, min_duration=min_early_dur)
+        if not can_stop_now and state.budget.needs_forced_advance(state.cursor_sec, vid_dur) and auto_advances < max_auto_advances:
             auto_advances += 1
             step_d = default_step_duration(vid_dur)
             a_next = state.cursor_sec
@@ -793,10 +1010,17 @@ async def run_active_agent(
             online_messages.append({"role": "user", "content": f"【自动推进游标】\n{f_res.text}"})
             if f_res.images:
                 online_messages.append(image_message(f_res.images))
-                transient_visual_turns.append((len(online_messages) - 1, f_res.summary))
+                transient_visual_turns.append(TransientVisualTurn(
+                    msg_idx=len(online_messages) - 1,
+                    label=f_res.summary,
+                    start_sec=float((f_res.data or {}).get("start", a_next)),
+                    end_sec=float((f_res.data or {}).get("end", b_next)),
+                    kind="step",
+                    distilled=False,
+                ))
 
     # ==================== Stage 1: Impression Draft Conclusion ====================
-    evict_transient_frames(online_messages, transient_visual_turns, keep_recent=1)
+    evict_transient_frames(online_messages, transient_visual_turns, state=state, keep_recent=1)
 
     if mode == "sequential":
         yield {"type": "progress.update", "step": "基于完整印象生成结论", "percent": 85}
@@ -857,6 +1081,7 @@ async def run_active_agent(
         totals = total_usage()
         shown_p = totals["prompt"] if totals["prompt"] is not None else prompt_tokens
         shown_c = totals["completion"] if totals["completion"] is not None else completion_tokens
+        stop_tag = "（POHUR 早停）" if state.early_stopped else ""
         yield {
             "type": "run.completed",
             "steps": steps,
@@ -866,7 +1091,7 @@ async def run_active_agent(
             "tool_calls": tool_calls,
             "agent_state": state.as_summary_dict(),
             "summary": (
-                f"顺序增量观看 {len(state.memory_chain)} 段 · 证据池 {len(state.evidence_pool)} 条"
+                f"顺序增量观看 {len(state.memory_chain)} 段{stop_tag} · 证据池 {len(state.evidence_pool)} 条"
                 f" · 调用工具 {tool_calls} 次 · {model} · 输入 {shown_p} · 输出 {shown_c} tokens"
             ),
         }
@@ -879,6 +1104,7 @@ async def run_active_agent(
     yield tool_ev("stage1", "input", input={"kind": "params", "params": {
         "memory_nodes": len(state.memory_chain),
         "evidence_items": len(state.evidence_pool),
+        "early_stopped": state.early_stopped,
         "impression": state.global_impression[:120],
     }})
     if not stage1_raw_text or TOOL_MARKUP.search(stage1_raw_text):
@@ -910,7 +1136,7 @@ async def run_active_agent(
         "stage1",
         "output",
         stdout=(f"【思考链】{s1_cot[:400]}\n" if s1_cot else "") + f"【初版印象结论】\n{s1_ans[:800]}",
-        data={"choice": extract_choice(s1_ans), "impression": state.global_impression},
+        data={"choice": extract_choice(s1_ans), "impression": state.global_impression, "early_stopped": state.early_stopped},
         exit_code=0,
     )
     yield tool_ev("stage1", "completed", result_count=1)
@@ -1117,6 +1343,7 @@ async def run_active_agent(
     totals = total_usage()
     shown_p = totals["prompt"] if totals["prompt"] is not None else prompt_tokens
     shown_c = totals["completion"] if totals["completion"] is not None else completion_tokens
+    stop_tag = "（POHUR早停）" if state.early_stopped else ""
     if state.stages_agreed:
         verdict_tag = "两次总结一致"
     elif state.conflict_window:
@@ -1132,7 +1359,7 @@ async def run_active_agent(
         "tool_calls": tool_calls,
         "agent_state": state.as_summary_dict(),
         "summary": (
-            f"逐步观看 {len(state.memory_chain)} 段 · 全片复习+证据池 {len(state.evidence_pool)} 条 · {verdict_tag}"
+            f"逐步观看 {len(state.memory_chain)} 段{stop_tag} · 全片复习+证据池 {len(state.evidence_pool)} 条 · {verdict_tag}"
             f" · 工具 {tool_calls} 次 · {model} · 输入 {shown_p} · 输出 {shown_c} tokens"
         ),
     }

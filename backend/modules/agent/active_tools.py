@@ -1,17 +1,17 @@
-"""Interactive playback control & perception calibration tools for sequential video perception.
+"""Interactive playback control & perception calibration tools with ReViSe POHUR state binding.
 
 Exposes seven peer tools to the agent so it watches video progressively like a human viewer:
-  1. `step_forward(duration, fps, observation, confidence, impression)`
-  2. `pause_at(timestamp, run_ocr, observation)`
-  3. `fast_forward(to_sec, skip_seconds, reason, observation, impression)`
-  4. `rewind_and_slowmo(start_sec, end_sec, fps)`
-  5. `crop_and_zoom(timestamp, bbox)`
-  6. `run_perception_calibration(start_sec, end_sec, mode)`
-  7. `save_evidence(start_sec, end_sec, note)`
+  1. `step_forward(duration, fps, observation, confidence, impression, uncertainties, next_reason)`
+  2. `pause_at(timestamp, run_ocr, observation, target_uncertainty)`
+  3. `fast_forward(to_sec, skip_seconds, reason, observation, impression, uncertainties, next_reason)`
+  4. `rewind_and_slowmo(start_sec, end_sec, fps, target_uncertainty)`
+  5. `crop_and_zoom(timestamp, bbox, target_uncertainty)`
+  6. `run_perception_calibration(start_sec, end_sec, mode, target_uncertainty)`
+  7. `save_evidence(start_sec, end_sec, note, confidence, attach_visual, resolved_uncertainty, remaining_uncertainties)`
 
 Wraps existing media & perception primitives (`frames/grabber.py`, `frames/replay.py`,
 `frames/cuts.py`, `frames/instruments.py`, `screentext/ocr.py`, `chapters/`) while enforcing
-causal playhead ordering, duplicate-interval IoU circuit breakers, and sample-gated calibration notes.
+causal playhead ordering, duplicate-interval IoU circuit breakers, and POHUR uncertainty tracking.
 """
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ if TYPE_CHECKING:
 
 MAX_STEP_FRAMES = 6
 MIN_STEP_DURATION = 1.0
-MAX_STEP_DURATION = 20.0
+MAX_STEP_DURATION = 30.0
 MAX_FAST_FORWARD_SPAN = 180.0
 MIN_STEP_FPS = 0.2
 MAX_STEP_FPS = 3.0
@@ -42,15 +42,17 @@ MAX_CROP_TARGET_WIDTH = 960
 
 
 def default_step_duration(video_duration: float) -> float:
-    """Adaptive step span so short clips (4–12s) still advance in ~3 sequential steps,
-    while multi-minute tutorials step in ~10–15s windows."""
+    """Adaptive step span: short clips (4–15s) advance in ~3 sequential steps,
+    medium clips step in ~6–15s windows, and multi-minute tutorials scale up to 30s."""
     if video_duration <= 0:
         return 4.0
     if video_duration <= 15.0:
         return round(max(1.5, video_duration / 3.0), 2)
     if video_duration <= 60.0:
         return round(max(4.0, video_duration / 4.0), 2)
-    return min(15.0, round(video_duration / 8.0, 1))
+    if video_duration <= 180.0:
+        return min(18.0, round(video_duration / 8.0, 1))
+    return min(MAX_STEP_DURATION, round(video_duration / 12.0, 1))
 
 
 def default_step_fps(span: float) -> float:
@@ -71,30 +73,37 @@ ACTIVE_TRACE_NAMES = {
 }
 
 ACTIVE_ARGS = {
-    "step_forward": ("duration", "fps", "observation", "confidence", "impression"),
-    "pause_at": ("timestamp", "run_ocr", "observation"),
-    "fast_forward": ("to_sec", "skip_seconds", "reason", "observation", "impression"),
-    "rewind_and_slowmo": ("start_sec", "end_sec", "fps"),
-    "crop_and_zoom": ("timestamp", "bbox"),
-    "run_perception_calibration": ("start_sec", "end_sec", "mode"),
-    "save_evidence": ("start_sec", "end_sec", "note", "confidence", "attach_visual"),
+    "step_forward": ("duration", "fps", "observation", "confidence", "impression", "uncertainties", "next_reason"),
+    "pause_at": ("timestamp", "run_ocr", "observation", "target_uncertainty"),
+    "fast_forward": ("to_sec", "skip_seconds", "reason", "observation", "impression", "uncertainties", "next_reason"),
+    "rewind_and_slowmo": ("start_sec", "end_sec", "fps", "target_uncertainty"),
+    "crop_and_zoom": ("timestamp", "bbox", "target_uncertainty"),
+    "run_perception_calibration": ("start_sec", "end_sec", "mode", "target_uncertainty"),
+    "save_evidence": ("start_sec", "end_sec", "note", "confidence", "attach_visual", "resolved_uncertainty", "remaining_uncertainties"),
 }
 
 ACTIVE_VIDEO_DEFINITIONS = [
     {"type": "function", "function": {
         "name": "step_forward",
         "description": (
-            "按时间轴从当前观看游标向后顺序推进一段视频（低帧率浏览画面与对应时段的语音/字幕），并同步记录上一段画面的客观观察与更新全局印象。"
-            "每次向前看新片段前，必须通过 observation 和 impression 总结刚刚看过的画面事实（仅写画面客观可见内容，不要提前写答案选项）。"
+            "按时间轴从当前观看游标向后顺序推进一段视频（低帧率浏览画面与对应时段的语音/字幕），并同步提交 POHUR 状态更新："
+            "把上一段客观画面事实写入 observation（O），更新全局印象 impression（H），登记尚未看清或待核实的盲点列表 uncertainties（U），"
+            "并说明下一步观察意图 next_reason（R）。切勿在观察或印象中提前写选项字母结论。"
         ),
         "parameters": {
             "type": "object",
             "properties": {
                 "duration": {"type": "number", "description": "本次向后推进的秒数（如 2.5 或 8.0）；不填则按视频长度自动选择合适步长"},
                 "fps": {"type": "number", "description": f"本次推进每秒抽取几帧（低帧率浏览，最高 {MAX_STEP_FPS:g}，每步最多 {MAX_STEP_FRAMES} 帧）"},
-                "observation": {"type": "string", "description": "对上一段已观看窗口的客观画面观察记录（首步可留空；严禁包含对选项 A/B/C/D 的主观站队）"},
-                "confidence": {"type": "number", "description": "对上一段观察的确定度（0.0 到 1.0，看不清或动作太快时填低置信度如 0.4，并考虑暂停或回溯慢放）"},
-                "impression": {"type": "string", "description": "截至目前串联全片的滚动全局印象摘要（Summary-as-State，简明连贯）"},
+                "observation": {"type": "string", "description": "O（Observation）：对上一段已看画面的客观事实蒸馏归档（首步可留空；严禁写选项 A/B/C/D）"},
+                "confidence": {"type": "number", "description": "对上一段观察的确定度（0.0 到 1.0，看不清或动作太快时填低置信度如 0.4）"},
+                "impression": {"type": "string", "description": "H（Hypothesis）：截至目前串联已看证据的滚动全局印象摘要"},
+                "uncertainties": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "U（Uncertainties）：当前尚未看清、被遮挡或待后续确认的具体疑问列表；若所有疑问均已核实清零，传空数组 []",
+                },
+                "next_reason": {"type": "string", "description": "R（Reason）：继续向后推进观看要寻找或验证什么线索"},
             },
         },
     }},
@@ -102,14 +111,15 @@ ACTIVE_VIDEO_DEFINITIONS = [
         "name": "pause_at",
         "description": (
             "像人看视频按下暂停键一样，在已观看范围内的精确时间点定格画面：自动拉取该时刻的高清完整原帧（最高 1080p/4K）"
-            "并可选运行单帧高精度文字检测（带归一化坐标 bbox），适合看清当前整屏界面布局、黑板公式、字幕或准备下一步 crop_and_zoom 的坐标。"
+            "并可选运行单帧高精度文字检测（带归一化坐标 bbox），用于消解当前待确认盲点 U。"
         ),
         "parameters": {
             "type": "object",
             "properties": {
                 "timestamp": {"type": ["number", "string"], "description": "暂停定格的时间点（秒数如 4.2 或 mm:ss，须在当前已看进度内）"},
                 "run_ocr": {"type": "boolean", "description": "是否同时对该定格高清帧做本机文字与文本框识别，默认 true"},
-                "observation": {"type": "string", "description": "可选：补充记录暂停前已观察到的画面线索"},
+                "observation": {"type": "string", "description": "可选：顺带把上一段未归档的客观画面观察蒸馏入链"},
+                "target_uncertainty": {"type": "string", "description": "R/U：本次暂停定格拟核实的具体盲点或疑问"},
             },
             "required": ["timestamp"],
         },
@@ -118,7 +128,7 @@ ACTIVE_VIDEO_DEFINITIONS = [
         "name": "fast_forward",
         "description": (
             f"快进跳过明显无关的片头寒暄、纯等待画面或与问题无关的章节（单次最多快进 {int(MAX_FAST_FORWARD_SPAN)} 秒）。"
-            "快进期间会自动返回被跳过区间的章节/切镜提示与稀疏语音速览摘要，并在落地时刻截取最新画面，若发现速览摘要里出现了关键内容可随时 rewind_and_slowmo 回溯。"
+            "快进期间会自动返回被跳过区间的章节/切镜提示与稀疏语音速览摘要，并在落地时刻截取最新画面。"
         ),
         "parameters": {
             "type": "object",
@@ -126,8 +136,14 @@ ACTIVE_VIDEO_DEFINITIONS = [
                 "to_sec": {"type": ["number", "string"], "description": "快进目标时间点（秒数或 mm:ss，必须大于当前游标）"},
                 "skip_seconds": {"type": "number", "description": "或者指定从当前游标向后快进跳过的秒数（如 30.0）"},
                 "reason": {"type": "string", "description": "快进原因（如：'跳过片头口播介绍直达实操演示'）"},
-                "observation": {"type": "string", "description": "快进前对上一已看窗口的客观观察归档"},
-                "impression": {"type": "string", "description": "更新后的滚动全局印象摘要"},
+                "observation": {"type": "string", "description": "快进前对上一已看窗口的客观观察蒸馏归档（O）"},
+                "impression": {"type": "string", "description": "更新后的滚动全局印象摘要（H）"},
+                "uncertainties": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "当前待确认盲点列表（U）；全部清零则传 []",
+                },
+                "next_reason": {"type": "string", "description": "快进落地后拟重点核实的线索（R）"},
             },
         },
     }},
@@ -135,7 +151,7 @@ ACTIVE_VIDEO_DEFINITIONS = [
         "name": "rewind_and_slowmo",
         "description": (
             f"对已观看过的模糊、快速动作或低置信度片段回溯并提高帧率慢放（最长 {int(slowmo.MAX_SPAN)} 秒，最高 {int(slowmo.MAX_FPS)} fps，"
-            f"最多 {slowmo.MAX_FRAMES} 帧）。用于看清动作先后顺序、接触瞬间或细微位移。注意：只能回溯当前游标已到达过的时段，不能跳看未播放的结尾。"
+            f"最多 {slowmo.MAX_FRAMES} 帧），用于消解动作顺序或细微接触等盲点 U。"
         ),
         "parameters": {
             "type": "object",
@@ -143,6 +159,7 @@ ACTIVE_VIDEO_DEFINITIONS = [
                 "start_sec": {"type": ["number", "string"], "description": "回溯起始时间（秒数如 2.5 或 mm:ss）"},
                 "end_sec": {"type": ["number", "string"], "description": "回溯结束时间（秒数如 4.5 或 mm:ss）"},
                 "fps": {"type": "number", "description": "慢放抽帧帧率（如 6.0 或 12.0，默认自动加密）"},
+                "target_uncertainty": {"type": "string", "description": "本次慢放回看拟消解的具体盲点"},
             },
             "required": ["start_sec", "end_sec"],
         },
@@ -163,6 +180,7 @@ ACTIVE_VIDEO_DEFINITIONS = [
                     "maxItems": 4,
                     "description": "裁剪框 [x1, y1, x2, y2]，支持 0.0–1.0 归一化坐标（左上角为 [0,0]，右下角为 [1,1]）",
                 },
+                "target_uncertainty": {"type": "string", "description": "本次局部放大拟确认的具体细节盲点"},
             },
             "required": ["timestamp", "bbox"],
         },
@@ -175,7 +193,6 @@ ACTIVE_VIDEO_DEFINITIONS = [
             "mode='motion_count' 专注重复动作峰值与半峰校准计数；"
             "mode='camera_motion' 专注光流仿射运镜估计；"
             "mode='screen_ocr' 对该时段高清帧运行本机文字检测识别（带坐标与置信度）。"
-            "遇到重复计数、镜头运动方向、运动区域或微小界面文字问题时优先调用。"
         ),
         "parameters": {
             "type": "object",
@@ -187,6 +204,7 @@ ACTIVE_VIDEO_DEFINITIONS = [
                     "enum": ["auto", "motion_count", "camera_motion", "screen_ocr"],
                     "description": "校准模式：auto | motion_count | camera_motion | screen_ocr",
                 },
+                "target_uncertainty": {"type": "string", "description": "本次仪器校准拟消解的计数/运镜/文字盲点"},
             },
             "required": ["start_sec", "end_sec"],
         },
@@ -194,8 +212,8 @@ ACTIVE_VIDEO_DEFINITIONS = [
     {"type": "function", "function": {
         "name": "save_evidence",
         "description": (
-            "将当前已确认的高价值画面事实、关键帧/定格帧/局部放大图及同区间的感知校准读数存入结构化证据池（evidence_pool），供后续全局复习对照使用。"
-            "note 必须客观记录看到的画面事实与数值，不要写选项字母结论。"
+            "将当前已确认的高价值画面事实、关键帧/定格帧/局部放大图及同区间的感知校准读数存入结构化证据池（evidence_pool），"
+            "并同步消解已确认的 POHUR 盲点（resolved_uncertainty / remaining_uncertainties）。note 仅写客观事实，不要写选项字母。"
         ),
         "parameters": {
             "type": "object",
@@ -205,6 +223,12 @@ ACTIVE_VIDEO_DEFINITIONS = [
                 "note": {"type": "string", "description": "确凿客观证据描述（如：'02.10s 右手拿起蓝色杯子移至嘴边，仪器测得 4 个运动峰约 2 次往复'）"},
                 "confidence": {"type": "number", "description": "证据可靠度（0.0–1.0，默认 0.9）"},
                 "attach_visual": {"type": "boolean", "description": "是否自动关联该时段最近查看的关键帧/放大图，默认 true"},
+                "resolved_uncertainty": {"type": "string", "description": "本条证据已解决的具体盲点（若全部解决可填 '全部'）"},
+                "remaining_uncertainties": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "保存本条证据后剩余的待确认盲点列表 U（若已无任何剩余疑问，传空数组 []）",
+                },
             },
             "required": ["start_sec", "end_sec", "note"],
         },
@@ -245,7 +269,7 @@ def _window_text_slice(tools: "AgentTools", a: float, b: float, *, max_chars: in
         prefix = "〔画面字〕" if src == "screen" else "〔原声〕"
         line = f"[{clock(start)}] {prefix}{text}"
         if used + len(line) > max_chars:
-            out.append("…（本段其余字幕可按需用 pause_at 或 read_transcript 查看）")
+            out.append("…（本段其余字幕可按需用 pause_at 查看）")
             break
         out.append(line)
         used += len(line)
@@ -318,20 +342,9 @@ class ActiveVideoTools:
         from .tools import ToolResult
 
         args = args or {}
-        if name == "step_forward":
-            return await self.step_forward(**{k: v for k, v in args.items() if k in ACTIVE_ARGS["step_forward"]})
-        if name == "pause_at":
-            return await self.pause_at(**{k: v for k, v in args.items() if k in ACTIVE_ARGS["pause_at"]})
-        if name == "fast_forward":
-            return await self.fast_forward(**{k: v for k, v in args.items() if k in ACTIVE_ARGS["fast_forward"]})
-        if name == "rewind_and_slowmo":
-            return await self.rewind_and_slowmo(**{k: v for k, v in args.items() if k in ACTIVE_ARGS["rewind_and_slowmo"]})
-        if name == "crop_and_zoom":
-            return await self.crop_and_zoom(**{k: v for k, v in args.items() if k in ACTIVE_ARGS["crop_and_zoom"]})
-        if name == "run_perception_calibration":
-            return await self.run_perception_calibration(**{k: v for k, v in args.items() if k in ACTIVE_ARGS["run_perception_calibration"]})
-        if name == "save_evidence":
-            return await self.save_evidence(**{k: v for k, v in args.items() if k in ACTIVE_ARGS["save_evidence"]})
+        if name in ACTIVE_ARGS:
+            filtered = {k: v for k, v in args.items() if k in ACTIVE_ARGS[name]}
+            return await getattr(self, name)(**filtered)
         self.state.budget.record_auxiliary()
         res = await self.base.run(name, args)
         return res if isinstance(res, ToolResult) else ToolResult(str(res), "完成")
@@ -348,8 +361,15 @@ class ActiveVideoTools:
             )
         return None
 
-    def _commit_previous_step_window(self, observation: str = "", confidence: float = 0.8, impression: str = "") -> str:
-        """Archive pending observation & rolling impression from the last step_forward window."""
+    def _commit_previous_step_window(
+        self,
+        observation: str = "",
+        confidence: float = 0.8,
+        impression: str = "",
+        uncertainties=None,
+        next_reason: str = "",
+    ) -> str:
+        """Archive pending observation `O`, impression `H`, uncertainties `U`, and reason `R`."""
         committed_note = ""
         if self.state.last_step_window is not None:
             prev_a, prev_b = self.state.last_step_window
@@ -360,12 +380,16 @@ class ActiveVideoTools:
                     conf_val = 0.8
                 node = self.state.append_memory(prev_a, prev_b, str(observation), confidence=conf_val, source_tool="step_forward")
                 if node:
-                    committed_note = f"已归档上一段 [{fine_clock(prev_a)}–{fine_clock(prev_b)}] 观察记录。"
+                    committed_note = f"已蒸馏归档上一段 [{fine_clock(prev_a)}–{fine_clock(prev_b)}] 观察记录。"
             else:
                 self.state.append_memory(prev_a, prev_b, "（常规推进，无特殊异常记录）", confidence=0.6, source_tool="step_forward")
             self.state.last_step_window = None
         if impression:
             self.state.update_impression(str(impression))
+        if uncertainties is not None:
+            self.state.update_uncertainties(uncertainties)
+        if next_reason:
+            self.state.update_next_reason(str(next_reason))
         return committed_note
 
     async def _fetch_moments(self, times: list[float], label_prefix: str = "顺序画面") -> tuple[list[tuple[str, Path]], list[str], list[float], str]:
@@ -408,16 +432,19 @@ class ActiveVideoTools:
         return chosen_images, chosen_urls, chosen_secs, fallback_note
 
     async def step_forward(self, duration=None, fps=None, observation: str = "",
-                           confidence: float = 0.8, impression: str = "") -> "ToolResult":
+                           confidence: float = 0.8, impression: str = "",
+                           uncertainties=None, next_reason: str = "") -> "ToolResult":
         from .tools import ToolResult
 
         vid_dur = float(self.job.video.duration or 0.0)
-        committed_note = self._commit_previous_step_window(observation, confidence, impression)
+        committed_note = self._commit_previous_step_window(
+            observation, confidence, impression, uncertainties=uncertainties, next_reason=next_reason
+        )
 
         if self.state.finished_watching:
             return ToolResult(
                 f"{committed_note}\n视频已播放至结尾（{fine_clock(vid_dur)} / {fine_clock(vid_dur)}）。"
-                f"若无需对存疑片段做最后核对，请停止调用工具并给出完整回答。\n{self.state.format_online_status()}".strip(),
+                f"若待确认盲点 U 已清零，请停止调用工具并给出完整回答。\n{self.state.format_online_status()}".strip(),
                 "已到结尾",
                 0,
                 data={"start": vid_dur, "end": vid_dur, "finished": True,
@@ -470,11 +497,11 @@ class ActiveVideoTools:
             lines.append("本段无识别到的语音或字幕。")
         lines.append(self.state.format_online_status())
         if self.state.finished_watching:
-            lines.append("提示：已顺序看完整个视频！请在记录完最后一段观察或对存疑点暂停/慢放/校准后，给出初版总结回答。")
+            lines.append("提示：已顺序看完整个视频！请在核对并清零待确认盲点 U 后给出总结回答。")
         else:
             lines.append(
-                "下一步指引：可按需调用 pause_at 定格看高清全屏、rewind_and_slowmo 慢放、crop_and_zoom 放大局部、"
-                "run_perception_calibration 运行感知仪器、fast_forward 快进无关段落，或调用 step_forward 继续推进并更新 observation 与 impression。"
+                "下一步指引：围绕待确认盲点 U 按需调用 pause_at、rewind_and_slowmo、crop_and_zoom、"
+                "run_perception_calibration 或 save_evidence；确认局部问题盲点 U 清零且证据入池后可收尾，否则继续 step_forward / fast_forward。"
             )
 
         return ToolResult(
@@ -492,10 +519,12 @@ class ActiveVideoTools:
                 "finished": self.state.finished_watching,
                 "committed_observation": str(observation or ""),
                 "impression": self.state.global_impression,
+                "open_uncertainties": list(self.state.open_uncertainties),
             },
         )
 
-    async def pause_at(self, timestamp=0, run_ocr: bool = True, observation: str = "") -> "ToolResult":
+    async def pause_at(self, timestamp=0, run_ocr: bool = True, observation: str = "",
+                       target_uncertainty: str = "") -> "ToolResult":
         """Pause at an exact watched moment to inspect a full-resolution frame and optional OCR boxes."""
         from modules.screentext import ocr
         from .tools import ToolResult, parse_time
@@ -514,6 +543,9 @@ class ActiveVideoTools:
         budget_err = self.state.budget.check_inspect("pause_at", max(0.0, t - 0.25), t + 0.25, param_key=pkey)
         if budget_err:
             return ToolResult(budget_err, "重复或超预算已拦截", error=True)
+
+        if target_uncertainty:
+            self.state.update_next_reason(f"定格核实盲点：{target_uncertainty}")
 
         extra_dir = self.job.root / "extra"
         extra_dir.mkdir(parents=True, exist_ok=True)
@@ -563,7 +595,7 @@ class ActiveVideoTools:
             lines.append(f"当前画面识别到 {len(ocr_lines)} 处文字（可据此直接读取或用 bbox 调 crop_and_zoom 放大）：\n" + "\n".join(ocr_lines[:18]))
         if nearby_speech:
             lines.append("暂停点前后 1.5 秒同步语音/字幕：\n" + "\n".join(nearby_speech))
-        lines.append("提示：确认关键信息后可调用 save_evidence 入池，再调用 step_forward 恢复向后播放。")
+        lines.append("提示：确认关键信息后请调用 save_evidence 入池并消解对应盲点 U。")
 
         return ToolResult(
             "\n".join(lines),
@@ -574,12 +606,15 @@ class ActiveVideoTools:
         )
 
     async def fast_forward(self, to_sec=None, skip_seconds=None, reason: str = "",
-                           observation: str = "", impression: str = "") -> "ToolResult":
+                           observation: str = "", impression: str = "",
+                           uncertainties=None, next_reason: str = "") -> "ToolResult":
         """Fast-forward playhead past irrelevant stretches while returning a skim digest + landing frame."""
         from .tools import ToolResult, parse_time
 
         vid_dur = float(self.job.video.duration or 0.0)
-        committed_note = self._commit_previous_step_window(observation, 0.8, impression)
+        committed_note = self._commit_previous_step_window(
+            observation, 0.8, impression, uncertainties=uncertainties, next_reason=next_reason or reason
+        )
 
         if self.state.finished_watching:
             return ToolResult("视频已在结尾，无需继续快进。", "已在结尾", 0,
@@ -611,7 +646,6 @@ class ActiveVideoTools:
         capped_target = round(capped_target, 2)
         span = round(capped_target - cur, 2)
 
-        # Build skim digest across [cur, capped_target] so fast-forwarding never misses major topic shifts silently
         crossed_chapters = _chapters_in_window(self.job.root, cur, capped_target)
         crossed_cuts = _shot_cuts_in_window(self.job.root, cur, capped_target)
         all_texts = [x for x in self.base._texts() if x[1] >= cur and x[0] <= capped_target]
@@ -621,9 +655,8 @@ class ActiveVideoTools:
             for x in all_texts[::skim_step][:6]
         ]
 
-        # Grab 1–2 landing preview frames at the destination playhead
-        landing_times = [capped_target] if vid_dur <= 0 or capped_target < vid_dur else [max(cur, round(vid_dur - 0.5, 2))]
-        landing_imgs, landing_urls, landing_secs, fb_note = await self._fetch_moments(landing_times, "快进落地画面")
+        landing_t = capped_target if vid_dur <= 0 or capped_target < vid_dur else max(cur, round(vid_dur - 0.5, 2))
+        landing_imgs, landing_urls, landing_secs, fb_note = await self._fetch_moments([landing_t], "快进落地画面")
 
         why = reason.strip() or "快进略过中间过渡段"
         skim_brief = f"快进略过（{why}）；期间经过 {len(crossed_cuts)} 处切镜"
@@ -636,7 +669,8 @@ class ActiveVideoTools:
         self.state.last_step_window = None
         self.state.budget.record_step()
         if landing_imgs:
-            self.state.remember_visuals(capped_target, capped_target, landing_imgs, landing_urls)
+            # Record ONLY the landing instant in `P` (`seen_spans`), NOT the skipped interval!
+            self.state.remember_visuals(landing_t, landing_t, landing_imgs, landing_urls)
 
         lines = []
         if committed_note:
@@ -658,6 +692,7 @@ class ActiveVideoTools:
             data={
                 "start": cur,
                 "end": capped_target,
+                "landing_sec": landing_t,
                 "secs": landing_secs,
                 "frames": landing_urls,
                 "cursor_sec": self.state.cursor_sec,
@@ -668,7 +703,8 @@ class ActiveVideoTools:
             },
         )
 
-    async def rewind_and_slowmo(self, start_sec=0, end_sec=None, fps=None) -> "ToolResult":
+    async def rewind_and_slowmo(self, start_sec=0, end_sec=None, fps=None,
+                                target_uncertainty: str = "") -> "ToolResult":
         from .tools import ToolResult, parse_time
 
         raw_a = parse_time(start_sec)
@@ -691,6 +727,9 @@ class ActiveVideoTools:
         if budget_err:
             return ToolResult(budget_err, "重复或超预算已拦截", error=True)
 
+        if target_uncertainty:
+            self.state.update_next_reason(f"慢放核实盲点：{target_uncertainty}")
+
         res = await self.base.replay(start=a, end=b, fps=rate)
         if res.error:
             fallback = await self.base.view_frames(start=a, end=b, count=6)
@@ -706,14 +745,14 @@ class ActiveVideoTools:
         self.state.budget.record_inspect("rewind_and_slowmo", actual_a, actual_b, fps=actual_fps, summary=res.summary)
         self.state.remember_visuals(actual_a, actual_b, res.images, res.data.get("frames"))
         return ToolResult(
-            res.text + "\n（若已看清关键事实，建议调用 save_evidence 存入证据池，随后用 step_forward 继续推进。）",
+            res.text + "\n（若已看清关键事实，请调用 save_evidence 存入证据池并消解对应盲点 U。）",
             res.summary,
             res.count,
             res.images,
             data=res.data,
         )
 
-    async def crop_and_zoom(self, timestamp=0, bbox=None) -> "ToolResult":
+    async def crop_and_zoom(self, timestamp=0, bbox=None, target_uncertainty: str = "") -> "ToolResult":
         from .tools import ToolResult, parse_time
 
         t_raw = parse_time(timestamp)
@@ -735,6 +774,9 @@ class ActiveVideoTools:
         budget_err = self.state.budget.check_inspect("crop_and_zoom", max(0.0, t - 0.3), t + 0.3, param_key=box_key)
         if budget_err:
             return ToolResult(budget_err, "重复或超预算已拦截", error=True)
+
+        if target_uncertainty:
+            self.state.update_next_reason(f"放大核实盲点：{target_uncertainty}")
 
         crops_dir = self.job.root / "crops"
         crops_dir.mkdir(parents=True, exist_ok=True)
@@ -786,14 +828,15 @@ class ActiveVideoTools:
         self.state.remember_visuals(t, t, [(label, crop_path)], [public_url])
         return ToolResult(
             f"已对 {fine_clock(t)} 的局部区域 [{x1:.2f}, {y1:.2f}, {x2:.2f}, {y2:.2f}] 进行高清裁剪放大，见下一条消息。"
-            f"确认细节后可用 save_evidence 记录客观结论。",
+            f"确认细节后请用 save_evidence 记录客观结论并更新盲点 U。",
             summary,
             1,
             [(label, crop_path)],
             data={"timestamp": t, "start": t, "end": t, "bbox": [x1, y1, x2, y2], "frames": [public_url]},
         )
 
-    async def run_perception_calibration(self, start_sec=0, end_sec=None, mode: str = "auto") -> "ToolResult":
+    async def run_perception_calibration(self, start_sec=0, end_sec=None, mode: str = "auto",
+                                         target_uncertainty: str = "") -> "ToolResult":
         from .tools import ToolResult, instruments_enabled, parse_time
 
         mode_clean = str(mode or "auto").strip().lower()
@@ -815,6 +858,9 @@ class ActiveVideoTools:
         budget_err = self.state.budget.check_inspect("run_perception_calibration", a, b, param_key=mode_clean)
         if budget_err:
             return ToolResult(budget_err, "重复或超预算已拦截", error=True)
+
+        if target_uncertainty:
+            self.state.update_next_reason(f"仪器校准盲点：{target_uncertainty}")
 
         if mode_clean == "screen_ocr":
             return await self._calibrate_screen_ocr(a, b)
@@ -879,7 +925,7 @@ class ActiveVideoTools:
 
         pub_urls = [f"/api/link-jobs/{self.job.id}/motion/{key}/{p.name}" for _, p in out_imgs]
         if out_imgs:
-            lines.append("示意图见下一条消息；请结合画面与校准置信度综合判断，并可用 save_evidence 保存关键读数。")
+            lines.append("示意图见下一条消息；请结合画面与校准置信度综合判断，并调用 save_evidence 保存关键读数。")
             self.state.remember_visuals(r.start, r.end, out_imgs, pub_urls)
 
         summary = f"{fine_clock(r.start)}–{fine_clock(r.end)} · {mode_clean} · {len(r.peaks)} 峰"
@@ -938,7 +984,8 @@ class ActiveVideoTools:
         return ToolResult(body, summary, len(collected_lines), data=payload)
 
     async def save_evidence(self, start_sec=0, end_sec=None, note: str = "",
-                            confidence: float = 0.85, attach_visual: bool = True) -> "ToolResult":
+                            confidence: float = 0.85, attach_visual: bool = True,
+                            resolved_uncertainty: str = "", remaining_uncertainties=None) -> "ToolResult":
         from .tools import ToolResult, parse_time
 
         if len(self.state.evidence_pool) >= MAX_EVIDENCE_POOL_CAP:
@@ -965,13 +1012,27 @@ class ActiveVideoTools:
         ev = self.state.add_evidence(a, b, str(note or ""), confidence=conf_val, attach_visual=bool(attach_visual))
         if note:
             self.state.append_memory(a, b, str(note), confidence=conf_val, source_tool="save_evidence")
+        if resolved_uncertainty:
+            self.state.resolve_uncertainty(str(resolved_uncertainty))
+        if remaining_uncertainties is not None:
+            self.state.update_uncertainties(remaining_uncertainties)
         self.state.budget.used_total_calls += 1
 
         calib_tag = "（已自动关联感知校准数据）" if ev.calibration else ""
         img_tag = f"，关联关键画面 {len(ev.images)} 张" if ev.images else ""
+        u_status = (
+            f"；剩余盲点 U：{len(self.state.open_uncertainties)} 项"
+            if self.state.uncertainties_initialized else ""
+        )
         return ToolResult(
-            f"已存入证据池 [{ev.evidence_id}]（{fine_clock(ev.start_sec)}–{fine_clock(ev.end_sec)}{img_tag}）{calib_tag}：{ev.note}",
+            f"已存入证据池 [{ev.evidence_id}]（{fine_clock(ev.start_sec)}–{fine_clock(ev.end_sec)}{img_tag}）"
+            f"{calib_tag}{u_status}：{ev.note}",
             f"{ev.evidence_id} · {fine_clock(ev.start_sec)}–{fine_clock(ev.end_sec)}",
             1,
-            data={"start": ev.start_sec, "end": ev.end_sec, "evidence": ev.as_dict()},
+            data={
+                "start": ev.start_sec,
+                "end": ev.end_sec,
+                "evidence": ev.as_dict(),
+                "open_uncertainties": list(self.state.open_uncertainties),
+            },
         )
