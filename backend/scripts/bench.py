@@ -51,6 +51,8 @@ CONFIGS = {  # D adds round-1 lessons (all of them), D2 only the two relevant ki
     "D2": {"LLM_MAX_IMAGES": "16", "LLM_TOOLS": "on", "INSTRUMENTS": "on", "EXPERIENCE_FILE": str(BENCH / "experience-r1.json")},
     "E": {"LLM_MAX_IMAGES": "16", "LLM_TOOLS": "on", "INSTRUMENTS": "on", "CALIBRATION_FILE": str(BENCH / "calibration.json")},
     "D3": {"LLM_MAX_IMAGES": "16", "LLM_TOOLS": "on", "INSTRUMENTS": "on", "EXPERIENCE_FILE": str(BENCH / "experience-r2.json")},
+    "F": {"AGENT_MODE": "sequential", "LLM_TOOLS": "on", "INSTRUMENTS": "on", "CALIBRATION_FILE": str(BENCH / "calibration.json")},
+    "G": {"AGENT_MODE": "two_stage", "LLM_TOOLS": "on", "INSTRUMENTS": "on", "CALIBRATION_FILE": str(BENCH / "calibration.json")},
 }
 COMMON = {"LLM_WEB": "off", "BROWSER": "off", "KEEP_UPLOADS": "on", "GONGJING_DATA_DIR": str(SERVER)}
 # Benchmarks score an abstention as wrong; the app's prompt says "say you're unsure", so ask for a pick here

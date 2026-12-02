@@ -519,6 +519,23 @@ async def run_agent(job: FrameJob, client: ChatClient | OllamaClient, question: 
     """`web` / `papers`: the composer's switches for this question (both still subject to LLM_WEB).
     `framed`: stretches the user replayed by hand on the timeline right before asking (oldest first)."""
     """Yield §9.2 events. Errors end the stream with `run.error` instead of raising."""
+    from .active_run import active_mode, run_active_agent
+
+    mode = active_mode()
+    if (
+        mode in ("sequential", "two_stage")
+        and not picture_sets.is_images(job.video)
+        and not frames
+        and not command
+        and tool_rounds() > 0
+    ):
+        async for ev in run_active_agent(
+            job, client, question, mode=mode, frames=frames, history=history,
+            decider=decider, web=web, papers=papers, framed=framed, images=images, command=command,
+        ):
+            yield ev
+        return
+
     started = time.perf_counter()
     steps = 0
 

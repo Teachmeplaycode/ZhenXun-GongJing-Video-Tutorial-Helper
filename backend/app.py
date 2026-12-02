@@ -845,6 +845,18 @@ async def extra_frame(job_id: str, name: str):
     return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "max-age=86400"})
 
 
+@app.get("/api/link-jobs/{job_id}/crops/{name}")
+async def crop_frame(job_id: str, name: str):
+    """A cropped and zoomed region produced by crop_and_zoom, for the chat trace and evidence cards."""
+    get_job(job_id)
+    if not re.fullmatch(r"\d{8}-[0-9a-f]{10}\.jpg", name):
+        raise HTTPException(404, "没有这张局部放大图")
+    path = DATA_DIR / job_id / "crops" / name
+    if not path.is_file() or DATA_DIR.resolve() not in path.resolve().parents:
+        raise HTTPException(404, "没有这张局部放大图")
+    return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "max-age=86400"})
+
+
 @app.get("/api/link-jobs/{job_id}/cuts")
 async def job_cuts(job_id: str):
     """The video's shot changes, for marks on the timeline. Sessions from before cuts existed get them on first ask."""

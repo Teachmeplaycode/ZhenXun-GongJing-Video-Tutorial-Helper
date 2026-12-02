@@ -12,9 +12,9 @@ The answer cites with typed markers (SYSTEM_PROMPT in run.py):
 
 When the answer is complete, `check` tests each one against what this video and this run hold:
 the moment lies inside the video and outside its unreadable stretches; a picture citation has a
-frame near it (or the run looked at that stretch again with view_frames / replay); speech and
-on-screen text citations have recognised text overlapping it; a source is a link the run's tools
-returned or the user gave. A citation that fails is reported with the reason, and the page shows
+frame near it (or the run looked at that stretch again with view_frames / replay / active player tools);
+speech and on-screen text citations have recognised text overlapping it; a source is a link the run's
+tools returned or the user gave. A citation that fails is reported with the reason, and the page shows
 it as "缺少可回看的证据" instead of a link, so an invented citation never looks like evidence.
 """
 from __future__ import annotations
@@ -23,7 +23,20 @@ import re
 from collections.abc import AsyncIterator
 
 from ..frames import FrameJob
+from .state import EvidenceRecord, MemoryNode, ToolBudget, VideoAgentState
 from .tools import parse_time
+
+__all__ = [
+    "EvidenceRecord",
+    "MemoryNode",
+    "ToolBudget",
+    "VideoAgentState",
+    "check",
+    "parse",
+    "seconds",
+    "summary",
+    "with_evidence",
+]
 
 STAMP = r"\d{1,2}:\d{2}(?::\d{2})?"
 MARKER = re.compile(rf"\[(?:(画面文字|画面|原声|资料|知识|推断)(?:\s*([^\[\]]*))?|({STAMP}))\]")
@@ -31,7 +44,16 @@ SPAN = re.compile(rf"({STAMP})(?:\s*[-–—~至到]\s*({STAMP}))?")
 URL = re.compile(r"https?://[^\s<>()（）\[\]，。；、\"'“”]+")
 KINDS = {"画面": "frame", "原声": "speech", "画面文字": "screentext", "资料": "source", "知识": "knowledge", "推断": "inference"}
 NAMES = {v: k for k, v in KINDS.items()} | {"moment": "时间点"}
-LOOKED = {"frames.view", "frames.replay", "frames.motion"}  # tools that look at a stretch again
+LOOKED = {
+    "frames.view",
+    "frames.replay",
+    "frames.motion",
+    "player.step_forward",
+    "player.rewind_slowmo",
+    "player.crop_zoom",
+    "perception.calibrate",
+    "evidence.save",
+}  # tools that look at a stretch again
 SLACK = 1.5          # seconds a text citation may sit outside the recognised segment
 MIN_FRAME_SLACK = 2.0
 
@@ -144,7 +166,9 @@ async def with_evidence(events: AsyncIterator[dict], job: FrameJob, question: st
             started[event.get("call_id", "")] = event.get("tool_name", "")
         elif kind == "tool_call.input" and started.get(event.get("call_id", "")) in LOOKED:
             params = (event.get("input") or {}).get("params") or {}
-            a, b = parse_time(params.get("start")), parse_time(params.get("end"))
+            raw_a = params.get("start") if params.get("start") is not None else params.get("start_sec", params.get("timestamp"))
+            raw_b = params.get("end") if params.get("end") is not None else params.get("end_sec", raw_a)
+            a, b = parse_time(raw_a), parse_time(raw_b)
             if a is not None:
                 looked.append((a, b if b is not None and b >= a else a))
         elif kind == "tool_call.output":
