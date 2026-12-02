@@ -101,6 +101,8 @@ def validate(values: dict[str, str], clear: list[str]) -> dict[str, str | None]:
             raise HTTPException(400, f"{field['label']} 包含不支持的字符或长度过长")
         value = raw.strip()
         if field["type"] == "secret":
+            # Match the on-disk assignment reader before comparing draft and saved credentials.
+            value = config.parse_assignment(f"{name}={value}")[1].strip()
             if value:
                 updates[name] = value
             continue

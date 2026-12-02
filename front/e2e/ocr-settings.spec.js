@@ -14,6 +14,7 @@ async function openSettings(page, saved = null) {
 }
 
 async function submit(page, mock) {
+  await page.getByRole('button', { name: '完成' }).click()
   await page.locator('.import-control__link').fill(LINK)
   await page.locator('.import-control__submit').click()
   await expect.poll(() => mock.requests.find((r) => r.path === '/api/link-jobs')?.body?.sampling).toBeTruthy()

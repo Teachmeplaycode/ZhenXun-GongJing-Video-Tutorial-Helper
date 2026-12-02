@@ -2,26 +2,27 @@ import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from
 import gsap from 'gsap'
 import SculptureCanvas from './components/SculptureCanvas'
 import TimelineSculpture from './components/TimelineSculpture'
+import TimelineTray from './components/TimelineTray'
 import BackButton from './components/BackButton'
+import ConversationSidebar from './components/ConversationSidebar'
 import { HistoryDrawer } from './components/SessionList'
-import SettingsPanel from './components/SettingsPanel'
+import SettingsPage from './components/SettingsPage'
 import MemberDialog from './components/MemberDialog'
 import GuideDialog from './components/GuideDialog'
 import DocsDialog from './components/DocsDialog'
 import ProfileDrawer from './components/ProfileDrawer'
 import FramePicker from './components/FramePicker'
-import { IconBook, IconHistory, IconSettings, IconTheme, IconUser } from './components/Icons'
+import { IconBook, IconFilm, IconHistory, IconPanel, IconPlus, IconSettings, IconTheme, IconUser } from './components/Icons'
 import { THEME_LABEL, useTheme } from './lib/theme'
 import HeroOrnaments from './components/HeroOrnaments'
+import HomeTicker from './components/HomeTicker'
 import Wordmark from './components/Wordmark'
 import SnakeMark from './components/SnakeMark'
-import HomepageMascot from './components/HomepageMascot'
-import useHomeVisual from './lib/useHomeVisual'
+import useMobileViewport from './lib/useMobileViewport'
 import ClickSpark from './components/ClickSpark'
 import DockNav from './components/DockNav'
 import MoreMenu from './components/MoreMenu'
 import ImportPanel from './stages/ImportPanel'
-import CompareStage from './stages/CompareStage'
 import UploadMask from './stages/UploadMask'
 import AnalyzeHud from './stages/AnalyzeHud'
 import MobileProcessing from './stages/MobileProcessing'
@@ -37,10 +38,13 @@ import { pickFrameCount, syntheticFrames } from './lib/video'
 import { startClientOcr } from './lib/clientOcr'
 import { token } from './lib/tokens'
 import { DUR, EASE, prefersReducedMotion } from './lib/motion'
+import { captureWindowOrigin } from './lib/window-motion'
 import { fmtTime, makeRunId } from './lib/format'
 import { BRAND } from './config/workspace'
+import { importProgressPatch } from './lib/importProgress'
+import './styles/desktop-workspace.css'
 
-// Forward flow: idle → uploading → analyzing → ready → chat; each step can return.
+// The standalone sample keeps its walkthrough; real imports open the conversation on send.
 const STEPS = [
   { n: '01', label: '导入视频', picturesLabel: '导入图片', stages: ['idle'] },
   { n: '02', label: '解析时间轴', picturesLabel: '读取图片', stages: ['uploading', 'analyzing', 'ready'] },
@@ -54,6 +58,9 @@ const CACHED_SOURCE = { state: 'cache' }
 const EARLY_CHAT_FRAMES = 16
 const WIPE_PIXEL_COUNT = 160
 const WIPE_PIXELS = Array.from({ length: WIPE_PIXEL_COUNT }, (_, index) => index)
+const DOCKED_SIDEBAR = '(min-width: 1100px)'
+const DRAWER_WORKBENCH = '(max-width: 1179px)'
+const SIDEBAR_PREFERENCE = 'frameseek.desktop-sidebar'
 
 function pixelDelay(index, reverse = false) {
   const columns = window.innerWidth <= 860 ? 10 : 16
@@ -85,10 +92,16 @@ function coverageNotice(coverage) {
 // Frames in time order: shot-fill keyframes arrive later with higher indexes (backend modules/frames/job.py).
 const byTime = (list) => [...list].sort((a, b) => a.time - b.time)
 
+function readSettingsTab() {
+  const match = /^#\/settings(?:\/(model|accounts|runtime))?\/?$/.exec(window.location.hash)
+  return match ? match[1] || 'model' : null
+}
+
 export default function App() {
-  const { choice: homeVisual, select: selectHomeVisual, mobile, snakeOnly } = useHomeVisual()
+  const mobile = useMobileViewport()
   const [stage, setStage] = useState('idle')
-  const [comparing, setComparing] = useState(null) // several links pasted on the homepage: { links, sampling, key }
+  const [importPanelKey, setImportPanelKey] = useState(0)
+  const [importActivity, setImportActivity] = useState(null)
   const [runId, setRunId] = useState(() => makeRunId())
   const [meta, setMeta] = useState(null)
   const [video, setVideo] = useState(null)
@@ -106,21 +119,74 @@ export default function App() {
   const [sessions, setSessions] = useState([])
   const [sessionsError, setSessionsError] = useState('')
   const [historyOpen, setHistoryOpen] = useState(false)
-  const [settingsOpen, setSettingsOpen] = useState(false)
-  const [settingsTab, setSettingsTab] = useState('model') // model | accounts | runtime
-  const [settingsFocus, setSettingsFocus] = useState(null) // a platform id to put first in the accounts tab
-  const openSettings = (tab = 'model', focus = null) => { setSettingsTab(tab); setSettingsFocus(focus); setSettingsOpen(true) }
+  const desktopLayout = !mobile && stage === 'chat'
+  const [dockedSidebar, setDockedSidebar] = useState(() => window.matchMedia(DOCKED_SIDEBAR).matches)
+  const [sidebarPinned, setSidebarPinned] = useState(() => {
+    try { return localStorage.getItem(SIDEBAR_PREFERENCE) !== '0' } catch { return true }
+  })
+  const [sidebarDrawerOpen, setSidebarDrawerOpen] = useState(false)
+  const sidebarToggleRef = useRef(null)
+  const sidebarOpen = dockedSidebar ? sidebarPinned : sidebarDrawerOpen
+  useEffect(() => {
+    const media = window.matchMedia(DOCKED_SIDEBAR)
+    const onChange = () => {
+      setDockedSidebar(media.matches)
+      setSidebarDrawerOpen(false)
+    }
+    media.addEventListener('change', onChange)
+    return () => media.removeEventListener('change', onChange)
+  }, [])
+  const [settingsTab, setSettingsTab] = useState(readSettingsTab)
+  const [settingsFocus, setSettingsFocus] = useState(null)
+  const [settingsEntranceOrigin, setSettingsEntranceOrigin] = useState(null)
+  const settingsReturnFocus = useRef(null)
+  const openSettings = (tab = 'model', focus = null, control = document.activeElement) => {
+    settingsReturnFocus.current = control?.closest('.more-menu')?.querySelector('.btn--more') || control
+    setSettingsEntranceOrigin(captureWindowOrigin(control))
+    setSettingsFocus(focus)
+    window.history.pushState({ ...window.history.state, frameSeekSettingsFromWorkspace: true }, '', `#/settings/${tab}`)
+    setSettingsTab(tab)
+  }
+  const changeSettingsTab = (tab) => {
+    window.history.replaceState(window.history.state, '', `#/settings/${tab}`)
+    setSettingsTab(tab)
+  }
+  const closeSettings = useCallback(() => {
+    if (window.history.state?.frameSeekSettingsFromWorkspace) window.history.back()
+    else {
+      window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search)
+      setSettingsEntranceOrigin(null)
+      setSettingsTab(null)
+    }
+  }, [])
+  useEffect(() => {
+    const sync = () => {
+      setSettingsTab(readSettingsTab())
+      setSettingsFocus(null)
+      setSettingsEntranceOrigin(null)
+    }
+    window.addEventListener('popstate', sync)
+    window.addEventListener('hashchange', sync)
+    return () => { window.removeEventListener('popstate', sync); window.removeEventListener('hashchange', sync) }
+  }, [])
+  useLayoutEffect(() => {
+    if (settingsTab || !settingsReturnFocus.current) return
+    const target = settingsReturnFocus.current
+    settingsReturnFocus.current = null
+    if (target.isConnected && target.getClientRects().length) target.focus({ preventScroll: true })
+    if (document.activeElement !== target) document.querySelector('.btn--more')?.focus({ preventScroll: true })
+  }, [settingsTab])
   const [publicDemo, setPublicDemo] = useState(false) // the web demo: no platform logins
   const [samples, setSamples] = useState([]) // finished tutorials to open at once (public site)
   // The web demo's account: { user, oauth }; the sign-in dialog when open: { mode, reason }.
   const [member, setMember] = useState(null)
   const [memberDialog, setMemberDialog] = useState(null)
-  const [guideOpen, setGuideOpen] = useState(false) // the mascot's walkthrough; opens by itself on a first visit to the web demo
-  const [docsOpen, setDocsOpen] = useState(false)
-  const [pickerOpen, setPickerOpen] = useState(false) // phones pick frames in a big grid (components/FramePicker.jsx)
+  const [guideDialog, setGuideDialog] = useState(null) // the mascot's walkthrough; opens by itself on a first visit to the web demo
+  const [docsDialog, setDocsDialog] = useState(null)
+  const [picker, setPicker] = useState(null)
   const [profileOpen, setProfileOpen] = useState(false) // 我的: the signed-in person's allowance, logins and sign-out
   const closeGuide = useCallback(() => {
-    setGuideOpen(false)
+    setGuideDialog(null)
     try { localStorage.setItem(GUIDE_SEEN, '1') } catch { /* private mode: it shows again next time */ }
   }, [])
   const [theme, themeChoice, cycleTheme] = useTheme()
@@ -129,6 +195,22 @@ export default function App() {
   // How cited moments can be looked at again (original / cache / none), and the open player, if any.
   const [source, setSource] = useState(CACHED_SOURCE)
   const [player, setPlayer] = useState(null) // { time, key }
+  const [workbenchOpen, setWorkbenchOpenState] = useState(false)
+  const [workbenchBusy, setWorkbenchBusy] = useState(false)
+  const setWorkbenchOpen = useCallback((open) => {
+    setWorkbenchOpenState(open)
+    if (open) setSidebarDrawerOpen(false)
+    else setPlayer(null)
+  }, [])
+  const setSidebarOpen = (open) => {
+    if (dockedSidebar) {
+      setSidebarPinned(open)
+      try { localStorage.setItem(SIDEBAR_PREFERENCE, open ? '1' : '0') } catch { /* private mode */ }
+    } else {
+      setSidebarDrawerOpen(open)
+      if (open) setWorkbenchOpen(false)
+    }
+  }
   const [visionEnabled, setVisionEnabled] = useState(true)
   useEffect(() => {
     getHealth().then((health) => {
@@ -138,7 +220,7 @@ export default function App() {
       if (health?.public) setMember({ user: health.user || null, oauth: health.oauth || [] })
       let seen = false
       try { seen = localStorage.getItem(GUIDE_SEEN) === '1' } catch { /* show it */ }
-      if (health?.public && !seen && !new URLSearchParams(window.location.search).get('login')) setGuideOpen(true)
+      if (health?.public && !seen && !new URLSearchParams(window.location.search).get('login')) setGuideDialog({})
       if (health?.public && new URLSearchParams(window.location.search).get('login') === 'failed') {
         setMemberDialog({ mode: 'login', reason: '第三方登录没有成功，请再试一次或用用户名登录。' })
       }
@@ -233,24 +315,14 @@ export default function App() {
     poll(0)
     return () => { stopped = true; clearTimeout(timer) }
   }, [video?.jobId, inChat, chapterRevision])
-  // The chat's timeline can fold away for a taller chat; remembered across visits.
-  const [timelineOpen, setTimelineOpenState] = useState(() => {
-    try {
-      const saved = localStorage.getItem('timeline.open')
-      if (saved == null) return !window.matchMedia?.('(max-width: 640px)').matches // phones start with it folded
-      return saved !== '0'
-    } catch {
-      return true
-    }
-  })
+  // Start each conversation with the filmstrip folded into the composer.
+  const [timelineOpen, setTimelineOpen] = useState(false)
+  const [timelineTime, setTimelineTime] = useState(0)
   const [timelinePulse, setTimelinePulse] = useState(0)
-  const setTimelineOpen = (value) => {
-    setTimelineOpenState(value)
-    try {
-      localStorage.setItem('timeline.open', value ? '1' : '0')
-    } catch {
-      // private mode: still toggles for this visit
-    }
+  const seekTimeline = (time) => {
+    setTimelineOpen(true)
+    setTimelineTime(time)
+    setSeek({ time, key: Date.now() })
   }
 
   const sculptureLayerRef = useRef(null)
@@ -261,10 +333,12 @@ export default function App() {
   const contourRef = useRef(null)
   const wipeRef = useRef(null)
   const abortRef = useRef(null)
+  const sessionRequestRef = useRef(null)
   const navigationRef = useRef(null)
 
   useLayoutEffect(() => () => {
     abortRef.current?.abort()
+    sessionRequestRef.current?.abort()
     navigationRef.current?.kill()
   }, [])
 
@@ -276,10 +350,10 @@ export default function App() {
       setSessionsError(err.message)
     }
   }, [])
-  // The homepage list and the drawer show the latest state whenever they come into view.
+  // Refresh after the backend has assigned the new conversation an ID.
   useEffect(() => {
-    if (stage === 'idle' || historyOpen) refreshSessions()
-  }, [stage, historyOpen, refreshSessions])
+    if (stage === 'idle' || historyOpen || (desktopLayout && sourceJob)) refreshSessions()
+  }, [stage, historyOpen, desktopLayout, sourceJob, refreshSessions])
 
   // §7.1 idle_to_uploading: the import slide opens into a window that grows to the full screen,
   // revealing the contour terrain through it, while the headline lifts away and the model recedes.
@@ -370,9 +444,10 @@ export default function App() {
   }
 
   // Apply a link job's frame events to the timeline until the run reports `done`.
-  const followLinkJob = async (jobId, since, signal, notes = []) => {
+  const followLinkJob = async (jobId, since, signal, notes = [], onEvent) => {
     await streamLinkJob(jobId, since, (ev) => {
       if (signal.aborted) return
+      onEvent?.(ev)
       if (ev.type === 'frame' || ev.type === 'missing') {
         const ok = ev.type === 'frame'
         setFrames((list) => list.map((f) => (f.index === ev.index
@@ -401,96 +476,93 @@ export default function App() {
     setStage((s) => (s === 'analyzing' ? 'ready' : s))
   }
 
-  // Backend job flow, for links and uploaded files alike: create the job under the upload screen
-  // (resolving the link, or uploading with progress), then follow its frames and transcript.
-  const runJob = async ({ link, file, images = null, task, sampling, autoAsk = false }, signal) => {
-    const baseMeta = link
-      ? { name: link, size: 0, type: 'link', duration: NaN, width: 0, height: 0, link: true, backend: true, sample: false }
-      : images
-        ? { name: `${images.length} 张图片`, size: images.reduce((n, f) => n + f.size, 0), type: 'images', kind: 'images', duration: NaN, width: 0, height: 0, link: false, backend: true, sample: false }
-        : { name: file.name, size: file.size, type: file.type, duration: NaN, width: 0, height: 0, link: false, backend: true, sample: false }
-    const openProcessing = () => {
-      setMeta(baseMeta)
-      setMaskMounted(!mobile)
-      setStage('uploading')
-      setUploadProgress(link ? 0.12 : 0)
-    }
-    let job = null
-    try {
-      if (mobile) {
-        if (!await wipeThrough(openProcessing)) return
-        signal.throwIfAborted()
-      } else openProcessing()
-      // Long enough for the window to open and the terrain to draw before switching scenes.
-      const minimum = new Promise((r) => setTimeout(r, mobile || prefersReducedMotion() ? 0 : 2400))
-      const onProgress = (p) => { if (!signal.aborted) setUploadProgress(p) }
-      job = link
-        ? await createLinkJob(link, { task, sampling, signal })
-        : images
-          ? await uploadImages(images, { task, signal, onProgress })
-          : await uploadVideo(file, { task, sampling, signal, onProgress })
-      signal.throwIfAborted()
-      setUploadProgress(1)
-      await minimum
-      signal.throwIfAborted()
-      const v = job.video
-      setMeta({ ...baseMeta, name: link || images ? v.title || v.video_id : file.name, duration: v.duration, platform: v.platform, videoId: v.video_id, author: v.author, part: v.part, partCount: v.parts.length, kind: v.kind || 'video', description: v.description || '', tags: v.tags || [], stats: v.stats || {} })
-      setVideo({ videoId: job.job_id, jobId: job.job_id, task, autoAsk, title: v.title, description: v.description, ocrMode: sampling?.ocr_fps === 0 ? 'server' : v.ocr_mode || 'server' })
-      setFrames(byTime(job.slots.map((slot) => ({ index: slot.index, time: slot.time, src: null, status: 'pending' }))))
-      setAnalysis({ ...EMPTY_ANALYSIS, meta: true, total: job.slots.length, transcript: job.transcript, screentext: job.screentext || null })
-      if (v.notes?.length) setNotice(v.notes.join('；'))
-      if (mobile) {
-        if (!await wipeThrough(() => {
-          if (v.kind === 'images') setAnalysis((a) => ({ ...a, index: true }))
-          setStage(v.kind === 'images' ? 'pictures' : 'analyzing')
-        })) return
-        signal.throwIfAborted()
-        await followLinkJob(job.job_id, 0, signal, v.notes || [])
-        return
-      }
-      if (v.kind === 'images') {
-        // A picture set skips the analysis screen: its page shows the pictures as they arrive.
-        setAnalysis((a) => ({ ...a, index: true }))
-        await waitMaskEnter(signal)
-        signal.throwIfAborted()
-        setStage('pictures')
-        // Follow the pictures while the curtain lifts: they show up as soon as they arrive.
-        const following = followLinkJob(job.job_id, 0, signal, v.notes || [])
-        await exitMask(signal)
-        signal.throwIfAborted()
-        setMaskMounted(false)
-        await following
-        return
-      }
-      await waitMaskEnter(signal)
-      signal.throwIfAborted()
-      setStage('analyzing')
-      await exitMask(signal)
-      signal.throwIfAborted()
-      setMaskMounted(false)
-      await followLinkJob(job.job_id, 0, signal, v.notes || [])
-    } catch (err) {
-      if (signal.aborted || err.name === 'AbortError') return
-      if (job) {
-        setNotice(err.message)
-        return
-      }
-      // Resolution or upload failed: close the upload screen and show why on the import slide.
-      if (!maskRef.current) {
-        reset()
-        setImportError(err.message)
-        return
-      }
-      gsap.to(maskRef.current, {
-        opacity: 0,
-        duration: DUR.short,
-        ease: EASE.exit,
-        onComplete: () => {
-          reset()
-          setImportError(err.message)
-        },
+  const runImport = async ({ links, file, images, task, sampling }, signal) => {
+    const localName = file?.name || `${images?.length || 0} 张图片`
+    const sources = links?.length ? links.map((url) => ({ url, title: url, status: 'resolving' }))
+      : [{ title: localName, status: 'uploading', upload: 0 }]
+    setImportActivity({ task, sources })
+
+    // Start resolving immediately and swap pages once the pixel wipe covers the workspace.
+    let destination = 'chat'
+    let pageSwapped = false
+    wipeThrough(() => {
+      if (signal.aborted) return
+      pageSwapped = true
+      setStage(destination)
+    })
+
+    let primaryId = null
+    const update = (index, patch) => {
+      if (signal.aborted) return
+      setImportActivity((activity) => {
+        if (!activity || signal.aborted) return activity
+        return { ...activity, sources: activity.sources.map((source, i) => i === index
+          ? { ...source, ...(typeof patch === 'function' ? patch(source) : patch) }
+          : source) }
       })
     }
+
+    await Promise.all(sources.map(async (source, index) => {
+      let stopOcr
+      try {
+        const onProgress = (upload) => update(index, { upload })
+        const job = source.url
+          ? await createLinkJob(source.url, { task, sampling, signal })
+          : images?.length
+            ? await uploadImages(images, { task, signal, onProgress })
+            : await uploadVideo(file, { task, sampling, signal, onProgress })
+        signal.throwIfAborted()
+        const v = job.video
+        const id = job.job_id
+        const kind = v.kind || 'video'
+        const ocrMode = sampling?.ocr_fps === 0 ? 'server' : v.ocr_mode || 'server'
+        const title = v.title || source.title
+        const ok = job.coverage?.ok ?? 0
+        const missing = job.coverage?.missing ?? 0
+        update(index, {
+          id, title, kind, duration: v.duration, platform: v.platform, status: 'reading', framesDone: !job.running,
+          ok, missing, total: job.slots.length, transcript: job.transcript, screentext: job.screentext,
+        })
+
+        let framesDone = !job.running
+        const onEvent = (event) => {
+          if (event.type === 'done') framesDone = true
+          update(index, (item) => importProgressPatch(item, event))
+        }
+        const since = job.seq || 0
+        if (!primaryId) {
+          primaryId = id
+          setMeta({ name: file?.name || title, size: file?.size || 0, duration: v.duration, width: 0, height: 0,
+            link: Boolean(source.url), backend: true, sample: false, platform: v.platform, videoId: v.video_id,
+            author: v.author, part: v.part, partCount: v.parts?.length || 0, kind, description: v.description || '',
+            tags: v.tags || [], stats: v.stats || {} })
+          setVideo({ videoId: id, jobId: id, title, description: v.description, ocrMode })
+          setFrames(byTime(job.slots.map((slot) => ({
+            ...slot, src: slot.status === 'ok' ? linkFrameUrl(id, slot.index) : null,
+            status: slot.status || 'pending', reasonCode: slot.reason,
+          }))))
+          setCoverage(job.coverage)
+          setAnalysis({ ...EMPTY_ANALYSIS, meta: true, frames: ok, missing, total: job.slots.length,
+            transcript: job.transcript, screentext: job.screentext || null, index: !job.running || kind === 'images' })
+          if (v.notes?.length) setNotice(v.notes.join('；'))
+          if (kind === 'images') {
+            destination = 'pictures'
+            if (pageSwapped) setStage(destination)
+          }
+          await followLinkJob(id, since, signal, v.notes || [], onEvent)
+        } else {
+          if (['hybrid', 'local'].includes(ocrMode)) stopOcr = startClientOcr(id, { mode: ocrMode })
+          await streamLinkJob(id, since, onEvent, signal)
+        }
+        signal.throwIfAborted()
+        if (!framesDone) throw new Error('与解析服务的连接中断')
+        update(index, { status: 'done' })
+      } catch (err) {
+        if (err.name !== 'AbortError') update(index, { status: 'failed', error: err.message })
+      } finally {
+        stopOcr?.()
+      }
+    }))
   }
 
   const retryMissing = async () => {
@@ -498,6 +570,13 @@ export default function App() {
     const signal = abortRef.current?.signal
     if (!signal || signal.aborted) return
     setRetrying(true)
+    const updateSource = (patch) => {
+      if (signal.aborted) return
+      setImportActivity((activity) => activity && {
+        ...activity, sources: activity.sources.map((source) => source.id === video.jobId
+          ? { ...source, ...(typeof patch === 'function' ? patch(source) : patch) } : source),
+      })
+    }
     try {
       const { retrying: count, transcript, screentext, since } = await retryLinkJob(video.jobId, { signal })
       if (count) {
@@ -510,26 +589,35 @@ export default function App() {
       if (count || transcript || screentext) {
         setNotice([count ? `正在补抓 ${count} 帧` : '', transcript ? '正在重新转写语音' : '', screentext ? '正在识别画面文字' : '']
           .filter(Boolean).join('，') + '…')
-        await followLinkJob(video.jobId, since, signal)
+        updateSource((source) => ({ status: 'reading', error: '', missing: Math.max(0, source.missing - count),
+          framesDone: !count, detail: count ? '补抓关键帧' : '',
+          ...(transcript ? { transcript: { status: 'running' } } : {}),
+          ...(screentext ? { screentext: { status: 'running' } } : {}) }))
+        await followLinkJob(video.jobId, since, signal, [], (event) => updateSource((source) => importProgressPatch(source, event)))
+        updateSource({ status: 'done', detail: '' })
       }
     } catch (err) {
-      if (err.name !== 'AbortError') setNotice(err.message)
+      if (!signal.aborted && err.name !== 'AbortError') {
+        setNotice(err.message)
+        updateSource({ status: 'failed', error: err.message })
+      }
     } finally {
-      setRetrying(false)
+      if (!signal.aborted) setRetrying(false)
     }
   }
 
-  const start = useCallback(async ({ file, task, link, links = null, images = null, sampling = null, autoAsk = false, topic = '' }) => {
+  const start = useCallback(async ({ file, task, links = null, images = null, sampling = null, trigger = document.activeElement }) => {
+    // The wipe blocks pointer input while the focused importer can still receive Enter.
+    if (navigationRef.current) return
     if (publicDemo && member && !member.user) { // the web demo: importing needs an account
-      setMemberDialog({ mode: 'register', reason: '登录后才能导入视频和提问。可以直接点「游客体验」试用，或注册一个账号。' })
+      setMemberDialog({
+        mode: 'register',
+        reason: '登录后才能导入视频和提问。可以直接点「游客体验」试用，或注册一个账号。',
+        entranceOrigin: captureWindowOrigin(trigger),
+      })
       return
     }
-    if (links?.length) { // tutorials of the same task: each imported, then compared (stages/CompareStage.jsx)
-      setImportError('')
-      setComparing({ links, sampling, topic, key: Date.now() })
-      wipeThrough(() => setStage('compare'))
-      return
-    }
+    sessionRequestRef.current?.abort()
     abortRef.current?.abort()
     const controller = new AbortController()
     abortRef.current = controller
@@ -545,8 +633,13 @@ export default function App() {
     setCoverage(null)
     setRetrying(false)
     setInitialMessages([])
-    if (link || file || images?.length) {
-      await runJob({ link, file, images, task, sampling, autoAsk }, signal)
+    setImportActivity(null)
+    setTimelineOpen(false)
+    setTimelineTime(0)
+    setWorkbenchOpen(false)
+    setSeek(null)
+    if (links?.length || file || images?.length) {
+      await runImport({ links, file, images, task, sampling }, signal)
       return
     }
 
@@ -603,7 +696,7 @@ export default function App() {
     } catch (err) {
       if (!signal.aborted && err.name !== 'AbortError') setNotice(err.message)
     }
-  }, [publicDemo, member, mobile])
+  }, [publicDemo, member, mobile, setWorkbenchOpen])
 
   // Container refresh: pixel cells cover the workspace, `apply` swaps the content behind them at the
   // peak, then the cells release diagonally like extracted video frames. The snake mark either flies
@@ -618,7 +711,11 @@ export default function App() {
     const wipeSnake = wipe.querySelector('.wipe__snake')
     const pixels = [...wipe.querySelectorAll('.wipe__pixel')]
     return new Promise((resolve) => {
-      navigationRef.current = gsap.timeline({ onComplete: () => resolve(true), onInterrupt: () => resolve(false) })
+      const finish = (completed) => {
+        navigationRef.current = null
+        resolve(completed)
+      }
+      navigationRef.current = gsap.timeline({ onComplete: () => finish(true), onInterrupt: () => finish(false) })
       .set(wipe, { display: 'block' })
       .set(pixels, { scale: 0, transformOrigin: '50% 50%' })
       .set(wipeSnake, { opacity: 0, scale: 0.72, x: 0, y: 10, rotation: -8 })
@@ -650,27 +747,31 @@ export default function App() {
     }, target)
   }
 
-  // Reopen a saved session straight into the conversation, behind the same container wipe.
+  // Switching saved conversations replaces the current content in place.
   // at: a second to show once it is open (a step of another tutorial in the 对照 tab).
   const openSession = async (id, at = null) => {
     setHistoryOpen(false)
+    setSidebarDrawerOpen(false)
+    sessionRequestRef.current?.abort()
+    const switching = stage === 'chat' || stage === 'pictures'
     if (video?.jobId === id) {
       if (stage === 'ready') enterChat()
-      if (stage === 'chat' || stage === 'ready') return
+      if (switching || stage === 'ready') return
     }
-    abortRef.current?.abort()
     const controller = new AbortController()
-    abortRef.current = controller
+    sessionRequestRef.current = controller
     const { signal } = controller
     let saved
     try {
       saved = await getSession(id, { signal })
     } catch (err) {
-      if (err.name === 'AbortError') return
+      if (signal.aborted) return
+      sessionRequestRef.current = null
       setSessionsError(err.message)
-      setHistoryOpen(true)
+      if (!desktopLayout || !dockedSidebar || !sidebarOpen) setHistoryOpen(true)
       return
     }
+    if (signal.aborted) return
     const v = saved.video
     const nextFrames = byTime(saved.slots.map((slot) => ({
       index: slot.index,
@@ -681,8 +782,19 @@ export default function App() {
       reasonCode: slot.reason,
     })))
     const apply = () => {
+      if (signal.aborted) return
+      sessionRequestRef.current = null
+      abortRef.current?.abort()
+      abortRef.current = controller
       setRunId(makeRunId())
+      setSessionsError('')
+      setImportActivity(null)
+      setTimelineOpen(false)
+      setTimelineTime(0)
+      setWorkbenchOpen(false)
+      setSeek(null)
       setMaskMounted(false)
+      setSource(CACHED_SOURCE)
       setMeta({ name: v.title || v.video_id, size: 0, type: 'link', duration: v.duration, width: 0, height: 0, link: v.platform !== 'local', backend: true, sample: false, platform: v.platform, videoId: v.video_id, author: v.author, part: v.part, partCount: v.parts.length, kind: v.kind || 'video', description: v.description || '', tags: v.tags || [], stats: v.stats || {} })
       setVideo({ videoId: id, jobId: id, task: saved.task, title: v.title, description: v.description, ocrMode: v.ocr_mode || 'server' })
       setFrames(nextFrames)
@@ -694,15 +806,18 @@ export default function App() {
       setImportError('')
       setRetrying(false)
       setStage(v.kind === 'images' ? 'pictures' : 'chat')
-      if (at != null) { setTimelineOpen(true); setSeek({ time: at, key: Date.now() }) }
+      if (at != null) {
+        if (v.kind === 'images') setPictureFocus({ index: Math.floor(at), key: Date.now() })
+        else seekTimeline(at)
+      }
+      if (saved.running || saved.transcript?.status === 'running' || saved.screentext?.status === 'running') {
+        followLinkJob(id, saved.seq, signal).catch((err) => {
+          if (!signal.aborted) setNotice(err.message)
+        })
+      }
     }
-    wipeThrough(apply)
-    // Sampling still running (e.g. reopened right after parsing): keep the timeline filling in.
-    if (saved.running || saved.transcript?.status === 'running' || saved.screentext?.status === 'running') {
-      followLinkJob(id, saved.seq, signal).catch((err) => {
-        if (err.name !== 'AbortError') setNotice(err.message)
-      })
-    }
+    if (switching) apply()
+    else wipeThrough(apply)
   }
 
   const removeSession = async (id) => {
@@ -723,6 +838,7 @@ export default function App() {
 
   // Back to an empty import screen. Inside a wipe (`midWipe`) the running transition is left alone.
   const reset = ({ midWipe = false } = {}) => {
+    sessionRequestRef.current?.abort()
     abortRef.current?.abort()
     if (!midWipe) {
       navigationRef.current?.kill()
@@ -732,6 +848,12 @@ export default function App() {
     if (sculptureLayerRef.current) gsap.set(sculptureLayerRef.current, { opacity: 1, scale: 1 })
     restoreImport()
     setStage('idle')
+    setImportActivity(null)
+    setTimelineOpen(false)
+    setTimelineTime(0)
+    setWorkbenchOpen(false)
+    setSidebarDrawerOpen(false)
+    setSeek(null)
     setMaskMounted(false)
     setFrames([])
     setSelected([]); setExtraFrames([]); setHiddenExtras(new Set()); setCited([]); setClip(null); setActiveChapter(null); setHoverChapter(null); setPictureFocus(null)
@@ -745,7 +867,18 @@ export default function App() {
   }
 
   // Back one level behind the same pixel wipe as going forward: chat → timeline, anything else → import.
-  const goBack = () => wipeThrough(() => reset({ midWipe: true })) // back to the homepage, from the chat too
+  const goBack = () => {
+    sessionRequestRef.current?.abort()
+    return wipeThrough(() => reset({ midWipe: true }))
+  }
+  const newConversation = async () => {
+    sessionRequestRef.current?.abort()
+    const finished = await wipeThrough(() => {
+      reset({ midWipe: true })
+      setImportPanelKey((key) => key + 1)
+    })
+    if (finished) document.querySelector('.import-control__link')?.focus({ preventScroll: true })
+  }
 
   const toggleFrame = (frame) =>
     setSelected((list) =>
@@ -758,7 +891,6 @@ export default function App() {
   const canRetry = Boolean(video?.jobId)
   const showSculpture = stage !== 'chat' && stage !== 'pictures'
   const homeScene = stage === 'idle' || stage === 'uploading'
-  const sculptureEnabled = !mobile && (!homeScene || !snakeOnly)
   const sculptureMode = stage === 'analyzing' || stage === 'ready' ? 'analyzing' : 'idle'
   const settledFrames = analysis.frames + (analysis.missing || 0)
   const isVerifying = stage === 'analyzing' && Boolean(analysis.total) && settledFrames >= analysis.total && !analysis.index
@@ -775,9 +907,59 @@ export default function App() {
             : 'idle'
 
   const pictures = meta?.kind === 'images' // an image post or uploaded pictures (stage 'pictures')
-  const chatStage = video ? (
+  const timelineProcessing = importActivity?.sources.some((item) => ['uploading', 'resolving', 'reading'].includes(item.status)) || Boolean(video && !analysis.index)
+  const timelineTray = desktopLayout && !pictures && (video || timelineProcessing) ? (
+    <TimelineTray open={timelineOpen} onOpenChange={setTimelineOpen} processing={timelineProcessing} busy={chatBusy}
+      frames={frames} selected={selected} duration={meta?.duration} time={timelineTime} onSeek={seekTimeline}>
+      <TimelineSculpture inTray
+        frames={frames}
+        extras={extraFrames.filter((g) => !hiddenExtras.has(g.id))}
+        onClearExtras={(kind) => setHiddenExtras((hidden) => new Set([...hidden, ...extraFrames.filter((g) => g.kind === kind).map((g) => g.id)]))}
+        cuts={cuts}
+        cited={cited}
+        chapters={chaptersData?.status === 'done' ? chaptersData.chapters : []}
+        activeChapter={hoverChapter ?? activeChapter}
+        busy={chatBusy}
+        onRange={onRangeAction}
+        duration={meta?.duration}
+        selected={selected}
+        onToggle={toggleFrame}
+        onClear={() => setSelected([])}
+        onRetry={canRetry ? retryMissing : null}
+        retrying={retrying}
+        seek={seek}
+        onPositionChange={setTimelineTime}
+        open={timelineOpen}
+        pulse={timelinePulse}
+        onPick={video ? (event) => setPicker({ entranceOrigin: captureWindowOrigin(event.currentTarget) }) : null}
+      />
+    </TimelineTray>
+  ) : null
+  const sourcePlayer = video?.jobId && player ? (
+    <SourcePlayer jobId={video.jobId} request={player} label={source.label} onClose={() => setPlayer(null)}
+      onFallback={(time) => {
+        setWorkbenchOpen(false)
+        seekTimeline(time)
+      }} />
+  ) : null
+  const evidenceBadge = video?.jobId && !player ? (
+    <EvidenceBadge source={source} upload={meta?.platform === 'local'}
+      onDelete={async () => setSource(await deleteSource(video.jobId))} />
+  ) : null
+  const chatStage = video || stage === 'chat' ? (
     <ChatStage
-      key={video.jobId || video.videoId}
+      key={importActivity ? 'import' : video?.jobId || video?.videoId}
+      desktopLayout={desktopLayout}
+      timelineTray={timelineTray}
+      workbenchOpen={workbenchOpen}
+      onWorkbenchOpenChange={setWorkbenchOpen}
+      onWorkbenchBusyChange={setWorkbenchBusy}
+      workbenchEvidence={desktopLayout ? sourcePlayer : null}
+      importActivity={importActivity}
+      notice={notice}
+      onRetryImport={retryMissing}
+      retryingImport={retrying}
+      onShowAccounts={publicDemo ? null : (platform, control) => openSettings('accounts', platform || null, control)}
       pictures={pictures}
       visionEnabled={visionEnabled}
       initialMessages={initialMessages}
@@ -791,8 +973,13 @@ export default function App() {
       onSeek={pictures
         ? (time) => setPictureFocus({ index: Math.floor(time), key: Date.now() })
         : (time) => {
-          if (source.state === 'original') setPlayer({ time, key: Date.now() }) // 回看原片
-          else { setTimelineOpen(true); setSeek({ time, key: Date.now() }) } // 查看缓存证据
+          if (source.state === 'original') {
+            if (desktopLayout) setWorkbenchOpen(true)
+            setPlayer({ time, key: Date.now() })
+          } else {
+            if (desktopLayout && window.matchMedia(DRAWER_WORKBENCH).matches) setWorkbenchOpen(false)
+            seekTimeline(time)
+          }
         }}
       onPickFrames={() => { setTimelineOpen(true); setTimelinePulse(Date.now()) }}
       framesPanel={mobile && meta?.kind !== 'images' ? (
@@ -819,10 +1006,12 @@ export default function App() {
   ) : null
 
   const mobileProcessing = mobile && meta && ['uploading', 'analyzing', 'ready'].includes(stage)
+  const desktopTitle = video?.title
 
   return (
-    // Uploading keeps the homepage layout underneath, so the slide opens from where it sits.
-    <div className={`app app--${stage === 'uploading' ? 'idle app--uploading' : stage}${homeScene && snakeOnly ? ' app--snake-home' : ''}${mobileProcessing ? ' app--mobile-processing' : ''}`}>
+    <>
+    <div data-sidebar={desktopLayout && sidebarOpen || undefined}
+      className={`app app--${stage === 'uploading' ? 'idle app--uploading' : stage}${homeScene && mobile ? ' app--snake-home' : ''}${mobileProcessing ? ' app--mobile-processing' : ''}${desktopLayout ? ' app--desktop-chat' : ''}`}>
       {mobileProcessing ? (
         <MobileProcessing
           stage={stage} meta={meta} analysis={analysis} frames={frames} uploadProgress={uploadProgress}
@@ -831,14 +1020,31 @@ export default function App() {
           onRetry={canRetry ? retryMissing : null} retrying={retrying}
         />
       ) : null}
+      {desktopLayout ? (
+        <ConversationSidebar open={sidebarOpen} sessions={sessions} error={sessionsError}
+          currentId={video?.jobId} currentTitle={video?.title} onNew={newConversation} onOpen={openSession} onDelete={removeSession}
+          onSettings={(event) => openSettings('model', null, event.currentTarget)} onClose={() => {
+            setSidebarOpen(false)
+            sidebarToggleRef.current?.focus()
+          }} />
+      ) : null}
       <header className="topbar" hidden={Boolean(mobileProcessing)}>
-        <div className="brand">
-          <SnakeMark className="brand__mark" state={brandMarkState} />
-          {/* Once the timeline is built the question is answered: "?" becomes "!". */}
-          <Wordmark className="brand__name" confirmed={stage === 'ready' || stage === 'chat' || stage === 'pictures'} />
-          <span className="brand__sub">{BRAND.product}</span>
-        </div>
-        {stage === 'uploading' || stage === 'analyzing' || stage === 'ready' ? (
+        {desktopLayout ? (
+          <button ref={sidebarToggleRef} type="button" className="desktop-topbar__button desktop-topbar__sidebar"
+            aria-expanded={sidebarOpen} aria-controls="desktop-conversations"
+            aria-label={sidebarOpen ? '收起会话栏' : '展开会话栏'} onClick={() => setSidebarOpen(!sidebarOpen)}>
+            <IconPanel size={17} />
+          </button>
+        ) : (
+          <div className="brand">
+            <SnakeMark className="brand__mark" state={brandMarkState} />
+            <Wordmark className="brand__name" />
+            <span className="brand__sub">{BRAND.product}</span>
+          </div>
+        )}
+        {desktopLayout ? (desktopTitle ? (
+          <h1 className="topbar__title desktop-topbar__title" title={desktopTitle}>{desktopTitle}</h1>
+        ) : null) : stage === 'uploading' || stage === 'analyzing' || stage === 'ready' ? (
           <ol className="stepper">
             {STEPS.map((s) => {
               const idx = STEPS.findIndex((x) => x.stages.includes(stage))
@@ -854,11 +1060,33 @@ export default function App() {
           </ol>
         ) : (stage === 'chat' || stage === 'pictures') && video?.title ? (
           <p className="topbar__title" title={video.title}>{video.title}</p>
-        ) : <span className="topbar__title" />}
+        ) : null}
         <DockNav className="topbar__right">
-          <button type="button" className="btn btn--ghost btn--history" onClick={() => setHistoryOpen(true)} aria-haspopup="dialog">
-            <IconHistory size={14} /> 历史
-          </button>
+          {stage === 'idle' ? (
+            <a className="btn btn--ghost btn--demo" href="https://www.bilibili.com/video/BV1CA4W6kEQP/"
+              target="_blank" rel="noopener noreferrer" title="在新标签页打开 B 站项目演示">
+              <IconFilm size={14} /> 项目演示
+            </a>
+          ) : null}
+          {desktopLayout ? (
+            <>
+              {evidenceBadge}
+              {!sidebarOpen ? (
+                <button type="button" className="desktop-topbar__button desktop-topbar__new" aria-label="新会话" onClick={newConversation}>
+                  <IconPlus size={16} />
+                </button>
+              ) : null}
+              <button type="button" className="desktop-topbar__button desktop-topbar__bench bench__handle"
+                aria-expanded={workbenchOpen} aria-controls="bench-body" onClick={() => setWorkbenchOpen(!workbenchOpen)}>
+                <IconPanel side="right" size={17} /><span>工作台</span>
+                {workbenchBusy ? <span className="bench__busy" aria-label="工作台里有任务正在处理" /> : null}
+              </button>
+            </>
+          ) : (
+            <button type="button" className="btn btn--ghost btn--history" onClick={() => setHistoryOpen(true)} aria-haspopup="dialog">
+              <IconHistory size={14} /> 历史
+            </button>
+          )}
           {publicDemo ? (member?.user ? (
             <button type="button" className="btn btn--ghost btn--accounts member-chip" title="我的：额度、平台账号、退出登录"
               onClick={() => setProfileOpen(true)} aria-haspopup="dialog">
@@ -868,19 +1096,22 @@ export default function App() {
               ) : null}
             </button>
           ) : (
-            <button type="button" className="btn btn--ghost btn--accounts" onClick={() => setMemberDialog({ mode: 'login' })} aria-haspopup="dialog">
+            <button type="button" className="btn btn--ghost btn--accounts"
+              onClick={(event) => setMemberDialog({ mode: 'login', entranceOrigin: captureWindowOrigin(event.currentTarget) })} aria-haspopup="dialog">
               <IconUser size={14} /> 登录
             </button>
           )) : null}
           <MoreMenu footer={runId}>
-            <button type="button" role="menuitem" className="more-menu__item" onClick={() => setDocsOpen(true)} aria-haspopup="dialog">
+            <button type="button" role="menuitem" className="more-menu__item"
+              onClick={(event) => setDocsDialog({ entranceOrigin: captureWindowOrigin(event.currentTarget) })} aria-haspopup="dialog">
               <IconBook size={14} /> 文档
             </button>
-            <button type="button" role="menuitem" className="more-menu__item" onClick={() => openSettings('model')} aria-haspopup="dialog" title="设置：模型、平台账号、本地运行">
+            <button type="button" role="menuitem" className="more-menu__item"
+              onClick={(event) => openSettings('model', null, event.currentTarget)} title="设置：模型、平台账号、本地运行">
               <IconSettings size={14} /> 设置
             </button>
             {publicDemo ? null : (
-              <button type="button" role="menuitem" className="more-menu__item" onClick={() => openSettings('accounts')} aria-haspopup="dialog">
+              <button type="button" role="menuitem" className="more-menu__item" onClick={(event) => openSettings('accounts', null, event.currentTarget)}>
                 <IconUser size={14} /> 账号
               </button>
             )}
@@ -888,14 +1119,8 @@ export default function App() {
               title={`主题：${THEME_LABEL[themeChoice]}（点击切换）`} aria-label={`主题：${THEME_LABEL[themeChoice]}`}>
               <IconTheme size={14} /><span className="btn--theme__label">主题：{THEME_LABEL[themeChoice]}</span>
             </button>
-            {stage === 'idle' && !mobile ? (
-              <button type="button" role="menuitemcheckbox" className="more-menu__item home-visual-toggle" data-keep-open
-                aria-checked={homeVisual === '3d'} onClick={() => selectHomeVisual(homeVisual === '3d' ? 'snake' : '3d')}>
-                首页动效：{homeVisual === '3d' ? '开' : '关'}
-              </button>
-            ) : null}
           </MoreMenu>
-          {stage !== 'idle' && !maskMounted ? <BackButton onClick={goBack} destination="首页" /> : null}
+          {!desktopLayout && stage !== 'idle' && !maskMounted ? <BackButton onClick={goBack} destination="首页" /> : null}
         </DockNav>
       </header>
 
@@ -907,7 +1132,7 @@ export default function App() {
 
         {showSculpture ? (
           <div ref={sculptureLayerRef} className="layer layer--sculpture">
-            {sculptureEnabled ? (
+            {!mobile ? (
               <>
                 {homeScene ? <HeroOrnaments /> : null}
                 <SculptureCanvas key={theme} mode={sculptureMode} complete={stage === 'ready'} align={homeScene ? 'side' : 'center'} glassRef={homeScene ? slideRef : null} />
@@ -919,29 +1144,22 @@ export default function App() {
         {/* Kept visible while uploading so the slide can open into the upload screen. */}
         <div ref={uiLayerRef} className="layer layer--ui" hidden={stage !== 'idle' && stage !== 'uploading'}>
           <ImportPanel
-            showMascot={snakeOnly}
-            active={stage === 'idle'}
+            key={importPanelKey}
+            showMascot={mobile}
+            active={stage === 'idle' && !settingsTab}
             onStart={start}
             slideRef={slideRef}
             externalError={importError}
             onClearError={() => setImportError('')}
-            onShowAccounts={publicDemo ? null : (platform) => openSettings('accounts', platform || null)}
+            onShowAccounts={publicDemo ? null : (platform, control) => openSettings('accounts', platform || null, control)}
             publicDemo={publicDemo}
             samples={samples}
             onOpenSample={openSession}
           />
         </div>
 
-        {stage === 'idle' && !snakeOnly ? <HomepageMascot state={importError ? 'think' : 'idle'} /> : null}
-
         {maskMounted && meta && !mobile ? (
           <UploadMask maskRef={maskRef} contourRef={contourRef} progress={uploadProgress} name={meta.name} size={meta.size} link={Boolean(meta.link)} onBack={goBack} />
-        ) : null}
-
-        {stage === 'compare' && comparing ? (
-          <div className="layer layer--ui layer--compare">
-            <CompareStage key={comparing.key} links={comparing.links} sampling={comparing.sampling} topic={comparing.topic} onOpenSession={(id, at) => openSession(id, at)} />
-          </div>
         ) : null}
 
         {(stage === 'analyzing' || stage === 'ready') && meta && !mobile ? (
@@ -960,16 +1178,14 @@ export default function App() {
           </div>
         ) : null}
 
-        {video && analysis.index && !pictures ? (
-          <div className="layer layer--chat" hidden={stage !== 'chat'} data-player={player ? '' : undefined}>
+        {(stage === 'chat' || video && analysis.index) && !pictures ? (
+          <div className="layer layer--chat" hidden={stage !== 'chat'} data-player={player && !desktopLayout ? '' : undefined}>
             <EvidenceContext.Provider value={source}>
               {chatStage}
-              {video.jobId && stage === 'chat' ? (
+              {video?.jobId && stage === 'chat' && !desktopLayout ? (
                 <>
-                  {player ? null : <EvidenceBadge source={source} upload={meta?.platform === 'local'}
-                    onDelete={async () => setSource(await deleteSource(video.jobId))} />}
-                  <SourcePlayer jobId={video.jobId} request={player} label={source.label} onClose={() => setPlayer(null)}
-                    onFallback={(time) => { setPlayer(null); setTimelineOpen(true); setSeek({ time, key: Date.now() }) }} />
+                  {evidenceBadge}
+                  {sourcePlayer}
                 </>
               ) : null}
             </EvidenceContext.Provider>
@@ -985,6 +1201,7 @@ export default function App() {
         ) : null}
 
       </main>
+      {stage === 'idle' ? <HomeTicker /> : null}
 
         <div ref={wipeRef} className="wipe" aria-hidden="true">
           <div className="wipe__pixels">
@@ -994,33 +1211,47 @@ export default function App() {
         </div>
 
 
-      {pickerOpen && stage === 'chat' ? (
-        <FramePicker frames={frames} duration={meta?.duration} busy={chatBusy} selected={selected}
+      {picker && stage === 'chat' ? (
+        <FramePicker frames={frames} duration={meta?.duration} busy={chatBusy} selected={selected} entranceOrigin={picker.entranceOrigin}
           chapters={chaptersData?.status === 'done' ? chaptersData.chapters : []}
-          onToggle={toggleFrame} onClear={() => setSelected([])} onClose={() => setPickerOpen(false)}
+          onToggle={toggleFrame} onClear={() => setSelected([])} onClose={() => setPicker(null)}
           onRange={meta?.kind === 'images' ? null : onRangeAction} />
       ) : null}
       {clipToast ? <div className="clip-toast" role="status" data-error={clipToast.error || undefined}>{clipToast.text}</div> : null}
       <ProfileDrawer open={profileOpen && Boolean(member?.user)} user={member?.user} onClose={() => setProfileOpen(false)}
-        onAccounts={() => { setProfileOpen(false); openSettings('accounts') }}
+        onAccounts={(event) => { openSettings('accounts', null, event.currentTarget); setProfileOpen(false) }}
         onHistory={() => { setProfileOpen(false); setHistoryOpen(true) }}
-        onRegister={() => { setProfileOpen(false); setMemberDialog({ mode: 'register', reason: '注册后，游客期间导入的视频会一起保留。' }) }}
+        onRegister={(event) => {
+          setMemberDialog({
+            mode: 'register',
+            reason: '注册后，游客期间导入的视频会一起保留。',
+            entranceOrigin: captureWindowOrigin(event.currentTarget),
+          })
+          setProfileOpen(false)
+        }}
         onSignOut={() => signOut().finally(() => window.location.reload())} />
-      {guideOpen ? (
-        <GuideDialog signedIn={!publicDemo || Boolean(member?.user)} onClose={closeGuide}
-          onStart={() => {
+      {guideDialog ? (
+        <GuideDialog entranceOrigin={guideDialog.entranceOrigin} signedIn={!publicDemo || Boolean(member?.user)} onClose={closeGuide}
+          onStart={(event) => {
+            if (publicDemo && !member?.user) setMemberDialog({
+              mode: 'register',
+              reason: '点「游客体验」马上试用，或注册一个账号。',
+              entranceOrigin: captureWindowOrigin(event.currentTarget),
+            })
             closeGuide()
-            if (publicDemo && !member?.user) setMemberDialog({ mode: 'register', reason: '点「游客体验」马上试用，或注册一个账号。' })
           }} />
       ) : null}
-      {docsOpen ? <DocsDialog onClose={() => setDocsOpen(false)} onGuide={() => { setDocsOpen(false); setGuideOpen(true) }} /> : null}
+      {docsDialog ? (
+        <DocsDialog entranceOrigin={docsDialog.entranceOrigin} onClose={() => setDocsDialog(null)}
+          onGuide={(event) => {
+            setGuideDialog({ entranceOrigin: captureWindowOrigin(event.currentTarget) })
+            setDocsDialog(null)
+          }} />
+      ) : null}
       {memberDialog ? (
-        <MemberDialog mode={memberDialog.mode} reason={memberDialog.reason} oauth={member?.oauth || []}
+        <MemberDialog mode={memberDialog.mode} reason={memberDialog.reason} entranceOrigin={memberDialog.entranceOrigin} oauth={member?.oauth || []}
           onDone={() => window.location.reload()} onClose={() => setMemberDialog(null)} />
       ) : null}
-      <SettingsPanel onModelChange={setVisionEnabled} open={settingsOpen} initialTab={settingsTab} accountFocus={settingsFocus}
-        onClose={() => setSettingsOpen(false)} publicDemo={publicDemo} />
-
       <HistoryDrawer
         open={historyOpen}
         sessions={sessions}
@@ -1031,32 +1262,10 @@ export default function App() {
         onClose={() => setHistoryOpen(false)}
       />
 
-      {stage === 'chat' && !(mobile && meta?.kind !== 'images') ? ( // phones: the 画面 tab in the workbench instead
-        <TimelineSculpture
-          frames={frames}
-          extras={extraFrames.filter((g) => !hiddenExtras.has(g.id))}
-          onClearExtras={(kind) => setHiddenExtras((hidden) => new Set([...hidden, ...extraFrames.filter((g) => g.kind === kind).map((g) => g.id)]))}
-          cuts={cuts}
-          cited={cited}
-          chapters={chaptersData?.status === 'done' ? chaptersData.chapters : []}
-          activeChapter={hoverChapter ?? activeChapter}
-          busy={chatBusy}
-          pictures={meta?.kind === 'images'}
-          onRange={meta?.kind === 'images' ? null : onRangeAction}
-          duration={meta?.duration}
-          selected={selected}
-          onToggle={toggleFrame}
-          onClear={() => setSelected([])}
-          onRetry={canRetry ? retryMissing : null}
-          retrying={retrying}
-          seek={seek}
-          open={timelineOpen}
-          onOpenChange={setTimelineOpen}
-          pulse={timelinePulse}
-          onPick={meta?.kind === 'images' ? null : () => setPickerOpen(true)}
-        />
-      ) : null}
       <ClickSpark />
     </div>
+    {settingsTab ? <SettingsPage tab={settingsTab} onTabChange={changeSettingsTab} accountFocus={settingsFocus} entranceOrigin={settingsEntranceOrigin}
+      onClose={closeSettings} publicDemo={publicDemo} onModelChange={setVisionEnabled} /> : null}
+    </>
   )
 }

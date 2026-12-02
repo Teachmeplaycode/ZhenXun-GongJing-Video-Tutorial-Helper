@@ -1633,9 +1633,10 @@ async def agent_run(body: AgentRequest):
                                          images=[DATA_DIR / job.id / "attachments" / f"{i}.jpg" for i in attached],
                                          **({"command": body.command} if body.command else {})), job, question):
                 event = {**event, "t": round(time.perf_counter() - started, 2)}
-                if event["type"] == "assistant.message.delta":
-                    text.append(event["delta"])
-                    if events and events[-1]["type"] == "assistant.message.delta":
+                if event["type"] in ("assistant.message.delta", "assistant.observation.delta"):
+                    if event["type"] == "assistant.message.delta":
+                        text.append(event["delta"])
+                    if events and events[-1]["type"] == event["type"] and events[-1].get("id") == event.get("id"):
                         events[-1] = {**events[-1], "delta": events[-1]["delta"] + event["delta"]}
                     else:
                         events.append(event)
@@ -1749,6 +1750,10 @@ async def update_settings(body: SettingsUpdate, request: Request):
     updates = local_config.validate(body.values, body.clear)
     if updates:
         before = all_settings()
+        try:
+            llm_probe.check_settings_save(local_config.preview(updates), before, updates)
+        except LLMError as exc:
+            raise HTTPException(400, exc.message) from None
         for prefix in ("LLM", "VISION"):
             key = f"{prefix}_CAPABILITIES"
             fields = {f"{prefix}_{part}" for part in ("PROVIDER", "PRESET", "BASE_URL", "MODEL", "API_KEY",
@@ -1781,17 +1786,19 @@ def model_settings_access(request: Request, role: str) -> str:
 async def list_local_models(request: Request, role: str = "text", body: SettingsUpdate | None = None):
     prefix = model_settings_access(request, role)
     saved = all_settings()
-    draft = local_config.preview(local_config.validate(body.values, body.clear)) if body else saved
-    return await llm_probe.models(draft, saved, prefix)
+    updates = local_config.validate(body.values, body.clear) if body else {}
+    draft = local_config.preview(updates) if updates else saved
+    return await llm_probe.models(draft, saved, prefix, updates)
 
 
 @app.post("/api/settings/llm/test")
 async def test_local_model(body: SettingsUpdate, request: Request, role: str = "text"):
     prefix = model_settings_access(request, role)
     saved = all_settings()
-    draft = local_config.preview(local_config.validate(body.values, body.clear))
+    updates = local_config.validate(body.values, body.clear)
+    draft = local_config.preview(updates) if updates else saved
     try:
-        result = await llm_probe.probe(draft, saved, prefix, checks={"vision", "tools"})
+        result = await llm_probe.probe(draft, saved, prefix, updates, checks={"vision", "tools"})
     except LLMError as exc:
         result = {"connection": {"ok": False, "code": exc.code, "message": exc.message}}
     except (ValueError, httpx.HTTPError):

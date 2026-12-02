@@ -19,7 +19,7 @@ from modules.llm import ChatClient, LLMError, OllamaClient, ToolCall, Usage, ass
 from modules.decide import questions as dq
 from modules import recipe, stuck
 
-from . import commands, experience, intent, locate, response_plan, skills
+from . import commands, experience, intent, locate, progressive, response_plan, skills
 
 from ..frames import images as picture_sets
 from ..settings import settings, settings_int
@@ -530,8 +530,57 @@ async def run_agent(job: FrameJob, client: ChatClient | OllamaClient, question: 
     ranges = [(min(a, b), max(a, b)) for a, b in ranges if a is not None and b is not None] or None
     summary = (response_plan.is_summary(question) and not RESEARCH_RE.search(question)
                and not (frames or images or ranges or picture_sets.is_images(job.video)))
-    async for event in wait_for_material(job, requested=frames, images=images, ranges=ranges):
-        yield event
+    reading = progressive.Reading()
+    tools = AgentTools(job, decider=decider, llm=client)
+    text_only = isinstance(client, VisionRouter) and client.vision is None
+    rounds = tool_rounds() if getattr(client.config, "tools_supported", True) else 0
+
+    def checked_material():
+        parts = []
+        for name, result in reading.checks[-2:]:
+            parts.append({"type": "text", "text": f"此前工具 {name} 读到的原始材料：\n{result.text[:1800]}"})
+            if result.images:
+                parts.extend(image_message(result.images)["content"])
+        return parts
+
+    if (not (frames or images or ranges or picture_sets.is_images(job.video))
+            and progressive.Material.from_job(job).waiting):
+        def observation_messages(state):
+            selected, _ = pick_frames(job, None, min(max_images(), 4))
+            if text_only:
+                selected = []
+            speech, speech_note = pick_transcript(job, None, summary=True)
+            screen, screen_note = pick_screentext(job, None, summary=True)
+            if not (selected or speech or screen):
+                return None
+            preview = build_messages(job, selected, question, [], scope_all=True,
+                transcript=(response_plan.balanced_lines(speech, 2200), speech_note),
+                screen=(response_plan.balanced_lines(screen, 1200), screen_note))
+            preview[0]["content"] += (
+                "\n本轮只提交一到两条与用户问题有关、可以核实的新发现，标出所给材料里的真实时间。"
+                "不要输出计划、通用建议、最终总结或对缺失片段的猜测。"
+                f"没有足够的新证据时只返回 {progressive.NO_UPDATE}。"
+            )
+            if state.observations:
+                preview[-1]["content"].append({"type": "text", "text":
+                    "先前的阶段发现（可能需要修正）：\n" + "\n".join(item[:600] for item in state.observations[-2:]) +
+                    "\n根据先前发现找出有待核对的问题；如果有可用工具，选择最能验证它的关键词或时间段。"
+                    "只补充或修正有新证据支持的内容。"})
+            preview[1]["content"].extend(checked_material())
+            return preview
+
+        checks = [item for item in progressive.CHECK_TOOLS
+                  if rounds and not (text_only and item["function"]["name"] == "view_frames")]
+        async for event in progressive.read_video(job, client, reading, observation_messages, tools, image_message, checks):
+            yield event
+        if reading.remaining:
+            yield {"type": "run.error", "code": "material_stalled", "retryable": True, "model": client.config.model,
+                   "message": "、".join(reading.remaining) + "长时间未更新，已保留阶段发现。素材处理完成后可以重新生成。"}
+            return
+        steps += reading.steps
+    else:
+        async for event in wait_for_material(job, requested=frames, images=images, ranges=ranges):
+            yield event
     yield {"type": "progress.update", "step": "整理画面", "percent": 10}
     steps += 1
     image_limit = min(max_images(), response_plan.summary_images(job)) if summary else max_images()
@@ -589,10 +638,8 @@ async def run_agent(job: FrameJob, client: ChatClient | OllamaClient, question: 
         yield tool("locate", "completed", result_count=len(found))
 
     model = client.config.model
-    rounds = tool_rounds() if getattr(client.config, "tools_supported", True) else 0
-    if isinstance(client, VisionRouter) and client.vision is None:
+    if text_only:
         yield {"type": "assistant.message.delta", "delta": "当前使用仅文字模式，以下内容依据语音转写和画面文字。\n\n"}
-    tools = AgentTools(job, decider=decider, llm=client)
     audience = tools.audience()
 
     # A question naming a time range gets a closer look at it up front: a small local model
@@ -651,6 +698,16 @@ async def run_agent(job: FrameJob, client: ChatClient | OllamaClient, question: 
                        + lessons}
     if summary:
         messages[0]["content"] += "\n\n" + response_plan.SUMMARY_GUIDE
+    if reading.steps:
+        final_note = "现在汇总这轮已经读取的证据。按用户需要组织完整结构，核对先前阶段发现，可以修正它们。以本次原始素材为准。"
+        failed = [label for label, state in (("语音转写", job.transcript), ("画面文字", job.screentext))
+                  if state and state.status == "failed"]
+        if failed:
+            final_note += "这些处理已失败：" + "、".join(failed) + "。说明受影响的结论。"
+        if reading.observations:
+            final_note += "\n阶段观察（仅用于核对）：\n" + "\n".join(note[:1200] for note in reading.observations)
+        messages[-1]["content"].append({"type": "text", "text": final_note})
+        messages[1]["content"].extend(checked_material())
     output_limit = min(max_output(), response_plan.SUMMARY_OUTPUT_TOKENS) if summary else max_output()
     prompt_tokens = completion_tokens = cached_tokens = 0
     usage_complete = {"prompt": True, "completion": True}
@@ -674,7 +731,10 @@ async def run_agent(job: FrameJob, client: ChatClient | OllamaClient, question: 
                 "cached": cached_tokens, "known_prompt": prompt_tokens, "known_completion": completion_tokens,
                 "complete": all(usage_complete.values())}
 
-    tool_calls = 0
+    for observed_usage in reading.usage:
+        add_usage(observed_usage.prompt_tokens, observed_usage.completion_tokens, observed_usage.cached_tokens)
+
+    tool_calls = reading.tool_calls
     usage = Usage()
     answered = False  # any answer text streamed so far
     must_research, researched = False, False

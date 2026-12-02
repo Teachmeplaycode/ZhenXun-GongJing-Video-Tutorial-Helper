@@ -7,6 +7,16 @@ import httpx
 
 from .client import LLMConfig, LLMError, Usage, create_client, origin_of
 
+_CREDENTIAL_FIELDS = {"DEEPSEEK_API_KEY", "VISION_REUSE_KEY"} | {
+    f"{prefix}_{part}" for prefix in ("LLM", "VISION")
+    for part in ("PROVIDER", "PRESET", "BASE_URL", "API_KEY", "KEY_FILE")
+}
+
+
+def _credential_config(env, prefix):
+    routing = {name: env[name] for name in _CREDENTIAL_FIELDS if name in env}
+    return LLMConfig.from_env(routing, prefix=prefix, require_model=False)
+
 
 def red_sample() -> str:
     def chunk(kind, data):
@@ -21,24 +31,49 @@ def red_sample() -> str:
     return "data:image/png;base64," + base64.b64encode(image).decode("ascii")
 
 
-def _client(env, saved, prefix, require_model=True):
-    config = LLMConfig.from_env(env, prefix=prefix, require_model=require_model)
-    field = f"{prefix}_API_KEY"
-    if config.api_key and env.get(field) == saved.get(field) and env != saved:
+def check_saved_key_origin(config, env, saved, prefix, updates):
+    """A retained key may only go to the origin configured for that key."""
+    if not config.api_key or env == saved:
+        return
+    reused = (prefix == "VISION" and env.get("VISION_REUSE_KEY", "").strip().lower() == "on"
+              and not env.get("VISION_API_KEY", "").strip() and not env.get("VISION_KEY_FILE", "").strip())
+    owner = "LLM" if reused else prefix
+    if updates.get(f"{owner}_API_KEY") == config.api_key:
+        submitted_url = updates.get(f"{owner}_BASE_URL")
+        if submitted_url and origin_of(submitted_url) != origin_of(config.base_url):
+            raise LLMError("locked_origin", "服务地址被环境变量覆盖，请先解除覆盖再更换 API Key")
+        return
+    try:
+        previous = _credential_config(saved, owner)
+    except (LLMError, ValueError):
+        previous = None
+    if previous is None or origin_of(previous.base_url) != origin_of(config.base_url):
+        raise LLMError("new_origin", "更换服务地址后，请填写该服务的 API Key")
+
+
+def check_settings_save(env, saved, updates):
+    for prefix in ("LLM", "VISION"):
+        fields = {f"{prefix}_{part}" for part in ("PROVIDER", "PRESET", "BASE_URL", "API_KEY", "REUSE_KEY")}
+        if not any(env.get(name) != saved.get(name) for name in fields):
+            continue
         try:
-            previous = LLMConfig.from_env(saved, prefix=prefix, require_model=False)
-        except LLMError:
-            previous = None
-        reuse = prefix == "VISION" and env.get("VISION_REUSE_KEY") == "on"
-        if not reuse and (previous is None or origin_of(previous.base_url) != origin_of(config.base_url)):
-            raise LLMError("new_origin", "更换服务地址后，请输入该服务的 API Key 再测试")
+            config = _credential_config(env, prefix)
+        except (LLMError, ValueError):
+            # Incomplete model settings can be saved. They cannot send a credential.
+            continue
+        check_saved_key_origin(config, env, saved, prefix, updates)
+
+
+def _client(env, saved, prefix, updates, require_model=True):
+    config = LLMConfig.from_env(env, prefix=prefix, require_model=require_model)
+    check_saved_key_origin(config, env, saved, prefix, updates)
     config.first_token_timeout = min(20, config.first_token_timeout)
     return create_client(config)
 
 
-async def models(env, saved, prefix):
+async def models(env, saved, prefix, updates):
     try:
-        client = _client(env, saved, prefix, require_model=False)
+        client = _client(env, saved, prefix, updates, require_model=False)
         try:
             native = client.config.provider == "ollama"
             response = await client.http.get("/api/tags" if native else "/models", timeout=12)
@@ -50,15 +85,19 @@ async def models(env, saved, prefix):
             return {"models": sorted(set(models))[:500]}
         finally:
             await client.aclose()
-    except (LLMError, httpx.HTTPError, ValueError, TypeError, AttributeError):
-        return {"models": [], "message": "无法读取模型列表，可以手动填写模型名"}
+    except LLMError as exc:
+        if exc.code in {"new_origin", "locked_origin"}:
+            return {"models": [], "message": exc.message}
+    except (httpx.HTTPError, ValueError, TypeError, AttributeError):
+        pass
+    return {"models": [], "message": "无法读取模型列表，可以手动填写模型名"}
 
 
-async def probe(env, saved, prefix, *, checks):
+async def probe(env, saved, prefix, updates, *, checks):
     def result(ok: bool, message: str = "", code: str = ""):
         return {"ok": ok, "message": message, "code": code}
 
-    client = _client(env, saved, prefix)
+    client = _client(env, saved, prefix, updates)
     # A test must be able to recheck a capability that had previously been marked unavailable.
     client.config.tools_supported = True
 

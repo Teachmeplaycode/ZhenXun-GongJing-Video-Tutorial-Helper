@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test'
 import { MockApi, video } from './mock-api.js'
 
-async function openProcessing(page, { total = 80, theme = 'light' } = {}) {
+async function openProcessing(page, { total = 80, theme = 'light', title = 'Blender 地形建模：从轮廓到材质的完整操作流程与细节讲解', chapters } = {}) {
   await page.addInitScript(theme => {
     localStorage.setItem('gongjing.theme', theme)
     const original = window.fetch.bind(window)
@@ -13,11 +13,12 @@ async function openProcessing(page, { total = 80, theme = 'light' } = {}) {
   const mock = new MockApi(page)
   mock.frames = total
   await mock.install()
-  await page.route('**/api/link-jobs', route => route.fulfill({ json: mock.snapshot('job1', { v: video({ title: 'Blender 地形建模：从轮廓到材质的完整操作流程与细节讲解', duration: 180 }) }) }))
+  if (chapters) await page.route('**/api/link-jobs/job1/chapters', route => route.fulfill({ json: chapters }))
+  await page.route('**/api/link-jobs', route => route.fulfill({ json: mock.snapshot('job1', { v: video({ title, duration: 180 }) }) }))
   await page.goto('/')
   await page.locator('.import-control__link').fill('https://www.bilibili.com/video/BV1TEST00001')
   await page.locator('.import-control__submit').click()
-  await expect(page.locator('.hud__state-copy strong')).toHaveText('正在切分视频帧')
+  await expect(page.locator('.composer__input')).toBeVisible()
 }
 
 async function emit(page, events, feed = 0, close = false) {
@@ -31,54 +32,130 @@ async function emit(page, events, feed = 0, close = false) {
 const frames = (start, count) => Array.from({ length: count }, (_, i) => ({ type: 'frame', index: start + i, time: (start + i) * 2.25 }))
 const done = (ok, missing = 0) => ({ type: 'done', coverage: { ok, missing, total: ok + missing, pending: 0, missing_ranges: missing ? [[175, 180]] : [], reasons: {} } })
 
-test('desktop: parsing information stays visible; missing frames remain separate and retryable', async ({ page }) => {
+test('desktop: material, missing frames and retry update inside the same chat', async ({ page }) => {
   await openProcessing(page, { total: 20 })
+  const activity = page.locator('.import-activity__source')
   await emit(page, [...frames(0, 19), { type: 'missing', index: 19, message: '读取超时', reason: 'timeout' }])
-  await expect(page.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '95')
-  await expect(page.locator('.filmstrip__count')).toHaveText('19 / 20 帧')
-  await expect(page.locator('.hud__state-copy strong')).toHaveText('正在整理索引')
-  await expect(page.locator('.hud__step', { hasText: '解析链接' })).toBeVisible()
-  await expect(page.locator('.hud__step', { hasText: '语音转写' })).toBeVisible()
-  await expect(page.locator('.filmstrip__title')).toContainText('1 帧未获取')
+  await expect(activity).toContainText('画面 19/20 · 缺失 1')
+  await expect(activity).toHaveAttribute('data-status', 'reading')
   await emit(page, [done(19, 1)], 0, true)
-  await page.route('**/api/link-jobs/job1/retry', route => route.fulfill({ json: { retrying: 1, transcript: false, screentext: false, since: 21 } }))
-  await page.locator('.hud__retry').click()
+  await expect(activity).toHaveAttribute('data-status', 'done')
+  await page.route('**/api/link-jobs/job1/retry', route => route.fulfill({
+    json: { retrying: 1, transcript: false, screentext: false, since: 21 },
+  }))
+  await activity.getByRole('button', { name: '重试未完成内容' }).click()
   await emit(page, [...frames(19, 1), { type: 'transcript', status: 'done', count: 12 }, done(20)], 1, true)
-  await expect(page.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '100')
-  await page.getByRole('button', { name: '进入对话分析', exact: true }).click()
+  await expect(activity).toContainText('画面 20/20 · 语音 12 句')
+  await expect(activity.getByRole('button', { name: '重试未完成内容' })).toHaveCount(0)
   await expect(page.locator('.composer__input')).toBeVisible()
 })
 
-test('desktop: original frame queue and early entry preserve background work', async ({ page }) => {
+test('desktop: the analysis card still receives SSE while the settings modal is open', async ({ page }) => {
   await openProcessing(page)
   await emit(page, frames(0, 24))
-  await expect(page.locator('.filmstrip__item[data-status="done"]')).toHaveCount(24)
-  await expect(page.locator('.filmstrip__item[data-status="pending"]')).toHaveCount(56)
-  await page.getByRole('button', { name: '先进入对话', exact: false }).click()
-  await expect(page.locator('.composer__input')).toBeVisible()
+  const activity = page.locator('.import-activity__source')
+  await expect(activity).toContainText('画面 24/80')
+  await page.getByRole('button', { name: '更多' }).click()
+  await page.getByRole('menuitem', { name: '设置', exact: true }).click()
+  const settings = page.getByRole('dialog', { name: '设置', exact: true })
+  await expect(settings).toBeVisible()
   await emit(page, [...frames(24, 56), { type: 'transcript', status: 'done', count: 12 }, done(80)], 0, true)
+  await settings.getByRole('button', { name: '关闭设置', exact: true }).click()
+  await expect(activity).toContainText('画面 80/80 · 语音 12 句')
   await expect(page.locator('.composer__input')).toBeVisible()
 })
 
-for (const { width, height, theme } of [{ width: 761, height: 600, theme: 'light' }, { width: 1280, height: 720, theme: 'dark' }, { width: 1920, height: 1080, theme: 'light' }]) {
-  test(`desktop: original scene and simplified information at ${width}x${height} ${theme}`, async ({ page }) => {
-    await page.setViewportSize({ width, height })
-    const errors = []
-    page.on('pageerror', error => errors.push(error.message))
-    await openProcessing(page, { theme, total: 120 })
-    await emit(page, [...frames(0, 120), { type: 'transcript', status: 'done', count: 12 }, done(120)], 0, true)
-    await expect(page.locator('.hud__file')).toBeVisible()
-    await expect(page.locator('.hud__steps')).toBeVisible()
-    const hud = await page.locator('.hud').boundingBox()
-    const strip = await page.locator('.filmstrip-shell').boundingBox()
-    expect(hud.y + hud.height).toBeLessThan(strip.y)
-    const scene = await page.locator('.layer--sculpture').boundingBox()
-    const canvas = await page.locator('.wireframe').boundingBox()
-    expect(scene.width).toBeGreaterThan(canvas.width * .95)
-    const button = page.getByRole('button', { name: '进入对话分析', exact: true })
-    await button.scrollIntoViewIfNeeded()
-    await expect(button).toBeInViewport()
-    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
-    expect(errors).toEqual([])
+test('a learning question keeps one turn open between the first finding, evidence check, update and final', async ({ page }) => {
+  await page.addInitScript(() => {
+    const original = window.fetch.bind(window)
+    window.agentFeed = null
+    window.fetch = (input, options) => {
+      const url = typeof input === 'string' ? input : input.url
+      if (!url.endsWith('/api/agent/runs')) return original(input, options)
+      return Promise.resolve(new Response(new ReadableStream({
+        start(controller) { window.agentFeed = controller },
+      }), { headers: { 'Content-Type': 'text/event-stream' } }))
+    }
   })
-}
+  await openProcessing(page, {
+    total: 20, title: '听力练习：从大意到细节', theme: 'dark',
+    chapters: {
+      status: 'done',
+      summary: '跟着视频完成一轮英语听力练习。',
+      chapters: [
+        { start: 0, end: 28, title: '听大意', summary: '第一遍抓场景和主题' },
+        { start: 28, end: 82, title: '听细节', summary: '用短音频练习记录关键词' },
+        { start: 82, end: 180, title: '核对错句', summary: '对照字幕回听没有听清的句子' },
+      ],
+    },
+  })
+  const input = page.locator('.composer__input')
+  await input.fill('教我学英语')
+  await input.press('Enter')
+  await expect.poll(() => page.evaluate(() => Boolean(window.agentFeed))).toBe(true)
+
+  const assistantEvents = (events, close = false) => page.evaluate(({ events, close }) => {
+    window.agentFeed.enqueue(new TextEncoder().encode(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join('')))
+    if (close) window.agentFeed.close()
+  }, { events, close })
+
+  await emit(page, frames(0, 4))
+  await assistantEvents([
+    { type: 'tool_call.started', call_id: 'read-0', tool_name: 'video.read' },
+    { type: 'tool_call.input', call_id: 'read-0', input: { kind: 'params', params: { material: '画面 4/20' } } },
+    { type: 'tool_call.completed', call_id: 'read-0', result_count: 4 },
+    { type: 'assistant.observation.delta', id: 'observe-0', title: '首批素材的阶段发现', delta: '00:06 的练习提示是「先听大意」。' },
+  ])
+  const observation = page.getByRole('region', { name: '首批素材的阶段发现' })
+  await expect(observation).toContainText('先听大意')
+  await expect(observation.locator('.streaming-text__cursor')).toBeVisible()
+  await expect(page.locator('.import-activity__source')).toContainText('画面 4/20')
+  await expect(page.getByRole('button', { name: '停止', exact: true })).toBeVisible()
+  await expect(page.locator('.msg-footer')).toHaveCount(0)
+
+  await assistantEvents([
+    { type: 'assistant.observation.delta', id: 'observe-0', title: '首批素材的阶段发现', delta: ' 第一遍只记下场景和主题。' },
+    { type: 'assistant.observation.completed', id: 'observe-0', status: 'done' },
+    { type: 'tool_call.started', call_id: 'read-1', tool_name: 'video.read' },
+    { type: 'tool_call.input', call_id: 'read-1', input: { kind: 'params', params: { material: '画面 4/20' } } },
+  ])
+  await expect(observation).toContainText('第一遍只记下场景和主题。')
+  await expect(page.locator('.step-group[data-working]')).toContainText('读取视频素材')
+  await expect(page.locator('.msg-footer')).toHaveCount(0)
+  if (process.env.VIDEO_READING_QA_DIR) await page.screenshot({ path: `${process.env.VIDEO_READING_QA_DIR}/observation-while-reading.png` })
+
+  await emit(page, [...frames(4, 5), { type: 'transcript', status: 'running', count: 8 }])
+  await assistantEvents([
+    { type: 'tool_call.completed', call_id: 'read-1', result_count: 9 },
+    { type: 'tool_call.started', call_id: 'check', tool_name: 'transcript.read_range' },
+    { type: 'tool_call.input', call_id: 'check', input: { kind: 'params', params: { start: 28, end: 42 } } },
+  ])
+  await expect(page.locator('.step-group[data-working]')).toContainText('读取转写')
+  if (process.env.VIDEO_READING_QA_DIR) await page.screenshot({ path: `${process.env.VIDEO_READING_QA_DIR}/checking-transcript.png` })
+
+  await assistantEvents([
+    { type: 'tool_call.output', call_id: 'check', stdout: '00:33 听第二遍时记下人物和地点。', exit_code: 0 },
+    { type: 'tool_call.completed', call_id: 'check', result_count: 1 },
+    { type: 'assistant.observation.delta', id: 'observe-1', title: '补读后的阶段发现', delta: '补听 00:33 后确认了第二遍要抓的细节：记下人物和地点。' },
+    { type: 'assistant.observation.completed', id: 'observe-1', status: 'done' },
+    { type: 'tool_call.started', call_id: 'read-2', tool_name: 'video.read' },
+    { type: 'tool_call.input', call_id: 'read-2', input: { kind: 'params', params: { material: '画面 9/20' } } },
+  ])
+  await expect(page.getByRole('region', { name: '补读后的阶段发现' })).toContainText('记下人物和地点。')
+  await expect(page.locator('.step-group[data-working]')).toContainText('读取视频素材')
+  await expect(page.getByRole('button', { name: '停止', exact: true })).toBeVisible()
+  await expect(page.locator('.msg-footer')).toHaveCount(0)
+  if (process.env.VIDEO_READING_QA_DIR) await page.screenshot({ path: `${process.env.VIDEO_READING_QA_DIR}/second-finding.png` })
+
+  await emit(page, [...frames(9, 11), { type: 'transcript', status: 'done', count: 12 }, done(20)], 0, true)
+  await assistantEvents([
+    { type: 'tool_call.completed', call_id: 'read-2', result_count: 20 },
+    { type: 'assistant.message.delta', delta: '第一遍只记场景和主题。第二遍记人物和地点。最后对照字幕回听没听清的句子。' },
+    { type: 'run.completed', elapsed_ms: 12000 },
+  ], true)
+  await expect(page.locator('.msg--assistant')).toHaveCount(1)
+  await expect(page.locator('.msg--assistant .streaming-text').last()).toHaveText('第一遍只记场景和主题。第二遍记人物和地点。最后对照字幕回听没听清的句子。')
+  await expect(observation).toContainText('第一遍只记下场景和主题。')
+  await expect(page.locator('.msg-footer')).toBeVisible()
+  if (process.env.VIDEO_READING_QA_DIR) await page.screenshot({ path: `${process.env.VIDEO_READING_QA_DIR}/final-after-reading.png` })
+})

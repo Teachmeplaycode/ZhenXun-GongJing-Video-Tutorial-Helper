@@ -4,6 +4,7 @@ import PreviewDialog from '../PreviewDialog'
 import ExportDialog from '../ExportDialog'
 import { IconBook } from '../Icons'
 import MathText from '../MathText'
+import { captureWindowOrigin } from '../../lib/window-motion'
 import '../../styles/conversation-notes.css'
 
 const POLL = 2000
@@ -17,9 +18,9 @@ export default function NotesTab({ video, messages = [], conversation, stepsToNo
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [instruction, setInstruction] = useState('')
-  const [exportOpen, setExportOpen] = useState(false)
+  const [exportDialog, setExportDialog] = useState(null)
   const [preview, setPreview] = useState(null)
-  const [imageSrc, setImageSrc] = useState(null)
+  const [imagePreview, setImagePreview] = useState(null)
   const [stepCount, setStepCount] = useState(0) // built step cards, offered as material
   const [withSteps, setWithSteps] = useState(true)
   const importAsked = useRef(0)
@@ -51,8 +52,8 @@ export default function NotesTab({ video, messages = [], conversation, stepsToNo
     mutating.current = false
     setState(null)
     setPreview(null)
-    setImageSrc(null)
-    setExportOpen(false)
+    setImagePreview(null)
+    setExportDialog(null)
     setError('')
     setInstruction('')
     setBusy(false)
@@ -120,7 +121,9 @@ export default function NotesTab({ video, messages = [], conversation, stepsToNo
   const chosenCount = conversation?.chosen.length || 0
   const choosing = conversation?.selecting || false
   const canGenerate = Boolean(state) && !busy && !running && !draft
-  const previewUrl = `${notesExportUrl(jobId)}?preview=1${preview === 'draft' ? '&draft=1' : ''}&revision=${encodeURIComponent(preview === 'draft' ? draft?.id || '' : state?.revision || '')}`
+  const previewingDraft = preview?.kind === 'draft'
+  const previewUrl = `${notesExportUrl(jobId)}?preview=1${previewingDraft ? '&draft=1' : ''}&revision=${encodeURIComponent(previewingDraft ? draft?.id || '' : state?.revision || '')}`
+  const openPreview = (kind, control) => setPreview({ kind, entranceOrigin: captureWindowOrigin(control) })
   const failure = generation?.status === 'failed' ? generation.message || '笔记生成失败，可重试。' : ''
   return <div className="notes-tab">
     {note ? <div className="notes-tab__done">
@@ -131,8 +134,9 @@ export default function NotesTab({ video, messages = [], conversation, stepsToNo
       <ol className="notes-tab__sections">{note.sections.slice(0, 8).map((s) => <li key={s.id}>{s.title}</li>)}{note.sections.length > 8 ? <li className="muted">…还有 {note.sections.length - 8} 节</li> : null}</ol>
       <div className="notes-tab__actions">
         <button type="button" className="btn btn--dark" onClick={openEditor}>打开笔记编辑器</button>
-        <button type="button" className="btn btn--ghost" onClick={() => setPreview('current')}>预览导出</button>
-        <button type="button" className="btn btn--ghost" onClick={() => setImageSrc(notesImageUrl(jobId))}>存为长图</button>
+        <button type="button" className="btn btn--ghost" onClick={(event) => openPreview('current', event.currentTarget)}>预览导出</button>
+        <button type="button" className="btn btn--ghost"
+          onClick={(event) => setImagePreview({ src: notesImageUrl(jobId), entranceOrigin: captureWindowOrigin(event.currentTarget) })}>存为长图</button>
         <a className="btn btn--ghost" href={notesExportUrl(jobId)} download>导出 Markdown（含图）</a>
       </div>
     </div> : !running ? <div className="bench__idle">
@@ -154,7 +158,7 @@ export default function NotesTab({ video, messages = [], conversation, stepsToNo
       <ul className="notes-revision__changes">{(draft.changes || []).map((c, i) => <li key={i}>{c}</li>)}</ul>
       {draft.base_revision !== state.revision ? <p className="bench__error">当前笔记已有新编辑，请放弃这份修订并重新生成。</p> : null}
       <div className="notes-tab__actions">
-        <button type="button" className="btn btn--dark" disabled={busy} onClick={() => setPreview('draft')}>预览修订</button>
+        <button type="button" className="btn btn--dark" disabled={busy} onClick={(event) => openPreview('draft', event.currentTarget)}>预览修订</button>
         <button type="button" className="btn btn--ghost" disabled={busy} onClick={discard}>放弃修订</button>
       </div><p className="caption muted">应用后保留旧版，包括正文、批注与排版。</p>
     </section> : null}
@@ -199,16 +203,19 @@ export default function NotesTab({ video, messages = [], conversation, stepsToNo
       </div>)}
     </details> : null}
     <div className="notes-tab__qa"><h4 className="eyebrow">问答记录</h4><p className="caption muted">也可以保留原始问答、时间点和截图，导出为 Markdown 或 PDF。</p>
-      <button type="button" className="btn btn--ghost" disabled={!messages.length} onClick={() => setExportOpen(true)}>{messages.length ? '导出问答记录' : '还没有问答'}</button>
+      <button type="button" className="btn btn--ghost" disabled={!messages.length}
+        onClick={(event) => setExportDialog({ entranceOrigin: captureWindowOrigin(event.currentTarget) })}>{messages.length ? '导出问答记录' : '还没有问答'}</button>
     </div>
-    {exportOpen ? <ExportDialog sessionId={jobId} messages={messages} onClose={() => setExportOpen(false)} /> : null}
-    {imageSrc ? <PreviewDialog title="笔记长图" src={imageSrc} image onClose={() => setImageSrc(null)}>
-      <button type="button" className="btn btn--ghost" onClick={() => setImageSrc(null)}>关闭</button><a className="btn btn--dark" href={imageSrc} download="笔记.png">下载长图</a>
+    {exportDialog ? <ExportDialog sessionId={jobId} messages={messages} entranceOrigin={exportDialog.entranceOrigin} onClose={() => setExportDialog(null)} /> : null}
+    {imagePreview ? <PreviewDialog title="笔记长图" src={imagePreview.src} entranceOrigin={imagePreview.entranceOrigin} image onClose={() => setImagePreview(null)}>
+      <button type="button" className="btn btn--ghost" onClick={() => setImagePreview(null)}>关闭</button><a className="btn btn--dark" href={imagePreview.src} download="笔记.png">下载长图</a>
     </PreviewDialog> : null}
-    {preview ? <PreviewDialog className="notes-revision-preview" title={preview === 'draft' ? '笔记修订预览' : '笔记导出预览'} src={previewUrl} onClose={() => setPreview(null)}>
+    {preview ? <PreviewDialog className="notes-revision-preview" title={previewingDraft ? '笔记修订预览' : '笔记导出预览'} src={previewUrl}
+      entranceOrigin={preview.entranceOrigin} onClose={() => setPreview(null)}>
       {draft ? <>
-        <div className="notes-revision__preview-changes" aria-live="polite"><strong>{preview === 'draft' ? '本次修订' : '当前版本'}</strong>{preview === 'draft' ? <ul>{(draft.changes || []).map((c, i) => <li key={i}>{c}</li>)}</ul> : null}{error ? <p role="alert">{error}</p> : null}</div>
-        <button type="button" className="btn btn--ghost" onClick={() => setPreview(preview === 'draft' ? 'current' : 'draft')}>{preview === 'draft' ? '查看当前版本' : '查看修订稿'}</button>
+        <div className="notes-revision__preview-changes" aria-live="polite"><strong>{previewingDraft ? '本次修订' : '当前版本'}</strong>{previewingDraft ? <ul>{(draft.changes || []).map((c, i) => <li key={i}>{c}</li>)}</ul> : null}{error ? <p role="alert">{error}</p> : null}</div>
+        <button type="button" className="btn btn--ghost"
+          onClick={() => setPreview({ ...preview, kind: previewingDraft ? 'current' : 'draft' })}>{previewingDraft ? '查看当前版本' : '查看修订稿'}</button>
         <button type="button" className="btn btn--dark" disabled={busy || draft.base_revision !== state.revision} onClick={apply}>{busy ? '正在应用…' : '应用修订'}</button>
       </> : <a className="btn btn--dark" href={notesExportUrl(jobId)} download>导出 Markdown（含图）</a>}
       <button type="button" className="btn btn--ghost" onClick={() => setPreview(null)}>关闭预览</button>

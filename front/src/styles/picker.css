@@ -1,9 +1,11 @@
 /* ---------- picking frames on a phone (components/FramePicker.jsx) ---------- */
+.picker-overlay { position: fixed; inset: 0; z-index: 90; }
 .picker {
   position: fixed; inset: 0; z-index: 90; display: flex; flex-direction: column;
   background: var(--bg-canvas);
   padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
 }
+.picker-overlay > .picker { position: absolute; z-index: auto; }
 .picker__head { display: flex; align-items: center; gap: var(--sp-8); padding: var(--sp-8) var(--sp-12); border-bottom: var(--border-hairline); }
 .picker__modes { flex: 1; display: flex; gap: 2px; padding: 3px; border-radius: var(--radius-pill); background: var(--bg-surface-alt); }
 .picker__modes button {

@@ -51,7 +51,8 @@ for (const width of [390, 1108]) test(`layout: return-to-bottom clears suggestio
   await scroll.evaluate((node) => { node.scrollTop = 0; node.dispatchEvent(new Event('scroll')) })
   const jump = page.getByRole('button', { name: '回到底部', exact: true })
   await expect(jump).toBeVisible()
-  await expect(page.locator('.composer__pills')).toBeVisible()
+  if (width === 390) await expect(page.locator('.composer__pills')).toBeVisible()
+  else await expect(page.locator('.composer__pills')).toHaveCount(0)
   const assertClear = async () => {
     const button = await jump.boundingBox()
     const composer = await page.locator('.composer').boundingBox()

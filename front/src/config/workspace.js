@@ -1,20 +1,20 @@
 // Edit this file to tune copy, quick tasks and the two background animations.
-// Project name: 帧寻 (finding the answer in the frames), English GongJ!ng? (dialect for "真的吗？").
+// Project name: 帧寻 (finding the answer in the frames).
 // URLs and file names use the plain slug.
+const ENGLISH_NAME = 'FrameSeek'
 export const BRAND = {
-  name: '帧寻 GongJ!ng?',
-  confirmed: '帧寻 GongJ!ng!',
+  name: `帧寻 ${ENGLISH_NAME}`,
+  englishName: ENGLISH_NAME,
   slug: 'gongjing',
-  gloss: '真的吗？',
-  tag: '方言',
   product: '教程卡点助手',
 }
 
 export const WORKSPACE_CONTENT = {
   // Platforms' summaries help you finish watching; 帧寻 helps you finish doing what the tutorial shows.
-  title: ['跟着教程，卡住就截图'], // the closing dot is drawn in the accent colour (workspace.css)
+  title: ['跟着教程，', '卡住就截图'], // the closing dot is drawn in the accent colour (workspace.css)
   subtitle: '照着教程做，卡住了截个图',
-  description: '导入教程视频，卡住时发一张屏幕截图：帧寻说出你在第几步、下一步点哪，带你回到原视频那一秒。每句话都有出处。',
+  description: '导入教程视频，卡住时发一张屏幕截图：帧寻说出你在第几步、下一步点哪。',
+  evidence: ['定位卡住的步骤，回到原片那一秒。', '结合画面、语音和字幕，附上时间出处。'],
   issue: 'FIELD NOTES / 001',
   capabilities: [
     { label: '操作步骤', title: '列出步骤', description: '按顺序列出每一步，标上时间，点一下回到那一秒。', task: '按顺序列出这个教程的操作步骤，每步标上时间', mark: '01' },

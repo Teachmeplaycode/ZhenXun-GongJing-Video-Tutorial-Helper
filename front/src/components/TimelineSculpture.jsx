@@ -4,6 +4,7 @@ import { fmtClock, fmtTime, frameNo } from '../lib/format'
 import { IconChevron } from './Icons'
 import { prefersReducedMotion } from '../lib/motion'
 import FrameLightbox from './FrameLightbox'
+import { captureWindowOrigin } from '../lib/window-motion'
 import IntervalForm from './IntervalForm'
 
 const NEIGHBOR_RADIUS = 3
@@ -15,6 +16,10 @@ const REST_ANGLE = -52 // deg, sheets stand obliquely like a deck seen from the 
 const HOVER_ANGLE = -12 // deg, hovered sheet turns its face to the viewer
 const CARD_HEIGHT = 60 // px
 const CARD_DEPTH = 4 // px, sheet thickness
+const TRAY_CARD_WIDTH = 96
+const TRAY_CARD_HEIGHT = 54
+const TRAY_SLOT_WIDTH = TRAY_CARD_WIDTH + 8
+const SCROLLBAR_IDLE = 650 // ms
 
 // At rest the sheets stand level and uniform. On hover the target and its neighbours rise and
 // turn along a cosine bell, so the lifted group forms one smooth curve.
@@ -43,8 +48,10 @@ const fine = (t) => `${String(Math.floor(t / 60)).padStart(2, '0')}:${(t % 60).t
 // replays it now or attaches it to the next question; busy disables 'play' while an answer runs.
 // open / onOpenChange: the track can fold away to give the chat more height; `pulse` (a changing
 // number) flashes the head to show where frames are picked.
-export default function TimelineSculpture({ frames, pictures = false, extras = [], onClearExtras = null, onPick = null, cuts = [], cited = [], chapters = [], activeChapter = null, busy = false, onRange = null, duration, selected, onToggle, onClear, onRetry = null, retrying = false, seek = null, open = true, onOpenChange = null, pulse = 0 }) {
+export default function TimelineSculpture({ frames, pictures = false, extras = [], onClearExtras = null, onPick = null, cuts = [], cited = [], chapters = [], activeChapter = null, busy = false, onRange = null, duration, selected, onToggle, onClear, onRetry = null, retrying = false, seek = null, open = true, onOpenChange = null, onPositionChange = null, pulse = 0, inTray = false }) {
   const trackRef = useRef(null)
+  const viewportRef = useRef(null)
+  const seekScrollLeft = useRef(null)
   const sectionRef = useRef(null)
   const deckRef = useRef(null)
   const bodies = useRef([])
@@ -52,6 +59,8 @@ export default function TimelineSculpture({ frames, pictures = false, extras = [
   const timer = useRef(0)
   const [preview, setPreview] = useState(null)
   const [trackWidth, setTrackWidth] = useState(0)
+  const [scrollBounds, setScrollBounds] = useState({ left: 0, width: 0, max: 0 })
+  const [scrolling, setScrolling] = useState(false)
   const [zoom, setZoom] = useState(null) // { items: [{ src, time, tag, kind }], at } shown in the frame viewer
   const longPress = useRef(0)
   const [typing, setTyping] = useState(false) // the typed-interval form is open
@@ -67,6 +76,7 @@ export default function TimelineSculpture({ frames, pictures = false, extras = [
     return [...frames, ...extra].sort((a, b) => a.time - b.time || (a.kind ? 1 : 0) - (b.kind ? 1 : 0))
   }, [frames, extras])
   const count = items.length
+  const hasItems = count > 0
   const bands = useMemo(() => extras.map((g) => {
     const first = items.findIndex((f) => f.group === g)
     let last = first
@@ -79,13 +89,43 @@ export default function TimelineSculpture({ frames, pictures = false, extras = [
   const pendingCount = frames.filter((f) => f.status === 'pending').length
 
   useEffect(() => {
-    const ro = new ResizeObserver(([e]) => setTrackWidth(e.contentRect.width))
-    ro.observe(trackRef.current)
-    return () => ro.disconnect()
-  }, [])
+    const track = trackRef.current
+    const viewport = viewportRef.current
+    let scrollbarTimer
+    const measureScroll = () => {
+      if (!viewport) return
+      const width = viewport.clientWidth
+      const max = Math.max(0, viewport.scrollWidth - width)
+      const left = Math.min(max, Math.max(0, viewport.scrollLeft))
+      setScrollBounds((old) => old.left === left && old.width === width && old.max === max ? old : { left, width, max })
+    }
+    const onScroll = () => {
+      measureScroll()
+      setScrolling(true)
+      clearTimeout(scrollbarTimer)
+      scrollbarTimer = setTimeout(() => setScrolling(false), SCROLLBAR_IDLE)
+    }
+    const observer = new ResizeObserver((entries) => {
+      const resizedTrack = entries.find(({ target }) => target === track)
+      if (resizedTrack) setTrackWidth(resizedTrack.contentRect.width)
+      measureScroll()
+    })
+    observer.observe(track)
+    if (viewport) {
+      observer.observe(viewport)
+      viewport.addEventListener('scroll', onScroll, { passive: true })
+    }
+    return () => {
+      observer.disconnect()
+      viewport?.removeEventListener('scroll', onScroll)
+      clearTimeout(scrollbarTimer)
+    }
+  }, [inTray])
 
   // §7.1 analyzing_to_chat: sheets distribute from a center stack into time order.
+  const playedIntro = useRef(false)
   useLayoutEffect(() => {
+    if (inTray || !open || !hasItems || playedIntro.current) return undefined
     gsap.set(cards.current.filter(Boolean), { rotationY: REST_ANGLE })
     cards.current.forEach((el) => { if (el) el.dataset.posed = '1' })
     if (prefersReducedMotion()) return undefined
@@ -96,6 +136,7 @@ export default function TimelineSculpture({ frames, pictures = false, extras = [
       duration: 1.4,
       ease: 'power3.inOut',
       stagger: { each: 0.008, from: 'center' },
+      onComplete: () => { playedIntro.current = true },
     })
     const turn = gsap.from(cards.current.filter(Boolean), {
       rotationY: -88,
@@ -103,18 +144,24 @@ export default function TimelineSculpture({ frames, pictures = false, extras = [
       ease: 'power3.inOut',
       stagger: { each: 0.008, from: 'center' },
     })
-    return () => { tween.kill(); turn.kill() }
-  }, [])
+    return () => {
+      tween.kill()
+      turn.kill()
+      gsap.set(items, { clearProps: 'transform,opacity' })
+      if (!playedIntro.current) gsap.set(cards.current.filter(Boolean), { rotationY: REST_ANGLE })
+    }
+  }, [inTray, open, hasItems])
 
   useLayoutEffect(() => {
+    if (inTray) return
     const fresh = cards.current.slice(0, count).filter((el) => el && !el.dataset.posed)
     if (!fresh.length) return
     gsap.set(fresh, { rotationY: REST_ANGLE })
     fresh.forEach((el) => { el.dataset.posed = '1' })
-  }, [count])
+  }, [inTray, count])
 
   const hover = (index) => {
-    bodies.current.slice(0, count).forEach((el, i) => {
+    if (!inTray) bodies.current.slice(0, count).forEach((el, i) => {
       if (!el) return
       const d = index == null ? Infinity : Math.abs(i - index)
       const w = d <= NEIGHBOR_RADIUS ? bell(d) : 0
@@ -150,6 +197,16 @@ export default function TimelineSculpture({ frames, pictures = false, extras = [
   const pointAt = (time) => {
     if (!items.length) return
     const nearest = items.reduce((best, f, i) => (Math.abs(f.time - time) < Math.abs(items[best].time - time) ? i : best), 0)
+    const viewport = viewportRef.current
+    if (viewport) {
+      const center = (nearest + 0.5) * trackRef.current.clientWidth / count
+      const { scrollLeft, clientWidth } = viewport
+      if (center - TRAY_CARD_WIDTH / 2 < scrollLeft || center + TRAY_CARD_WIDTH / 2 > scrollLeft + clientWidth) {
+        viewport.scrollLeft = center - clientWidth / 2
+        if (viewport.scrollLeft !== scrollLeft) seekScrollLeft.current = viewport.scrollLeft
+      }
+    }
+    onPositionChange?.(time)
     hover(nearest)
     clearTimeout(timer.current)
     setPreview({ index: nearest, seek: time })
@@ -165,11 +222,12 @@ export default function TimelineSculpture({ frames, pictures = false, extras = [
   }, [seek])
 
   const slot = trackWidth / Math.max(1, count)
-  // Face width ~2 slots: rotated sheets overlap slightly like a fanned deck.
-  const cardWidth = Math.round(Math.max(18, Math.min(64, slot * 2)))
+  // Outside the tray, rotated sheets overlap slightly like a fanned deck.
+  const cardWidth = inTray ? TRAY_CARD_WIDTH : Math.round(Math.max(18, Math.min(64, slot * 2)))
   const previewFrame = preview ? items[preview.index] : null
-  const previewX = preview ? (preview.index + 0.5) * slot : 0
-  const previewLeft = Math.min(Math.max(previewX - PREVIEW_WIDTH / 2, 0), Math.max(0, trackWidth - PREVIEW_WIDTH))
+  const visibleWidth = inTray ? scrollBounds.width : trackWidth
+  const previewX = preview ? (preview.index + 0.5) * slot - scrollBounds.left : 0
+  const previewLeft = Math.min(Math.max(previewX - PREVIEW_WIDTH / 2, 0), Math.max(0, visibleWidth - PREVIEW_WIDTH))
 
   // Sheets sit in equal slots by order, not by time, so times map to x through the neighbouring sheets.
   const end = duration || items[items.length - 1]?.time || 0
@@ -199,18 +257,30 @@ export default function TimelineSculpture({ frames, pictures = false, extras = [
     return items[i].time + (pos - i) * (items[i + 1].time - items[i].time)
   }
 
+  const syncPosition = (event) => {
+    const { scrollLeft, scrollWidth, clientWidth } = event.currentTarget
+    const fromSeek = scrollLeft === seekScrollLeft.current
+    seekScrollLeft.current = null
+    const maxScroll = scrollWidth - clientWidth
+    // An explicit seek keeps its requested time even if the filmstrip cannot center the frame.
+    if (open && slot && !fromSeek && maxScroll > 0) {
+      const ratio = Math.min(1, Math.max(0, scrollLeft / maxScroll))
+      onPositionChange(timeOfX(ratio * trackWidth))
+    }
+  }
+
   // Framing a stretch: press on the track and drag; a press that doesn't move stays a click.
   const localX = (e) => {
     const box = trackRef.current.getBoundingClientRect()
     return Math.min(Math.max(e.clientX - box.left, 0), box.width)
   }
   // Long press on a sheet: every frame with a picture in the viewer, starting at that one.
-  const openViewer = (i) => {
+  const openViewer = (i, entranceOrigin) => {
     const shown = items.map((f, k) => ({ f, k })).filter(({ f }) => f.src && isAvailable(f))
     const at = shown.findIndex(({ k }) => k === i)
     if (at < 0) return
     hover(null)
-    setZoom({ at, items: shown.map(({ f }) => ({ src: f.src, time: f.time, kind: f.kind, tag: f.kind ? EXTRA[f.kind] : pictures ? undefined : frameNo(f.index), label: pictures ? `第 ${f.index + 1} 张` : undefined })) })
+    setZoom({ at, entranceOrigin, items: shown.map(({ f }) => ({ src: f.src, time: f.time, kind: f.kind, tag: f.kind ? EXTRA[f.kind] : pictures ? undefined : frameNo(f.index), label: pictures ? `第 ${f.index + 1} 张` : undefined })) })
   }
   const cancelLongPress = () => clearTimeout(longPress.current)
   const onPointerDown = (e) => {
@@ -218,10 +288,11 @@ export default function TimelineSculpture({ frames, pictures = false, extras = [
     const sheet = e.target.closest('.tl-sheet')
     cancelLongPress()
     if (sheet) {
+      const entranceOrigin = captureWindowOrigin(sheet)
       longPress.current = setTimeout(() => {
         press.current = null // the press is a long press now, not a drag
         swallowClick.current = true // nor a click on release
-        openViewer(Number(sheet.dataset.i))
+        openViewer(Number(sheet.dataset.i), entranceOrigin)
       }, LONG_PRESS)
     }
     if (onRange) press.current = { x: localX(e), id: e.pointerId, dragging: false }
@@ -292,10 +363,51 @@ export default function TimelineSculpture({ frames, pictures = false, extras = [
   } else if (range) {
     shade = { left: xOfTime(range.start), right: xOfTime(range.end), label: `${fine(range.start)} – ${fine(range.end)} · ${(range.end - range.start).toFixed(1)} 秒${range.clipped ? '（已截到 10 秒）' : ''}` }
   }
-  const menuLeft = shade ? Math.min(Math.max((shade.left + shade.right) / 2 - 110, 0), Math.max(0, trackWidth - 220)) : 0
+  const menuLeft = shade ? Math.min(Math.max((shade.left + shade.right) / 2 - scrollBounds.left - 110, 0), Math.max(0, visibleWidth - 220)) : 0
+
+  const overlays = (
+    <>
+      {range ? (
+        <div ref={menuRef} className="tl-range__menu" role="menu" aria-label={`框选 ${fine(range.start)} – ${fine(range.end)}`} style={{ left: menuLeft }}>
+          <button type="button" role="menuitem" onClick={() => choose('play')} disabled={busy}
+            title={busy ? '正在回答，结束后再慢放' : '直接逐帧慢放这一段，不经过模型'}>
+            <span className="tl-range__icon" aria-hidden="true">▶</span>直接慢放{busy ? '（回答中）' : ''}
+          </button>
+          <button type="button" role="menuitem" onClick={() => choose('ask')}>
+            <span className="tl-range__icon" aria-hidden="true">✎</span>带着这段提问
+          </button>
+          <button type="button" role="menuitem" onClick={() => choose('gif')} title="从原片截出这一段做成 GIF（最长 10 秒，无声），比如表情包">
+            <span className="tl-range__icon" aria-hidden="true">◆</span>截成 GIF
+          </button>
+          <button type="button" role="menuitem" onClick={() => choose('mp4')} title="从原片截出这一段存成 MP4（最长 60 秒，带声音）">
+            <span className="tl-range__icon" aria-hidden="true">▣</span>截成 MP4
+          </button>
+          <a role="menuitem" className="tl-range__ref" href={REF_URL} target="_blank" rel="noopener noreferrer">要整段无水印视频、原图或实况照片？去「求原图」↗</a>
+          <button type="button" role="menuitem" className="tl-range__cancel" onClick={() => setRange(null)}>取消</button>
+        </div>
+      ) : null}
+      {previewFrame && previewX >= 0 && previewX <= visibleWidth ? (
+        <div className="sheet-preview" style={{ left: previewLeft, width: PREVIEW_WIDTH, '--arrow-x': `${previewX - previewLeft}px` }}>
+          {previewFrame.src ? <img src={previewFrame.src} alt="" /> : (
+            <div className="sheet-preview__empty">{previewFrame.status === 'missing' ? previewFrame.reason || '未取得画面' : '正在抓取…'}</div>
+          )}
+          <div className="sheet-preview__meta">
+            <span className="mono-sm">{pictures ? `第 ${previewFrame.index + 1} 张` : fmtTime(previewFrame.time)}</span>
+            {!pictures && preview.seek != null && Math.abs(preview.seek - previewFrame.time) >= 1 ? (
+              <span className="mono-sm muted">≈ {fmtClock(preview.seek)}</span>
+            ) : null}
+            {previewFrame.kind ? (
+              <span className="tag timeline__tag" data-kind={previewFrame.kind}>{EXTRA[previewFrame.kind]}</span>
+            ) : <span className="mono-sm muted">{frameNo(previewFrame.index)}</span>}
+            {selectedSet.has(previewFrame.index) ? <span className="tag tag--active">已选</span> : null}
+          </div>
+        </div>
+      ) : null}
+    </>
+  )
 
   return (
-    <section ref={sectionRef} className="timeline" data-open={open || undefined} aria-label="视频时间轴">
+    <section ref={sectionRef} className={inTray ? 'timeline timeline--in-tray' : 'timeline'} data-open={open || undefined} aria-label="视频时间轴">
       <header className="timeline__head">
         <span className="eyebrow">TIMELINE</span>
         <span className="mono-sm muted">{pictures ? `${frames.length} 张图片` : `${frames.length} 帧 · 00:00.0 – ${fmtTime(duration)}`}</span>
@@ -332,9 +444,11 @@ export default function TimelineSculpture({ frames, pictures = false, extras = [
             <button type="button" className="link-btn" onClick={onClear}>清除</button>
           </>
         ) : (
-          <span className="caption muted">{open ? (pictures ? '点击图片选作提问附件；长按放大查看' : `点击薄片选择关键帧作为提问附件${onRange ? '；拖动框选一段可以慢放；长按薄片放大' : ''}`) : '已收起'}</span>
+          <span className="caption muted" title={open ? (pictures ? '点击图片选作提问附件；长按放大查看' : `点击薄片选择关键帧作为提问附件${onRange ? '；拖动框选一段可以慢放；长按薄片放大' : ''}`) : '时间轴已收起'}>
+            {open ? (pictures ? '点选附件 · 长按放大' : `点选帧${onRange ? ' · 拖选慢放 · 长按放大' : ' · 长按放大'}`) : '已收起'}
+          </span>
         )}
-        {onOpenChange ? (
+        {onOpenChange && !inTray ? (
           <button type="button" className="timeline__fold" onClick={() => onOpenChange(!open)} aria-expanded={open}
             title={open ? '收起时间轴，让对话区更高' : '展开时间轴'}>
             <IconChevron size={12} /> {open ? '收起' : '展开'}
@@ -342,7 +456,16 @@ export default function TimelineSculpture({ frames, pictures = false, extras = [
         ) : null}
       </header>
       <div className="timeline__body"><div className="timeline__fold-inner">
+      <div className="timeline__scroll-shell"
+        data-overflow-start={scrollBounds.left > 1 || undefined}
+        data-overflow-end={scrollBounds.max - scrollBounds.left > 1 || undefined}>
+      <div ref={inTray ? viewportRef : null} className="timeline__viewport" data-scrolling={scrolling || undefined}
+        onScroll={onPositionChange ? syncPosition : undefined}
+        tabIndex={inTray && scrollBounds.max > 1 ? 0 : undefined}
+        role={inTray && scrollBounds.max > 1 ? 'region' : undefined}
+        aria-label={inTray && scrollBounds.max > 1 ? '可左右滚动的画面' : undefined}>
       <div ref={trackRef} className="timeline__track" data-framing={drag ? '' : undefined}
+        style={inTray ? { '--timeline-min-width': `${count * TRAY_SLOT_WIDTH}px` } : undefined}
         onPointerLeave={() => { if (!press.current?.dragging) hover(null) }}
         onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp}
         onPointerCancel={() => { cancelLongPress(); press.current = null; setDrag(null) }}
@@ -355,7 +478,7 @@ export default function TimelineSculpture({ frames, pictures = false, extras = [
         <div
           ref={deckRef}
           className="timeline__deck"
-          style={{ '--card-w': `${cardWidth}px`, '--card-h': `${CARD_HEIGHT}px`, '--card-d': `${CARD_DEPTH}px` }}
+          style={{ '--card-w': `${cardWidth}px`, '--card-h': `${inTray ? TRAY_CARD_HEIGHT : CARD_HEIGHT}px`, '--card-d': `${CARD_DEPTH}px` }}
         >
           {items.map((f, i) => {
             if (f.kind) {
@@ -369,7 +492,13 @@ export default function TimelineSculpture({ frames, pictures = false, extras = [
                   onPointerEnter={() => hover(i)}
                   onFocus={() => hover(i)}
                   onBlur={() => hover(null)}
-                  onClick={() => { if (!swallowClick.current) setZoom({ items: f.group.frames.map((x) => ({ ...x, tag: EXTRA[x.kind] })), at: f.k }) }}
+                  onClick={(event) => {
+                    if (!swallowClick.current) setZoom({
+                      items: f.group.frames.map((x) => ({ ...x, tag: EXTRA[x.kind] })),
+                      at: f.k,
+                      entranceOrigin: captureWindowOrigin(event.currentTarget),
+                    })
+                  }}
                   aria-label={`${EXTRA[f.kind]}帧 ${fmtTime(f.time)}，点击放大`}
                 >
                   <span ref={(el) => { bodies.current[i] = el }} className="tl-sheet__body">
@@ -425,51 +554,20 @@ export default function TimelineSculpture({ frames, pictures = false, extras = [
             <span className="tl-range__label mono-sm">{shade.label}</span>
           </div>
         ) : null}
-        {range ? (
-          <div ref={menuRef} className="tl-range__menu" role="menu" aria-label={`框选 ${fine(range.start)} – ${fine(range.end)}`} style={{ left: menuLeft }}>
-            <button type="button" role="menuitem" onClick={() => choose('play')} disabled={busy}
-              title={busy ? '正在回答，结束后再慢放' : '直接逐帧慢放这一段，不经过模型'}>
-              <span className="tl-range__icon" aria-hidden="true">▶</span>直接慢放{busy ? '（回答中）' : ''}
-            </button>
-            <button type="button" role="menuitem" onClick={() => choose('ask')}>
-              <span className="tl-range__icon" aria-hidden="true">✎</span>带着这段提问
-            </button>
-            <button type="button" role="menuitem" onClick={() => choose('gif')} title="从原片截出这一段做成 GIF（最长 10 秒，无声），比如表情包">
-              <span className="tl-range__icon" aria-hidden="true">◆</span>截成 GIF
-            </button>
-            <button type="button" role="menuitem" onClick={() => choose('mp4')} title="从原片截出这一段存成 MP4（最长 60 秒，带声音）">
-              <span className="tl-range__icon" aria-hidden="true">▣</span>截成 MP4
-            </button>
-            <a role="menuitem" className="tl-range__ref" href={REF_URL} target="_blank" rel="noopener noreferrer">要整段无水印视频、原图或实况照片？去「求原图」↗</a>
-            <button type="button" role="menuitem" className="tl-range__cancel" onClick={() => setRange(null)}>取消</button>
-          </div>
-        ) : null}
         {bands.map(({ g, first, last }) => (
           <span key={g.id} className="tl-band" data-kind={g.kind} aria-hidden="true"
             style={{ left: `${(first / count) * 100}%`, width: `${((last - first + 1) / count) * 100}%` }}
             title={`${EXTRA[g.kind]} ${fmtTime(g.start)} – ${fmtTime(g.end)}`} />
         ))}
-        {previewFrame ? (
-          <div className="sheet-preview" style={{ left: previewLeft, width: PREVIEW_WIDTH, '--arrow-x': `${previewX - previewLeft}px` }}>
-            {previewFrame.src ? <img src={previewFrame.src} alt="" /> : (
-              <div className="sheet-preview__empty">{previewFrame.status === 'missing' ? previewFrame.reason || '未取得画面' : '正在抓取…'}</div>
-            )}
-            <div className="sheet-preview__meta">
-              <span className="mono-sm">{pictures ? `第 ${previewFrame.index + 1} 张` : fmtTime(previewFrame.time)}</span>
-              {!pictures && preview.seek != null && Math.abs(preview.seek - previewFrame.time) >= 1 ? (
-                <span className="mono-sm muted">≈ {fmtClock(preview.seek)}</span>
-              ) : null}
-              {previewFrame.kind ? (
-                <span className="tag timeline__tag" data-kind={previewFrame.kind}>{EXTRA[previewFrame.kind]}</span>
-              ) : <span className="mono-sm muted">{frameNo(previewFrame.index)}</span>}
-              {selectedSet.has(previewFrame.index) ? <span className="tag tag--active">已选</span> : null}
-            </div>
-          </div>
-        ) : null}
+        {!inTray ? overlays : null}
+      </div>
+      </div>
+      {inTray ? <div className="timeline__overlays">{overlays}</div> : null}
       </div>
       </div></div>
       {zoom ? (
         <FrameLightbox
+          entranceOrigin={zoom.entranceOrigin}
           items={zoom.items}
           at={zoom.at} onAt={(at) => setZoom((z) => ({ ...z, at }))} onClose={() => setZoom(null)}
         />

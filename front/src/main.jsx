@@ -9,11 +9,15 @@ import '@fontsource/unbounded/latin-700.css'
 import './styles/tokens.css'
 import './styles/app.css'
 import './styles/workspace.css'
+import './styles/home-composer.css'
+import './styles/glyphs.css'
 import './styles/settings.css'
 import App from './App'
 import NoteEditor from './notes/NoteEditor'
 import RecipeCanvas from './recipe/RecipeCanvas'
 import { RECIPE_ON } from './components/SkillReports'
+import './styles/control-feedback.css'
+import './styles/dialog-motion.css'
 
 // #/notes/<jobId> opens the note editor in its own tab, #/recipe/<jobId> the 抄作业 node canvas;
 // everything else is the workbench. With 抄作业 off (no VITE_RECIPE=1) the canvas link opens the workbench.

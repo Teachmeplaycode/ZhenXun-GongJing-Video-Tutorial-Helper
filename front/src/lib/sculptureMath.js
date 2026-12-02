@@ -3,11 +3,13 @@ import { SCULPTURE_SETTINGS } from '../config/workspace.js'
 import { buildShapePoses, composeMobiusMatrix, composeRibbonMatrix } from './sculptureShapes.js'
 
 // Parametric slat ribbon (design_2.md §7.1, art direction: Rhine Lab PV).
-// Shared by the WebGL renderer, the static SVG fallback and the DOM timeline.
+// Shared by the WebGL renderer, the SVG fallback and the DOM timeline.
 export const TAU = Math.PI * 2
 // width = slat depth, height = ribbon width (across the band), thickness = along the curve
 export const SHEET = { width: 3.2, height: 6.8, thickness: 0.065 }
 export const SCULPTURE_VIEW = { x: 0.14, y: -0.12, z: -0.06 }
+const ROCK_SPEED = { x: 0.07, y: 0.09, z: 0.04 }
+const ROCK_AMOUNT = { x: 0.12, y: 0.18, z: 0.045 }
 export const TWIST_SPEED = 0.15 // rad/s
 export const BREATH = { amplitude: 0.22, period: 8 }
 
@@ -15,6 +17,14 @@ const CONTROL_POINTS = 24
 const LOBE_X = 11.2
 const LOBE_Y = 6.7
 const CROSS_Z = 3.6
+
+export function setSculptureRock(rotation, time, strength = 1) {
+  rotation.set(
+    SCULPTURE_VIEW.x + Math.sin(time * ROCK_SPEED.x) * ROCK_AMOUNT.x * strength,
+    SCULPTURE_VIEW.y + Math.sin(time * ROCK_SPEED.y) * ROCK_AMOUNT.y * strength,
+    SCULPTURE_VIEW.z + Math.sin(time * ROCK_SPEED.z) * ROCK_AMOUNT.z * strength,
+  )
+}
 
 // 3D figure-eight: the two lobes pass in front of / behind each other at the crossing.
 function loopPoint(u) {

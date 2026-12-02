@@ -1,5 +1,6 @@
 import React, { useState } from 'react'
 import { useEscape } from '../lib/useEscape'
+import { useWindowMotion } from '../lib/window-motion'
 import { createPortal } from 'react-dom'
 import { oauthUrl, signIn, signUp, startGuest } from '../api/client'
 import { IconClose } from './Icons'
@@ -11,8 +12,9 @@ import '../styles/members.css'
 const TITLE = { login: '登录', register: '注册账号' }
 const PROVIDER = { github: 'GitHub', google: 'Google' }
 
-export default function MemberDialog({ mode: initial = 'login', reason = '', oauth = [], onDone, onClose }) {
+export default function MemberDialog({ mode: initial = 'login', reason = '', entranceOrigin, oauth = [], onDone, onClose }) {
   useEscape(onClose)
+  const panel = useWindowMotion(entranceOrigin)
   const [mode, setMode] = useState(initial)
   const [name, setName] = useState('')
   const [password, setPassword] = useState('')
@@ -49,7 +51,7 @@ export default function MemberDialog({ mode: initial = 'login', reason = '', oau
 
   return createPortal(
     <div className="overlay member-overlay" onClick={(e) => e.target === e.currentTarget && onClose?.()}>
-      <form className="member-dialog" role="dialog" aria-modal="true" aria-label={TITLE[mode]} onSubmit={submit}>
+      <form ref={panel} className="member-dialog" role="dialog" aria-modal="true" aria-label={TITLE[mode]} onSubmit={submit}>
         <header className="member-dialog__head">
           <strong>{TITLE[mode]}</strong>
           <button type="button" className="icon-btn" onClick={onClose} aria-label="关闭"><IconClose size={14} /></button>

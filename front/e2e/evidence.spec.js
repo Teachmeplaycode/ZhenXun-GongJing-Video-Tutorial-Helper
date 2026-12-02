@@ -24,7 +24,7 @@ test('evidence: citations show their kind, play their moment, and failed ones ar
   await page.goto('/')
   await page.locator('.import-control__link').fill(LINK)
   await page.locator('.import-control__submit').click()
-  await page.locator('.btn--next:not(.btn--early)').click({ timeout: 30_000 })
+  await expect(page.locator('.import-activity__source[data-status="done"]')).toBeVisible()
   await page.locator('.composer__input').fill('第几秒点了哪个按钮')
   await page.locator('.composer__input').press('Enter')
 
@@ -39,7 +39,9 @@ test('evidence: citations show their kind, play their moment, and failed ones ar
   expect(await page.evaluate(() => localStorage.getItem('zhenxun.cites.v1'))).toBe('1')
 
   // A checked moment is a button and opens the cached frames at its start (no original in this mock).
+  await expect(page.locator('.timeline-tray__handle')).toHaveAttribute('aria-expanded', 'false')
   await answer.getByRole('button', { name: '原声 00:30-00:40' }).click()
+  await expect(page.locator('.timeline-tray__handle')).toHaveAttribute('aria-expanded', 'true')
   await expect(page.locator('.tl-sheet.is-seeking')).toHaveCount(1)
   await expect(answer.locator('.streaming-text .ev-chip--screentext')).toHaveAttribute('title', /画面里的文字/)
 

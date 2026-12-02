@@ -134,3 +134,55 @@ def test_local_probe_redirects_no_credentials_to_new_host(files, monkeypatch):
     monkeypatch.setenv("PUBLIC_DEMO", "1")
     assert client.get("/api/settings/llm/models").status_code == 403
     assert client.post("/api/settings/llm/test", json=upload).status_code == 403
+
+
+def test_service_change_needs_a_key_for_the_new_origin(files):
+    from modules.settings import read_local, write_local
+
+    write_local({"LLM_API_KEY": "saved-fixture", "LLM_BASE_URL": "https://first.test/v1", "LLM_MODEL": "m"})
+    client = _client()
+    response = client.put("/api/settings", json={"values": {"LLM_BASE_URL": "https://first.test/proxy/v1"}})
+    assert response.status_code == 200
+
+    destination = {"LLM_BASE_URL": "https://second.test/v1"}
+    response = client.put("/api/settings", json={"values": destination})
+    assert response.status_code == 400
+    assert "API Key" in response.json()["detail"]
+    assert read_local()["LLM_BASE_URL"] == "https://first.test/proxy/v1"
+
+    response = client.put("/api/settings", json={"values": {**destination, "LLM_API_KEY": "new-fixture"}})
+    assert response.status_code == 200
+    assert read_local()["LLM_BASE_URL"] == "https://second.test/v1"
+
+
+def test_separate_vision_key_needs_its_own_origin_even_when_reuse_is_on(files, monkeypatch):
+    from modules.llm import probe
+    from modules.settings import write_local
+
+    write_local({"VISION_MODE": "separate", "VISION_PRESET": "openai",
+                 "VISION_API_KEY": "vision-fixture", "VISION_MODEL": "vision-model",
+                 "VISION_BASE_URL": "https://vision.test/v1", "VISION_REUSE_KEY": "on"})
+    monkeypatch.setattr(probe, "create_client", lambda *_: pytest.fail("Blocked drafts must not contact the provider"))
+    client = _client()
+    draft = {"values": {"VISION_BASE_URL": "https://second.test/v1"}}
+    assert client.put("/api/settings", json=draft).status_code == 400
+    assert client.post("/api/settings/llm/test?role=vision", json=draft).json()["checks"]["connection"]["code"] == "new_origin"
+    listing = client.post("/api/settings/llm/models?role=vision", json=draft).json()
+    assert not listing["models"] and "API Key" in listing["message"]
+
+
+def test_blank_quoted_key_is_normalized_before_origin_check(files, monkeypatch):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "saved-fixture")
+    response = _client().put("/api/settings", json={"values": {
+        "LLM_BASE_URL": "https://second.test/v1", "LLM_API_KEY": "''",
+    }})
+    assert response.status_code == 400
+
+
+def test_new_key_does_not_go_to_an_environment_locked_origin(files, monkeypatch):
+    monkeypatch.setenv("LLM_BASE_URL", "https://first.test/v1")
+    client = _client()
+    values = {"LLM_BASE_URL": "https://second.test/v1", "LLM_API_KEY": "new-fixture"}
+    assert client.put("/api/settings", json={"values": values}).status_code == 400
+    probe = client.post("/api/settings/llm/test", json={"values": values}).json()
+    assert probe["checks"]["connection"]["code"] == "locked_origin"

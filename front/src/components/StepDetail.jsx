@@ -6,6 +6,7 @@ import DiffViewer from './DiffViewer'
 import { apiUrl } from '../api/client'
 import { IconChevron, IconExpand } from './Icons'
 import FrameLightbox from './FrameLightbox'
+import { captureWindowOrigin } from '../lib/window-motion'
 
 // Visual detail of one step, animated on first open: probability meters fill, result rows arrive in
 // order and get their verdict, a page scan sweeps window by window. Falls back to args + raw output.
@@ -146,7 +147,7 @@ export function Replay({ d, onSeek, autoPlay = false }) {
   const [at, setAt] = useState(0)
   const [playing, setPlaying] = useState(autoPlay)
   const [speed, setSpeed] = useState(0.25)
-  const [zoom, setZoom] = useState(false)
+  const [zoom, setZoom] = useState(null)
   const [loaded, setLoaded] = useState(() => new Set())
   const stripRef = useRef(null)
   useEffect(() => {
@@ -174,11 +175,16 @@ export function Replay({ d, onSeek, autoPlay = false }) {
     else if (left + el.offsetWidth > strip.scrollLeft + strip.clientWidth) strip.scrollLeft = left + el.offsetWidth - strip.clientWidth
   }, [at])
   const step = (k) => { setPlaying(false); setAt((i) => (i + k + frames.length) % frames.length) }
-  const open = (i) => { setPlaying(false); setAt(i); setZoom(true) }
+  const open = (i, control) => {
+    const entranceOrigin = captureWindowOrigin(control)
+    setPlaying(false)
+    setAt(i)
+    setZoom({ entranceOrigin })
+  }
   if (!frames.length) return null
   return (
     <div className="viz-replay" data-row>
-      <button type="button" className="viz-replay__stage" onClick={() => open(at)} title="放大查看" aria-label={`放大查看 ${fine(times[at] ?? 0)}`}>
+      <button type="button" className="viz-replay__stage" onClick={(event) => open(at, event.currentTarget)} title="放大查看" aria-label={`放大查看 ${fine(times[at] ?? 0)}`}>
         <img src={apiUrl(frames[at])} alt={`复看画面 ${fine(times[at] ?? 0)}`} />
         <span className="viz-replay__stamp mono-sm">{fine(times[at] ?? 0)} · {at + 1}/{frames.length}</span>
         <span className="viz-replay__zoom" aria-hidden="true"><IconExpand size={14} /></span>
@@ -197,7 +203,7 @@ export function Replay({ d, onSeek, autoPlay = false }) {
       <ol ref={stripRef} className="viz-replay__strip">
         {frames.map((src, i) => (
           <li key={src}>
-            <button type="button" data-on={i === at || undefined} onClick={() => open(i)} aria-label={`放大第 ${i + 1} 帧 ${fine(times[i] ?? 0)}`}>
+            <button type="button" data-on={i === at || undefined} onClick={(event) => open(i, event.currentTarget)} aria-label={`放大第 ${i + 1} 帧 ${fine(times[i] ?? 0)}`}>
               <img src={apiUrl(src)} alt="" loading="lazy" />
             </button>
           </li>
@@ -205,8 +211,9 @@ export function Replay({ d, onSeek, autoPlay = false }) {
       </ol>
       {zoom ? (
         <FrameLightbox
+          entranceOrigin={zoom.entranceOrigin}
           items={frames.map((src, i) => ({ src: apiUrl(src), time: times[i] ?? 0, tag: '慢放', kind: 'replay' }))}
-          at={at} onAt={setAt} onClose={() => setZoom(false)} onSeek={onSeek}
+          at={at} onAt={setAt} onClose={() => setZoom(null)} onSeek={onSeek}
         />
       ) : null}
       <p className="mono-sm muted">每秒 {d.fps} 帧 · 共 {frames.length} 帧{d.clipped ? ' · 只复看了前 10 秒' : ''}</p>
@@ -360,17 +367,19 @@ function ViewFrames({ d, onSeek }) {
       <ol className="viz-replay__strip viz-view__strip">
         {d.frames.map((src, i) => (
           <li key={src}>
-            <button type="button" onClick={() => setZoom(i)} aria-label={`放大 ${fine(secs[i] ?? 0)}`}>
+            <button type="button" onClick={(event) => setZoom({ at: i, entranceOrigin: captureWindowOrigin(event.currentTarget) })}
+              aria-label={`放大 ${fine(secs[i] ?? 0)}`}>
               <img src={apiUrl(src)} alt="" loading="lazy" />
               <span className="mono-sm">{fine(secs[i] ?? 0)}</span>
             </button>
           </li>
         ))}
       </ol>
-      {zoom != null ? (
+      {zoom ? (
         <FrameLightbox
+          entranceOrigin={zoom.entranceOrigin}
           items={d.frames.map((src, i) => ({ src: apiUrl(src), time: secs[i] ?? 0, tag: '补看', kind: 'view' }))}
-          at={zoom} onAt={setZoom} onClose={() => setZoom(null)} onSeek={onSeek}
+          at={zoom.at} onAt={(at) => setZoom((current) => ({ ...current, at }))} onClose={() => setZoom(null)} onSeek={onSeek}
         />
       ) : null}
     </div>

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { getNotes, notesExportUrl, notesImageUrl, saveNoteBoard } from '../api/client'
 import PreviewDialog from '../components/PreviewDialog'
+import { captureWindowOrigin } from '../lib/window-motion'
 import { BlockEdit, BlockView } from './blocks'
 import { bounds, defaultBoard, flow, readingOrder, settleRevision } from './layout'
 import './notes.css'
@@ -295,10 +296,11 @@ export default function NoteEditor({ jobId }) {
     if (!await save()) return
     window.location.href = notesExportUrl(jobId)
   }
-  const [shown, setShown] = useState(null) // { kind: 'page' | 'image', src } — the export previewed
-  const previewExport = async (kind) => {
+  const [shown, setShown] = useState(null)
+  const previewExport = async (kind, control) => {
+    const entranceOrigin = captureWindowOrigin(control)
     if (!await save()) return // the export reads the saved board
-    setShown({ kind, src: kind === 'image' ? notesImageUrl(jobId) : `${notesExportUrl(jobId)}?preview=1&t=${Date.now()}` })
+    setShown({ kind, entranceOrigin, src: kind === 'image' ? notesImageUrl(jobId) : `${notesExportUrl(jobId)}?preview=1&t=${Date.now()}` })
   }
   const print = async () => {
     if (!await save()) return
@@ -327,8 +329,8 @@ export default function NoteEditor({ jobId }) {
             <button type="button" className="icon-btn" onClick={() => zoomCenter(1.2)} aria-label="放大">+</button>
           </span>
           <button type="button" className="btn btn--ghost" onClick={print}>打印 / PDF</button>
-          <button type="button" className="btn btn--ghost" onClick={() => previewExport('page')}>预览</button>
-          <button type="button" className="btn btn--ghost" onClick={() => previewExport('image')}>存为长图</button>
+          <button type="button" className="btn btn--ghost" onClick={(event) => previewExport('page', event.currentTarget)}>预览</button>
+          <button type="button" className="btn btn--ghost" onClick={(event) => previewExport('image', event.currentTarget)}>存为长图</button>
           <button type="button" className="btn btn--dark" onClick={exportMarkdown}>导出 Markdown</button>
         </div>
       </header>
@@ -338,7 +340,8 @@ export default function NoteEditor({ jobId }) {
       </div> : null}
 
       {shown ? (
-        <PreviewDialog title={shown.kind === 'image' ? '笔记长图' : '导出预览'} src={shown.src} image={shown.kind === 'image'} onClose={() => setShown(null)}>
+        <PreviewDialog title={shown.kind === 'image' ? '笔记长图' : '导出预览'} src={shown.src} entranceOrigin={shown.entranceOrigin}
+          image={shown.kind === 'image'} onClose={() => setShown(null)}>
           <button type="button" className="btn btn--ghost" onClick={() => setShown(null)}>关闭</button>
           {shown.kind === 'image'
             ? <a className="btn btn--dark" href={shown.src} download="笔记.png">下载长图</a>
