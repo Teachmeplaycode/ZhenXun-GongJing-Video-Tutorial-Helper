@@ -1,7 +1,9 @@
 import React from 'react'
 import { useEscape } from '../lib/useEscape'
+import { useWindowMotion } from '../lib/window-motion'
 import { createPortal } from 'react-dom'
 import { IconBook, IconClose } from './Icons'
+import { BRAND } from '../config/workspace'
 import '../styles/guide.css'
 
 // 文档: what 帧寻 does, how to use it, how to read its evidence, and the web demo's allowances.
@@ -10,7 +12,7 @@ const SECTIONS = [
   {
     title: '帧寻是什么',
     body: [
-      '帧寻（GongJ!ng?）是一个视频与图文理解助手。它把视频拆成关键帧，转写语音，识别画面上的文字，再根据这些内容回答你的问题。',
+      `帧寻（${BRAND.englishName}）是一个视频与图文理解助手。它把视频拆成关键帧，转写语音，识别画面上的文字，再根据这些内容回答你的问题。`,
       '最擅长的是软件教程：哪一步点了什么按钮、为什么这么设置、跟着做卡在哪里。知识讲解和生活类视频也可以问。',
     ],
   },
@@ -61,11 +63,12 @@ const SECTIONS = [
   },
 ]
 
-export default function DocsDialog({ onClose, onGuide }) {
+export default function DocsDialog({ entranceOrigin, onClose, onGuide }) {
   useEscape(onClose)
+  const panel = useWindowMotion(entranceOrigin)
   return createPortal(
     <div className="overlay guide-overlay" onClick={(e) => e.target === e.currentTarget && onClose()}>
-      <section className="docs" role="dialog" aria-modal="true" aria-label="使用文档">
+      <section ref={panel} className="docs" role="dialog" aria-modal="true" aria-label="使用文档">
         <header className="docs__head">
           <strong><IconBook size={14} /> 使用文档</strong>
           <div className="docs__actions">

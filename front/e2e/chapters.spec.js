@@ -8,7 +8,7 @@ const LINK = 'https://www.bilibili.com/video/BV1TEST00001'
 async function enterChat(page) {
   await page.locator('.import-control__link').fill(LINK)
   await page.locator('.import-control__submit').click()
-  await page.locator('.btn--next:not(.btn--early)').click({ timeout: 30_000 })
+  await expect(page.locator('.import-activity__source[data-status="done"]')).toBeVisible()
   await expect(page.locator('.composer__input')).toBeVisible()
   await openBench(page, '章节') // the chapters live in the workbench sidebar
 }

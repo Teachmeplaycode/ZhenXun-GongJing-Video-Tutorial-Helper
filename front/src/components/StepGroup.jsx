@@ -2,8 +2,9 @@ import React, { useLayoutEffect, useRef, useState } from 'react'
 import gsap from 'gsap'
 import ThoughtLine from './react-bits/ThoughtLine'
 import StepDetail from './StepDetail'
+import Glyph from './Glyph'
 import { IconAlert, IconBook, IconChat, IconChevron, IconClock, IconCompass, IconEye, IconGlobe, IconSparkle, IconStop, IconText, IconWave } from './Icons'
-import { describeStep, isVisibleStep, SKILL_NAMES, stepKind } from '../lib/steps'
+import { describeStep, isVisibleStep, SKILL_GLYPHS, SKILL_NAMES, stepKind } from '../lib/steps'
 import { prefersReducedMotion } from '../lib/motion'
 
 const KIND_ICON = { look: IconEye, speech: IconWave, text: IconText, web: IconGlobe, paper: IconBook, audience: IconChat, skill: IconSparkle, wait: IconClock, think: IconCompass }
@@ -61,7 +62,7 @@ export default function StepGroup({ part, working, progress, onSeek }) {
   const failed = calls.filter((c) => c.status === 'error').length
   const live = current ? `${describeStep(current).verb}${describeStep(current).target ? ` ${describeStep(current).target}` : ''}…` : `${progress || '思考中'}…`
   const elapsed = part.from != null && part.to != null ? Math.max(0, part.to - part.from) : undefined
-  const glyph = <span className={`step-glyph ${working ? 'is-working' : ''}`} />
+  const glyph = <span className={`step-glyph ${working ? 'is-working' : ''}`} data-glyph={working ? 'pinwheel' : 'spark'} />
   return (
     <ThoughtLine
       className="step-group"
@@ -86,7 +87,7 @@ export function SkillBlock({ call, progress }) {
   const running = call.status === 'running'
   return (
     <div className="skill-block" data-status={call.status}>
-      <span className="skill-block__icon" aria-hidden="true"><IconSparkle size={16} /></span>
+      <span className="skill-block__icon" aria-hidden="true"><Glyph name={SKILL_GLYPHS[call.tool] || 'spark'} /></span>
       <span className="skill-block__body">
         <span className="skill-block__head">
           <span className="skill-block__tag mono-sm">技能</span>

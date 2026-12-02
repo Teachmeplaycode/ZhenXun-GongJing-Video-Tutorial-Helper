@@ -3,12 +3,13 @@ from __future__ import annotations
 
 import ipaddress
 import math
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 from fastapi import HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import settings as config
+from .llm_protocol import endpoint_parts
 
 
 class SettingsUpdate(BaseModel):
@@ -67,7 +68,11 @@ def view() -> dict:
             if field["type"] == "url" and value:
                 try:
                     parsed = urlsplit(value)
-                    hidden = bool(parsed.username or parsed.password or parsed.query or parsed.fragment)
+                    if name in ("LLM_BASE_URL", "VISION_BASE_URL"):
+                        endpoint_parts(value, allow_api_version=True)
+                        hidden = False
+                    else:
+                        hidden = bool(parsed.username or parsed.password or parsed.query or parsed.fragment)
                 except ValueError:
                     hidden = True
                 if hidden:
@@ -96,6 +101,8 @@ def validate(values: dict[str, str], clear: list[str]) -> dict[str, str | None]:
             raise HTTPException(400, f"{field['label']} 包含不支持的字符或长度过长")
         value = raw.strip()
         if field["type"] == "secret":
+            # Match the on-disk assignment reader before comparing draft and saved credentials.
+            value = config.parse_assignment(f"{name}={value}")[1].strip()
             if value:
                 updates[name] = value
             continue
@@ -117,6 +124,12 @@ def validate(values: dict[str, str], clear: list[str]) -> dict[str, str | None]:
         elif field["type"] == "select":
             if value not in [option["value"] for option in field["options"]]:
                 raise HTTPException(400, f"{field['label']} 的选项无效")
+        elif field["type"] == "url" and name in ("LLM_BASE_URL", "VISION_BASE_URL"):
+            try:
+                endpoint, query = endpoint_parts(value, allow_api_version=True)
+            except ValueError:
+                raise HTTPException(400, f"{field['label']} 需要有效的 HTTP(S) 地址") from None
+            value = endpoint + ("?" + urlencode(query) if query else "")
         elif field["type"] == "url":
             try:
                 parsed = urlsplit(value)
@@ -133,3 +146,16 @@ def validate(values: dict[str, str], clear: list[str]) -> dict[str, str | None]:
             raise HTTPException(400, f"{field['label']} 过长")
         updates[name] = value
     return updates
+
+
+def preview(updates: dict[str, str | None]) -> dict[str, str]:
+    import os
+
+    local = config.read_local()
+    for name, value in updates.items():
+        if value is None:
+            local.pop(name, None)
+        else:
+            local[name] = value
+    return {**config.read_env_file(config.ENV_FILE), **config.read_env_file(config.ACCOUNTS_FILE),
+            **local, **os.environ, **(config.overlay.get() or {})}

@@ -154,7 +154,7 @@ test('export: a fresh completed chat exports without reopening the session', asy
   await page.goto('/')
   await page.locator('.import-control__link').fill('https://www.bilibili.com/video/BV1TEST00001')
   await page.locator('.import-control__submit').click()
-  await page.locator('.btn--next:not(.btn--early)').click({ timeout: 30_000 })
+  await expect(page.locator('.import-activity__source[data-status="done"]')).toBeVisible()
   await page.locator('.composer__input').fill('刚刚提出的新问题')
   await page.locator('.composer__input').press('Enter')
   await expect(page.locator('.msg--assistant .msg-footer')).toBeVisible()

@@ -24,7 +24,7 @@ for (const progress of ['provisional', 'updating']) {
     await page.goto('/')
     await page.locator('.import-control__link').fill(LINK)
     await page.locator('.import-control__submit').click()
-    await page.locator('.btn--next:not(.btn--early)').click({ timeout: 30_000 })
+    await expect(page.locator('.import-activity__source[data-status="done"]')).toBeVisible()
     await expect(page.locator('.composer__input')).toBeVisible()
     await openBench(page, /章节/)
 
@@ -65,7 +65,7 @@ test('chapters: exhausted summary retries keep the chapters and show the incompl
   await page.goto('/')
   await page.locator('.import-control__link').fill(LINK)
   await page.locator('.import-control__submit').click()
-  await page.locator('.btn--next:not(.btn--early)').click({ timeout: 30_000 })
+  await expect(page.locator('.import-activity__source[data-status="done"]')).toBeVisible()
   await expect(page.locator('.composer__input')).toBeVisible()
   await openBench(page, /章节/)
   await expect(page.locator('.chapters__item')).toContainText(initialChapter.title)

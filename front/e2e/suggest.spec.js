@@ -12,7 +12,7 @@ async function chat(page, setup) {
   await page.goto('/')
   await page.locator('.import-control__link').fill(LINK)
   await page.locator('.import-control__submit').click()
-  await page.locator('.btn--next:not(.btn--early)').click({ timeout: 30_000 })
+  await expect(page.locator('.import-activity__source[data-status="done"]')).toBeVisible()
   await expect(page.locator('.composer__input')).toBeVisible()
   return mock
 }
@@ -23,18 +23,20 @@ const TAILORED = { status: 'done', questions: [
   { question: '视频里一共用了哪几个设置？', kind: 'content', label: '视频内容', hint: '列出全部步骤' },
 ] }
 
-test('suggestions: pills above the input, written for this video; one click asks; asked ones go', async ({ page }) => {
+test('suggestions: desktop starters are tailored and disappear when the conversation begins', async ({ page }) => {
   const mock = await chat(page, (m) => { m.suggestions = TAILORED })
   await expect(page.locator('.chat-task')).toHaveCount(0) // no big cards any more
   const pills = page.locator('.composer__pill:not(.composer__pill--stuck)')
   await expect(pills).toHaveCount(3)
+  await page.locator('.composer__input').fill('x')
+  await expect(pills).toHaveCount(0)
+  await page.locator('.composer__input').fill('')
   await expect(pills.first()).toHaveText('数据透视表是在哪一步改成表格形式的？')
   await pills.first().click()
   await expect.poll(() => mock.runsSent()[0]?.question).toBe('数据透视表是在哪一步改成表格形式的？')
   await expect(page.locator('.msg--assistant .streaming-text').last()).toBeVisible()
-  await expect(pills).toHaveCount(2) // the asked one is gone
-  await page.locator('.composer__input').fill('x')
-  await expect(pills).toHaveCount(0) // typing: out of the way
+  await expect(pills).toHaveCount(0)
+  await expect(page.locator('.composer__pill--stuck')).toHaveCount(0)
 })
 
 test('suggestions: without written ones the general questions show as pills', async ({ page }) => {
@@ -68,8 +70,7 @@ test('saved screenshots still load when the conversation is reopened', async ({ 
       { role: 'assistant', content: '打开设置。', status: 'done', events: [] },
     ],
   }))
-  await page.locator('.btn--history').click()
-  await page.locator('.history .session-item', { hasText: '带截图的会话' }).locator('.session-item__open').click()
+  await page.locator('.desktop-sidebar .session-item', { hasText: '带截图的会话' }).locator('.session-item__open').click()
   const image = page.locator('.msg--user .attach-thumb--mine img')
   await expect(image).toHaveCount(1)
   await expect.poll(() => image.evaluate((img) => img.complete && img.naturalWidth > 0)).toBe(true)

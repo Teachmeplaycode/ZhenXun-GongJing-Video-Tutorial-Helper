@@ -12,7 +12,7 @@ async function chat(page, setup) {
   await page.goto('/')
   await page.locator('.import-control__link').fill(LINK)
   await page.locator('.import-control__submit').click()
-  await page.locator('.btn--next:not(.btn--early)').click({ timeout: 30_000 })
+  await expect(page.locator('.import-activity__source[data-status="done"]')).toBeVisible()
   await page.locator('.composer__input').fill('讲了什么')
   await page.locator('.composer__input').press('Enter')
   return mock
@@ -21,8 +21,8 @@ const chip = (page) => page.locator('.msg--assistant').last().locator('.streamin
 
 test('playback: a cited time plays the original from just before that moment', async ({ page }) => {
   await chat(page, (m) => { m.source = { state: 'original', label: 'bilibili 原视频', message: '点击时间点会在原片里播放' } })
-  await expect(page.locator('.evidence-badge')).toHaveText('原片可回看')
   await expect(chip(page)).toHaveAttribute('title', '在原片里播放这一刻')
+  await expect(page.locator('.evidence-badge')).toHaveCount(0)
   await chip(page).click()
   const player = page.getByRole('complementary', { name: /从 00:30 播放/ })
   await expect(player).toBeVisible()
@@ -65,7 +65,8 @@ test('playback: a kept upload can have its original deleted, after confirming', 
   await page.goto('/')
   await page.locator('input[type=file]').first().setInputFiles({ name: 'clip.mp4', mimeType: 'video/mp4', buffer: Buffer.from('x') })
   await page.locator('.import-control__submit').click()
-  await page.locator('.btn--next:not(.btn--early)').click({ timeout: 30_000 })
+  await expect(page.locator('.import-activity__source[data-status="done"]')).toBeVisible()
+  await expect(page.locator('.evidence-badge[data-state="original"]')).toHaveText('删除原视频')
   await page.getByRole('button', { name: '删除原视频' }).click()
   await page.getByRole('button', { name: '确认删除' }).click()
   await expect(page.locator('.evidence-badge')).toHaveText('仅缓存证据')

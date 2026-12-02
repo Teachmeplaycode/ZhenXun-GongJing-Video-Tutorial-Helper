@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { useWindowMotion } from '../lib/window-motion'
 import { IconArrowLeft, IconArrowRight, IconClose } from './Icons'
 import '../styles/guide.css'
 
@@ -58,7 +59,8 @@ function Demo({ kind }) {
   )
 }
 
-export default function GuideDialog({ onClose, onStart, signedIn = true }) {
+export default function GuideDialog({ entranceOrigin, onClose, onStart, signedIn = true }) {
+  const panel = useWindowMotion(entranceOrigin)
   const [step, setStep] = useState(0)
   const [x, setX] = useState(STEPS[0].at)
   const [crawl, setCrawl] = useState(null) // 'left' | 'right' while moving
@@ -90,7 +92,7 @@ export default function GuideDialog({ onClose, onStart, signedIn = true }) {
   const moving = Boolean(crawl)
   return createPortal(
     <div className="overlay guide-overlay" onClick={(e) => e.target === e.currentTarget && onClose()}>
-      <section className="guide" role="dialog" aria-modal="true" aria-label="新手引导">
+      <section ref={panel} className="guide" role="dialog" aria-modal="true" aria-label="新手引导">
         <header className="guide__head">
           <span className="guide__count">新手引导 · {step + 1}/{STEPS.length}</span>
           <button type="button" className="guide__skip" onClick={onClose}>跳过 <IconClose size={12} /></button>

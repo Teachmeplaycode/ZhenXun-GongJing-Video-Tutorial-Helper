@@ -10,6 +10,7 @@ const Icon = ({ children, size = 16, ...rest }) => (
 
 export const IconCheck = (p) => <Icon {...p}><path d="M3.5 8.5l3 3 6-7" /></Icon>
 export const IconChevron = (p) => <Icon {...p}><path d="M6 4l4 4-4 4" /></Icon>
+export const IconPanel = ({ side = 'left', ...p }) => <Icon {...p}><rect x="2.5" y="3" width="11" height="10" rx="1.5" /><path d={side === 'left' ? 'M6 3v10' : 'M10 3v10'} /></Icon>
 export const IconUpload = (p) => <Icon {...p}><path d="M8 11V3M4.5 6.5L8 3l3.5 3.5M3 13h10" /></Icon>
 export const IconArrowRight = (p) => <Icon {...p}><path d="M3 8h10M9 4l4 4-4 4" /></Icon>
 export const IconArrowLeft = (p) => <Icon {...p}><path d="M13 8H3M7 4L3 8l4 4" /></Icon>
@@ -29,8 +30,8 @@ export const IconPlus = (p) => <Icon {...p}><path d="M8 3v10M3 8h10" /></Icon>
 export const IconGlobe = (p) => <Icon {...p}><circle cx="8" cy="8" r="5.5" /><path d="M2.5 8h11M8 2.5c1.6 1.6 2.4 3.5 2.4 5.5S9.6 11.9 8 13.5M8 2.5C6.4 4.1 5.6 6 5.6 8s.8 3.9 2.4 5.5" /></Icon>
 export const IconBook = (p) => <Icon {...p}><path d="M3 3.5h4a1.5 1.5 0 011.5 1.5v8A1.5 1.5 0 007 11.5H3zM13 3.5H9.5A1.5 1.5 0 008 5v8a1.5 1.5 0 011.5-1.5H13z" /></Icon>
 export const IconArrowDown = (p) => <Icon {...p}><path d="M8 3v10M4 9l4 4 4-4" /></Icon>
-export const IconSlash = (p) => <Icon {...p}><path d="M10.5 2.5l-5 11" /></Icon>
 export const IconTheme = (p) => <Icon {...p}><circle cx="8" cy="8" r="5.5" /><path d="M8 2.5a5.5 5.5 0 010 11z" fill="currentColor" /></Icon>
+export const IconTerminal = (p) => <Icon {...p}><rect x="2" y="3" width="12" height="10" rx="1.5" /><path d="M4.8 6.4L6.8 8l-2 1.6M8.4 10.2h2.8" /></Icon>
 export const IconUser = (p) => <Icon {...p}><circle cx="8" cy="5.5" r="2.5" /><path d="M3 13.5a5 5 0 0110 0" /></Icon>
 export const IconEye = (p) => <Icon {...p}><path d="M1.8 8S4 3.8 8 3.8 14.2 8 14.2 8 12 12.2 8 12.2 1.8 8 1.8 8z" /><circle cx="8" cy="8" r="2" /></Icon>
 export const IconWave = (p) => <Icon {...p}><path d="M2.5 8h1M5 5.5v5M7.5 3.5v9M10 6v4M12.5 7.2v1.6" /></Icon>

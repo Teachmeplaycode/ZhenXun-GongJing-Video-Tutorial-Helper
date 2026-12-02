@@ -3,17 +3,19 @@ import { createPortal } from 'react-dom'
 import gsap from 'gsap'
 import { IconChevron, IconClose, IconExpand, IconLock, IconRefresh, IconStop } from './Icons'
 import { EASE } from '../lib/motion'
+import { captureWindowOrigin, useWindowMotion } from '../lib/window-motion'
 
 // §11 Computer-use viewport embedded in the assistant bubble.
 // Frames arrive via browser.frame events (WebSocket on the real backend); without frames
 // a neutral page skeleton is shown so cursor actions stay legible.
 export default function BrowserViewport({ session, onStop }) {
-  const [expanded, setExpanded] = useState(false)
+  const [expanded, setExpanded] = useState(null)
   const [logOpen, setLogOpen] = useState(false)
   const [size, setSize] = useState(null)
   const screenRef = useRef(null)
   const cursorRef = useRef(null)
   const rippleRef = useRef(null)
+  const panelRef = useWindowMotion(expanded?.entranceOrigin)
   const last = session.actions[session.actions.length - 1]
 
   // Report local viewport size; the backend syncs it to the remote Playwright viewport.
@@ -37,13 +39,14 @@ export default function BrowserViewport({ session, onStop }) {
   }, [last, expanded])
 
   const view = (
-    <div className={`browser ${expanded ? 'browser--expanded' : ''}`} data-status={session.status}>
+    <div ref={expanded ? panelRef : null} className={`browser ${expanded ? 'browser--expanded' : ''}`} data-status={session.status}>
       <div className="browser__bar">
         <IconLock size={12} />
         <span className="browser__url">{session.url}</span>
         {size ? <span className="browser__size">{size.w}×{size.h}</span> : null}
         <button type="button" className="icon-btn" title="刷新" aria-label="刷新"><IconRefresh size={14} /></button>
-        <button type="button" className="icon-btn" title={expanded ? '收起' : '展开'} aria-label="展开" onClick={() => setExpanded((v) => !v)}>
+        <button type="button" className="icon-btn" title={expanded ? '收起' : '展开'} aria-label="展开"
+          onClick={(event) => setExpanded(expanded ? null : { entranceOrigin: captureWindowOrigin(event.currentTarget) })}>
           {expanded ? <IconClose size={14} /> : <IconExpand size={14} />}
         </button>
         <button type="button" className="icon-btn" title="停止" aria-label="停止" onClick={onStop} disabled={session.status !== 'running'}><IconStop size={14} /></button>
@@ -85,7 +88,7 @@ export default function BrowserViewport({ session, onStop }) {
   return (
     <>
       <div className="browser browser--placeholder">已展开为全屏视图</div>
-      {createPortal(<div className="overlay" onClick={(e) => e.target === e.currentTarget && setExpanded(false)}>{view}</div>, document.body)}
+      {createPortal(<div className="overlay" onClick={(e) => e.target === e.currentTarget && setExpanded(null)}>{view}</div>, document.body)}
     </>
   )
 }

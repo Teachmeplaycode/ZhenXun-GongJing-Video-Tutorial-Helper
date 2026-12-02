@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 import * as THREE from 'three'
 import gsap from 'gsap'
-import { SHEET, SCULPTURE_VIEW, sampleSheets, composeSheetMatrix } from '../lib/sculptureMath'
+import { SHEET, SCULPTURE_VIEW, sampleSheets, composeSheetMatrix, setSculptureRock } from '../lib/sculptureMath'
 import { token } from '../lib/tokens'
 import { DUR, EASE, isLowEndDevice, prefersReducedMotion } from '../lib/motion'
 import SculptureFallback from './SculptureFallback'
@@ -13,8 +13,6 @@ import { buildWordLayouts, fitWordDistance } from '../lib/sculptureWords'
 
 const INSTANCE_COUNT = SCULPTURE_SETTINGS.count
 const INSTANCE_COUNT_LOW = SCULPTURE_SETTINGS.lowCount
-const ROCK_SPEED = { x: 0.07, y: 0.09, z: 0.04 }
-const ROCK_AMOUNT = { x: 0.12, y: 0.18, z: 0.045 }
 const PARALLAX = { max: 0.02, lerp: 0.08 }
 const CAMERA_FOV = 22 // long-lens look
 // Keep both loops inside the frame, including the placement beside the import panel.
@@ -128,7 +126,7 @@ export default function SculptureCanvas({ mode = 'idle', align = 'center', glass
       if (!el || !el.isConnected || el.offsetParent === null) return null
       const r = el.getBoundingClientRect()
       const c = canvas.getBoundingClientRect()
-      if (!r.width || r.right < c.left || r.left > c.right || r.bottom < c.top || r.top > c.bottom) return null
+      if (!r.width || !c.width || !c.height || r.right < c.left || r.left > c.right || r.bottom < c.top || r.top > c.bottom) return null
       // Buffer pixels per CSS pixel; also correct while the layer is scaled by a transition.
       const sx = canvas.width / c.width
       const sy = canvas.height / c.height
@@ -146,7 +144,12 @@ export default function SculptureCanvas({ mode = 'idle', align = 'center', glass
     const matrix = new THREE.Matrix4()
 
     // Animated parameters, tweened by GSAP on mode changes.
-    const params = { speed: 1, analyzing: false, cycleTime: 0, offsetX: 0 }
+    const params = {
+      speed: 1,
+      analyzing: false,
+      cycleTime: 0,
+      offsetX: align === 'side' ? SCULPTURE_SETTINGS.sideOffset : 0,
+    }
     let lastMorphKey = ''
     const parallax = { x: 0, y: 0, tx: 0, ty: 0 }
     let elapsed = 0
@@ -156,11 +159,13 @@ export default function SculptureCanvas({ mode = 'idle', align = 'center', glass
     let viewportHeight = 1
     let wordCenterOffset = 0
     let sideScale = 1
+    let hasSize = false
 
     const resize = () => {
       const rect = host.getBoundingClientRect()
       const { width, height } = rect
-      if (!width || !height) return
+      hasSize = width > 0 && height > 0
+      if (!hasSize) return
       renderer.setSize(width, height, false)
       camera.aspect = width / height
       sideScale = width <= 860 ? 0 : 1
@@ -182,12 +187,11 @@ export default function SculptureCanvas({ mode = 'idle', align = 'center', glass
       })
       camera.updateProjectionMatrix()
     }
-    const ro = new ResizeObserver(resize)
-    ro.observe(host)
-    resize()
 
     const onPointer = (e) => {
       const rect = host.getBoundingClientRect()
+      // Settings hides the workspace, but the global pointer listener stays mounted.
+      if (!rect.width || !rect.height) return
       parallax.tx = ((e.clientX - rect.left) / rect.width - 0.5) * 2
       parallax.ty = ((e.clientY - rect.top) / rect.height - 0.5) * 2
     }
@@ -220,9 +224,7 @@ export default function SculptureCanvas({ mode = 'idle', align = 'center', glass
       material.color.lerpColors(lightColor, wordColor, morphState.spread * SCULPTURE_SETTINGS.scatterText.inkMix)
 
       const rock = 1 - morphState.spread
-      group.rotation.x = SCULPTURE_VIEW.x + Math.sin(elapsed * ROCK_SPEED.x) * ROCK_AMOUNT.x * rock
-      group.rotation.y = SCULPTURE_VIEW.y + Math.sin(elapsed * ROCK_SPEED.y) * ROCK_AMOUNT.y * rock
-      group.rotation.z = SCULPTURE_VIEW.z + Math.sin(elapsed * ROCK_SPEED.z) * ROCK_AMOUNT.z * rock
+      setSculptureRock(group.rotation, elapsed, rock)
       pivot.position.x = params.offsetX * sideScale
       // Very slight parallax: offset is PARALLAX.max of the camera distance (spec value is
       // normalised to distance so the effect stays equally subtle at any container size).
@@ -249,9 +251,15 @@ export default function SculptureCanvas({ mode = 'idle', align = 'center', glass
       cancelAnimationFrame(raf)
       raf = 0
     }
-    const onVisibility = () => (document.hidden ? stop() : start())
+    const onVisibility = () => (document.hidden || !hasSize ? stop() : start())
+    const onResize = () => {
+      resize()
+      onVisibility()
+    }
+    const ro = new ResizeObserver(onResize)
+    ro.observe(host)
     document.addEventListener('visibilitychange', onVisibility)
-    start()
+    onResize()
 
     stateRef.current = { params }
 
@@ -287,7 +295,7 @@ export default function SculptureCanvas({ mode = 'idle', align = 'center', glass
     gsap.to(params, { offsetX: align === 'side' ? SCULPTURE_SETTINGS.sideOffset : 0, duration: DUR.scene, ease: EASE.move })
   }, [align])
 
-  if (failed) return <SculptureFallback className={className} align={align} />
+  if (failed) return <SculptureFallback className={className} align={align} animated={mode === 'idle'} />
   const wordTip = ANALYSIS_WORD_TIPS[morph.word] || ANALYSIS_WORD_TIPS['加载中...']
   return (
     <div

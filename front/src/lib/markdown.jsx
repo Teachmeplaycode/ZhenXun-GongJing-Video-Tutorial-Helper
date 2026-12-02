@@ -232,8 +232,8 @@ export function renderMarkdown(text, { onTime = null, duration = null, tail = nu
     }
     if (b.kind === 'li') {
       return (
-        <div key={key} className="md-li" style={{ '--depth': b.depth }}>
-          <span className="md-li__marker" aria-hidden="true">{b.marker}</span>
+        <div key={key} className="md-li" style={{ '--depth': b.depth }} data-ordered={b.marker !== '•' || undefined}>
+          <span className="md-li__marker" aria-hidden="true">{b.marker === '•' ? b.marker : b.marker.replace(/\.$/, '')}</span>
           <span>{inline(b.text, ctx, key)}{end}</span>
         </div>
       )

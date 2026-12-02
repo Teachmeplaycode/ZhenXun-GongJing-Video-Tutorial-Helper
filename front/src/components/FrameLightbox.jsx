@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import gsap from 'gsap'
 import { IconChevron, IconClose } from './Icons'
 import { prefersReducedMotion } from '../lib/motion'
+import { animateWindowFrom } from '../lib/window-motion'
 
 const fine = (t) => `${String(Math.floor(t / 60)).padStart(2, '0')}:${(t % 60).toFixed(2).padStart(5, '0')}`
 
@@ -10,7 +11,7 @@ const fine = (t) => `${String(Math.floor(t / 60)).padStart(2, '0')}:${(t % 60).t
 // time, e.g. "第 3 张" for a picture set); `at` is the one shown and
 // onAt moves it (← / → keys, the side buttons), so the caller's own view can follow along.
 // Esc, the close button or a click outside the picture closes it; focus returns where it was.
-export default function FrameLightbox({ items, at, onAt, onClose, onSeek = null }) {
+export default function FrameLightbox({ items, at, onAt, onClose, onSeek = null, entranceOrigin = null }) {
   const boxRef = useRef(null)
   const closeRef = useRef(null)
   const item = items[at]
@@ -65,9 +66,11 @@ export default function FrameLightbox({ items, at, onAt, onClose, onSeek = null 
 
   useLayoutEffect(() => {
     if (prefersReducedMotion() || !boxRef.current) return undefined
+    const stopEntrance = animateWindowFrom(boxRef.current, entranceOrigin)
+    if (stopEntrance) return stopEntrance
     const t = gsap.fromTo(boxRef.current, { opacity: 0, scale: 0.96 }, { opacity: 1, scale: 1, duration: 0.18, ease: 'power2.out' })
     return () => t.kill()
-  }, [])
+  }, [entranceOrigin])
 
   if (!item) return null
   return createPortal(

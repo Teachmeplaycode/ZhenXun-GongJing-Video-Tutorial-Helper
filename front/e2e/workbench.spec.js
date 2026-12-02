@@ -10,16 +10,20 @@ async function enterChat(page, setup) {
   await page.goto('/')
   await page.locator('.import-control__link').fill(LINK)
   await page.locator('.import-control__submit').click()
-  await page.locator('.btn--next:not(.btn--early)').click({ timeout: 30_000 })
+  await expect(page.locator('.import-activity__source[data-status="done"]')).toBeVisible()
   await expect(page.locator('.composer__input')).toBeVisible()
   return mock
 }
 
-test('the workbench starts open on a wide screen the first time, folded on a narrower one', async ({ page }) => {
+test('the workbench starts folded on a wide screen and opens to chapters with a count', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
-  await enterChat(page)
-  await expect(page.locator('.bench__handle')).toHaveAttribute('aria-expanded', 'true')
-  await expect(page.getByRole('tab', { name: /章节/ })).toHaveAttribute('aria-selected', 'true') // not 步骤: showing it starts (and charges) the step cards
+  const mock = await enterChat(page)
+  const handle = page.locator('.bench__handle')
+  await expect(handle).toHaveAttribute('aria-expanded', 'false')
+  await handle.click()
+  const chapters = page.getByRole('tab', { name: /章节/ })
+  await expect(chapters).toHaveAttribute('aria-selected', 'true') // The steps tab starts (and charges) the step cards.
+  await expect(chapters.locator('.bench__badge')).toHaveText(String(mock.chapters.length))
 })
 
 test('the workbench folds out from the right edge with its tabs, and remembers where it was', async ({ page }) => {
@@ -38,7 +42,9 @@ test('the workbench folds out from the right edge with its tabs, and remembers w
   await page.reload()
   await page.locator('.import-control__link').fill(LINK)
   await page.locator('.import-control__submit').click()
-  await page.locator('.btn--next:not(.btn--early)').click({ timeout: 30_000 })
+  await expect(page.locator('.import-activity__source[data-status="done"]')).toBeVisible()
+  await expect(handle).toHaveAttribute('aria-expanded', 'false')
+  await handle.click()
   await expect(page.getByRole('tab', { name: '笔记' })).toHaveAttribute('aria-selected', 'true')
 })
 
@@ -137,6 +143,7 @@ test('editor: without a note it says how to make one', async ({ page }) => {
 
 test('timeline: a long press on a sheet opens the frame viewer, without picking the frame', async ({ page }) => {
   await enterChat(page)
+  await page.getByRole('button', { name: '展开时间轴', exact: true }).click()
   const sheet = page.locator('.tl-sheet').nth(3)
   const box = await sheet.boundingBox()
   await page.mouse.move(box.x + box.width / 2, box.y + box.height - 8)
@@ -170,6 +177,7 @@ test('frame viewer: reads the source frame and offers native-size scrolling', as
     status: 200, contentType: 'image/svg+xml',
     body: '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080"><rect width="1920" height="1080" fill="#243339"/><text x="90" y="120" fill="white" font-size="36">Original frame: 1920 x 1080</text></svg>',
   }))
+  await page.getByRole('button', { name: '展开时间轴', exact: true }).click()
   const box = await page.locator('.tl-sheet').nth(3).boundingBox()
   await page.mouse.move(box.x + box.width / 2, box.y + box.height - 8)
   await page.mouse.down()
@@ -197,6 +205,7 @@ test('frame viewer: reads the source frame and offers native-size scrolling', as
 test('frame viewer: an unavailable source keeps the preview and can still advance', async ({ page }) => {
   await enterChat(page)
   await page.route('**/api/link-jobs/job1/frames/*.jpg?detail=true', (route) => route.fulfill({ status: 503, body: 'unavailable' }))
+  await page.getByRole('button', { name: '展开时间轴', exact: true }).click()
   const box = await page.locator('.tl-sheet').nth(3).boundingBox()
   await page.mouse.move(box.x + box.width / 2, box.y + box.height - 8)
   await page.mouse.down()
@@ -214,6 +223,7 @@ test('frame viewer: an unavailable source keeps the preview and can still advanc
 
 test('timeline: a typed interval replays or attaches, and explains what it rejects', async ({ page }) => {
   const mock = await enterChat(page)
+  await page.getByRole('button', { name: '展开时间轴', exact: true }).click()
   await page.getByRole('button', { name: '输入区间' }).click()
   const form = page.getByRole('form', { name: '输入慢放区间' })
   await form.getByLabel('开始').fill('1:05')

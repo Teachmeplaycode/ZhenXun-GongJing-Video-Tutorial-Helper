@@ -1,88 +1,80 @@
 import { test, expect } from '@playwright/test'
 import { MockApi } from './mock-api.js'
 
-async function home(page) {
-  const mock = new MockApi(page)
-  mock.addSession('recent1', { title: '保留位置的最近记录', messages: [] })
-  await mock.install()
-  await page.goto('/')
-  await expect(page.locator('.import-slide')).toBeVisible()
-  await expect(page.locator('.recent')).toHaveCount(0)
-  await page.evaluate(() => document.fonts.ready)
+const LINK = 'https://www.bilibili.com/video/BV1TEST00001'
+const SHORT = 'https://b23.tv/demo01'
+
+function paste(locator, text) {
+  return locator.evaluate((element, value) => {
+    const data = new DataTransfer()
+    data.setData('text/plain', value)
+    element.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }))
+  }, text)
 }
 
-test('home: adding a question animates in place without reloading or moving the heading', async ({ page }) => {
-  await page.emulateMedia({ reducedMotion: 'no-preference' })
-  await home(page)
-  const timeOrigin = await page.evaluate(() => performance.timeOrigin)
-  const frames = await page.evaluate(async () => {
-    const read = () => {
-      const slide = document.querySelector('.import-slide').getBoundingClientRect()
-      return { height: slide.height, top: slide.top, heading: document.querySelector('.home-intro').getBoundingClientRect().top,
-        background: document.querySelector('.layer--sculpture').getBoundingClientRect().height, scroll: scrollY }
-    }
-    const frames = [read()]
-    document.querySelector('[aria-controls="import-task"]').click()
-    for (let i = 0; i < 35; i++) {
-      await new Promise(requestAnimationFrame)
-      frames.push(read())
-    }
-    return frames
-  })
-  expect(await page.evaluate(() => performance.timeOrigin)).toBe(timeOrigin)
-  expect(new Set(frames.map((f) => Math.round(f.height))).size).toBeGreaterThan(4)
-  for (const key of ['top', 'heading', 'background', 'scroll']) {
-    const values = frames.map((f) => f[key])
-    expect(Math.max(...values) - Math.min(...values), key).toBeLessThan(1)
-  }
-  const question = page.getByRole('textbox', { name: '你想了解什么？' })
-  await expect(question).toBeFocused()
-  await question.fill('保留这个问题')
-  await question.press('Escape')
-  await expect(page.getByRole('button', { name: /已添加问题/ })).toBeFocused()
-  await expect.poll(async () => (await page.locator('.import-slide').boundingBox()).height).toBeCloseTo(frames[0].height, 0)
-  await page.getByRole('button', { name: /已添加问题/ }).click()
-  await expect(question).toHaveValue('保留这个问题')
+test('home: pasted links are removable platform labels until the draft is sent', async ({ page }) => {
+  const mock = new MockApi(page)
+  await mock.install()
+  await page.goto('/')
+  const input = page.getByRole('textbox', { name: '教程链接或问题' })
+  await input.fill('第三步点哪个按钮？')
+  await paste(input, `【教程】${LINK}`)
+  await paste(input, SHORT)
+  await paste(input, LINK)
+  const attachments = page.getByRole('list', { name: '已添加内容' })
+  await expect(attachments.getByRole('listitem')).toHaveCount(2)
+  await expect(attachments).toContainText('B 站链接')
+  await expect(input).toHaveValue('第三步点哪个按钮？')
+  expect(mock.requests.filter(r => r.method === 'POST' && r.path === '/api/link-jobs')).toHaveLength(0)
+  await attachments.getByRole('button', { name: '移除B 站链接 2' }).click()
+  await expect(input).toBeFocused()
+  await expect(attachments.getByRole('listitem')).toHaveCount(1)
+  await input.press('Enter')
+  await expect(page.locator('.chat-shell')).toBeVisible()
+  expect(mock.requests.filter(r => r.method === 'POST' && r.path === '/api/link-jobs')).toHaveLength(1)
 })
 
-test('home: mobile question focus keeps the scroll position and survives rapid toggles', async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 })
-  await page.emulateMedia({ reducedMotion: 'no-preference' })
-  await home(page)
-  const trigger = page.getByRole('button', { name: /添加问题/ })
-  await trigger.scrollIntoViewIfNeeded()
-  const before = await page.evaluate(() => scrollY)
-  await trigger.click()
-  const question = page.getByRole('textbox', { name: '你想了解什么？' })
-  await expect(question).toBeFocused()
-  await expect.poll(() => page.evaluate(() => scrollY)).toBeCloseTo(before, 0)
-  await question.fill('手机上的问题')
-  await page.evaluate(() => {
-    const trigger = document.querySelector('[aria-controls="import-task"]')
-    for (let i = 0; i < 4; i++) trigger.click()
-  })
-  await expect(question).toHaveValue('手机上的问题')
-  await question.evaluate((el) => el.setSelectionRange(el.value.length, el.value.length)) // End doesn't move the caret on macOS
-  await question.press('Enter')
-  await question.press('a')
-  await expect(question).toHaveValue('手机上的问题\na')
-  await page.locator('#import-task').getByRole('button', { name: '完成', exact: true }).click()
-  await expect(page.getByRole('button', { name: /已添加问题/ })).toBeFocused()
-  await expect(page.getByRole('textbox', { name: '你想了解什么？' })).toHaveCount(0)
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+test('home: newlines and IME confirmation do not send the draft', async ({ page }) => {
+  const mock = new MockApi(page)
+  await mock.install()
+  await page.goto('/')
+  const input = page.getByRole('textbox', { name: '教程链接或问题' })
+  await paste(input, LINK)
+  await input.fill('手机上的问题')
+  await input.evaluate(el => el.setSelectionRange(el.value.length, el.value.length))
+  await input.press('Shift+Enter')
+  await input.press('a')
+  await expect(input).toHaveValue('手机上的问题\na')
+  await input.dispatchEvent('keydown', { key: 'Enter', isComposing: true })
+  expect(mock.requests.filter(r => r.method === 'POST' && r.path === '/api/link-jobs')).toHaveLength(0)
+  await expect(page.locator('.import-slide')).toBeVisible()
 })
 
-test('a link typed by hand is not called wrong while it is still being typed', async ({ page }) => {
+test('home: typed links and ordinary questions share the input', async ({ page }) => {
   await new MockApi(page).install()
   await page.goto('/')
-  const input = page.locator('.import-control__link')
-  const hint = page.locator('#import-link-hint')
-  await input.click()
-  await input.pressSequentially('htt', { delay: 60 })
-  await expect(hint).not.toHaveClass(/is-warn/) // still typing
-  await expect(hint).not.toContainText('没有识别到链接')
-  await expect(hint).toHaveClass(/is-warn/, { timeout: 3000 }) // a pause: now it is worth saying
-  await expect(hint).toContainText('没有识别到链接')
-  await input.pressSequentially('ps://www.bilibili.com/video/BV1TEST00001', { delay: 30 })
-  await expect(hint).toContainText('已识别')
+  const input = page.getByRole('textbox', { name: '教程链接或问题' })
+  await input.fill('我的问题还没写完')
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  await input.fill(LINK)
+  await expect(page.getByRole('list', { name: '已添加内容' })).toContainText('B 站链接')
+  await page.getByRole('button', { name: '移除B 站链接' }).click()
+  await expect(input).toBeEmpty()
+})
+
+test('home: sampling opens in a modal without resizing the composer', async ({ page }) => {
+  await new MockApi(page).install()
+  await page.goto('/')
+  const box = page.locator('.home-composer__box')
+  await expect(box).toHaveCSS('backdrop-filter', 'blur(18px)')
+  const control = box.getByRole('button', { name: /解析设置/ })
+  const before = await box.boundingBox()
+  await control.click()
+  const dialog = page.getByRole('dialog', { name: '视频解析设置' })
+  await expect(dialog).toBeVisible()
+  expect(await dialog.evaluate(element => element.matches(':modal'))).toBe(true)
+  expect(await box.boundingBox()).toEqual(before)
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+  await expect(control).toBeFocused()
 })

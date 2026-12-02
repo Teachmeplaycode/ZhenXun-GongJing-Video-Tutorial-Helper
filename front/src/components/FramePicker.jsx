@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { fmtTime, frameNo } from '../lib/format'
+import { useWindowMotion } from '../lib/window-motion'
 import { IconCheck, IconClose } from './Icons'
 import '../styles/picker.css'
 
@@ -13,7 +14,8 @@ import '../styles/picker.css'
 
 const MAX_RANGE = 10
 
-export default function FramePicker({ frames, chapters = [], selected, duration, busy = false, onToggle, onClear, onRange, onClose, embedded = false, seek = null }) {
+export default function FramePicker({ frames, chapters = [], selected, duration, busy = false, onToggle, onClear, onRange, onClose, embedded = false, seek = null, entranceOrigin = null }) {
+  const panel = useWindowMotion(embedded ? null : entranceOrigin)
   const gridRef = useRef(null)
   const [flash, setFlash] = useState(null)
   const [mode, setMode] = useState('attach')
@@ -118,5 +120,9 @@ export default function FramePicker({ frames, chapters = [], selected, duration,
     </>
   )
   if (embedded) return <div className="picker picker--embedded" aria-label="选帧">{body}</div>
-  return createPortal(<div className="picker" role="dialog" aria-modal="true" aria-label="选帧">{body}</div>, document.body)
+  return createPortal(
+    <div className="picker-overlay">
+      <div ref={panel} className="picker" role="dialog" aria-modal="true" aria-label="选帧">{body}</div>
+    </div>, document.body,
+  )
 }

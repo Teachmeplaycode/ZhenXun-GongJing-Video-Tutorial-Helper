@@ -10,8 +10,6 @@
 .app--idle .layer--ui { padding: 0; }
 .app--idle .layer--sculpture { inset: 0; }
 .magazine-hero { position: absolute; left: clamp(28px, 3.8vw, 56px); top: clamp(72px, 13vh, 128px); width: min(480px, 42%); }
-.magazine-hero__gloss { display: flex; align-items: center; gap: var(--sp-8); margin: 0 0 var(--sp-12); font-family: var(--font-mono); font-size: var(--fs-mono); color: var(--text-secondary); }
-.magazine-hero__tag { padding: var(--sp-2) var(--sp-6); border: 1px solid var(--border-strong); border-radius: var(--radius-xs); font-size: 11px; letter-spacing: 0.1em; }
 /* Display wordmark; it may run past the column and over the model on purpose. */
 .magazine-hero__brand { margin: 0 0 var(--sp-24); white-space: nowrap; font-family: var(--font-display); font-size: clamp(60px, 6.8vw, 108px); font-weight: 700; letter-spacing: -0.04em; line-height: 1; }
 .magazine-hero__title { display: flex; flex-wrap: wrap; column-gap: 0.4em; margin: 0 0 var(--sp-16); font-size: clamp(26px, 2.2vw, 32px); font-weight: 600; letter-spacing: -0.03em; line-height: 1.3; }
@@ -182,11 +180,9 @@
   .ornament-dots--top { top: 0; right: 4%; width: var(--sp-40); height: var(--sp-24); }
 }
 
-/* Wordmark: 帧寻 and "GongJ!ng?" in the display face, punctuation in the active accent. Stacked on
-   the homepage (English under the Chinese), side by side in the top bar. */
+/* 帧寻 and FrameSeek share a baseline on the homepage and in the top bar. */
 .wordmark { display: inline-flex; align-items: baseline; gap: 0.4em; }
 .wordmark__en { display: inline-flex; align-items: baseline; }
-/* Homepage: 帧寻 and GongJ!ng? on one line, the English smaller on the same baseline. */
 .magazine-hero__brand .wordmark { gap: 0.28em; }
 .magazine-hero__brand .wordmark__en { font-size: 0.5em; letter-spacing: -0.03em; }
 /* Fine matte grain stays inside the first character, over a yellow-to-green gradient. */
@@ -214,18 +210,7 @@
 /* The homepage title ends in an accent dot instead of a full stop. */
 .magazine-hero__title > span:last-child::after { content: "."; color: var(--accent-active-dim); }
 .brand__name.wordmark .wordmark__en { opacity: 0.72; }
-.wordmark__mark, .wordmark__end { color: var(--accent-active); }
-.wordmark__end { display: inline-grid; }
-.wordmark__q, .wordmark__x { grid-area: 1 / 1; }
-.wordmark__x { visibility: hidden; }
-.wordmark.is-confirmed .wordmark__q { visibility: hidden; }
-.wordmark.is-confirmed .wordmark__x { visibility: visible; }
-/* For a frame of each model glitch the question flips to an answer. */
-.app:has(.sculpture:not([data-glitch="off"])) .magazine-hero__brand .wordmark__q { visibility: hidden; }
-.app:has(.sculpture:not([data-glitch="off"])) .magazine-hero__brand .wordmark__x { visibility: visible; }
 .brand__name.wordmark { font-family: var(--font-display); font-size: 15px; font-weight: 700; letter-spacing: -0.02em; }
-/* Small sizes need the deeper lime to stay legible on the light canvas. */
-.brand__name.wordmark .wordmark__mark, .brand__name.wordmark .wordmark__end { color: var(--accent-active-dim); }
 
 /* Link-or-file field inside the import slide. */
 .import-control__field { display: flex; flex: 1; min-width: 0; align-items: center; gap: var(--sp-8); padding: var(--sp-4) var(--sp-8) var(--sp-4) var(--sp-4); }
@@ -275,8 +260,9 @@
 
 /* ---------- saved sessions: top-bar drawer + homepage list ---------- */
 .app--idle .topbar__right { display: flex; margin-left: auto; }
-.app--idle .topbar__right > :not(.btn--history):not(.btn--accounts):not(.more-menu) { display: none; }
-.btn--history, .btn--accounts { gap: var(--sp-6); min-height: 28px; white-space: nowrap; }
+.app--idle .topbar__right > :not(:is(.btn--demo, .btn--history, .btn--accounts, .more-menu)) { display: none; }
+.btn--demo, .btn--history, .btn--accounts { gap: var(--sp-6); min-height: 28px; white-space: nowrap; }
+.btn--demo { color: var(--text-primary); text-decoration: none; }
 
 .history { position: fixed; inset: 0; z-index: 40; pointer-events: none; }
 .history[data-open] { pointer-events: auto; }
@@ -364,6 +350,9 @@
   .app { padding: var(--sp-8) var(--sp-12) var(--sp-12); }
   .topbar__right { gap: var(--sp-6); margin-left: auto; }
   .topbar__right .btn { font-size: 0; gap: 0; padding: 0 var(--sp-8); min-height: 32px; } /* labels stay for screen readers */
+  .topbar__right .btn--demo { font-size: var(--fs-caption); gap: var(--sp-4); }
+  .topbar__right .btn--more { min-width: 32px; justify-content: center; }
+  .topbar__right .btn--more > span { font-size: var(--fs-body-sm); line-height: 1; }
   .stepper { order: 3; width: 100%; justify-content: center; }
   .layer--chat { padding: var(--sp-12) var(--sp-8) var(--sp-8); }
   .msg .avatar { display: none; }
@@ -427,20 +416,11 @@
 .import-usage__option { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border: var(--border-hairline); border-radius: 10px; background: transparent; color: var(--text-secondary); text-align: left; cursor: pointer; }
 .import-usage__option strong { color: var(--text-primary); font-size: 14px; font-weight: 600; }
 .import-usage__option span { font-size: 12px; line-height: 1.35; }
-.import-usage__option[aria-checked="true"] { border-color: var(--text-primary); background: var(--accent-active); }
-.import-usage__option[aria-checked="true"] span { color: var(--text-on-accent, #1A1A1A); }
+.import-usage__option[aria-checked="true"] { border-color: var(--text-primary); background: var(--accent-active); color: var(--text-on-accent); }
+.import-usage__option[aria-checked="true"] strong { color: inherit; }
 .import-usage__option:focus-visible { outline: 2px solid var(--text-primary); outline-offset: 2px; }
 @media (max-width: 520px) { .import-usage { padding: 10px 12px 2px; } .import-usage__option { align-items: center; padding: 8px 4px; text-align: center; } .import-usage__option strong { font-size: 13px; } .import-usage__option span { display: none; } }
 .import-control__links { width: 100%; min-height: 72px; resize: vertical; font: inherit; line-height: 1.5; }
-.compare-check { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; font-size: 13px; }
-.compare-check ol { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0; list-style: none; }
-.compare-check li { display: flex; gap: 8px; align-items: baseline; color: var(--text-secondary); }
-.compare-check li[data-ok] { color: var(--text-primary); }
-.compare-check__label { flex: none; padding: 0 5px; border: var(--border-hairline); border-radius: 4px; }
-.compare-check__verdict { margin: 2px 0 0; padding: 6px 10px; border-radius: 8px; border: var(--border-hairline); }
-.compare-check__verdict[data-same="yes"] { border-color: var(--accent-success); }
-.compare-check__verdict[data-same="no"] { border-color: var(--accent-error); color: var(--accent-error); }
-.compare-check__actions { display: flex; gap: 8px; }
 
 .import-tabs { display: flex; align-items: center; gap: var(--sp-24); padding: 0 var(--sp-24); border-bottom: var(--border-hairline); }
 .import-tabs > button { display: inline-flex; align-items: center; gap: var(--sp-8); min-height: 56px; padding: var(--sp-4) 0; border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; background: none; color: var(--text-secondary); font-size: var(--fs-body-sm); cursor: pointer; }
@@ -566,16 +546,7 @@
   .app--idle .recent .session-item__row { align-items: flex-start; gap: var(--sp-8); }
 }
 
-/* Keep disclosures mounted so opening, closing and rapid reversals interpolate in place. */
-.import-disclosure {
-  display: grid; grid-template-rows: 0fr; opacity: 0;
-  transition: grid-template-rows var(--dur-short) var(--ease-enter), opacity var(--dur-micro) var(--ease-enter);
-}
-.import-disclosure[data-open] { grid-template-rows: 1fr; opacity: 1; }
-.import-disclosure__clip { min-height: 0; overflow: hidden; }
-@media (prefers-reduced-motion: reduce) {
-  .import-disclosure { transition: none; }
-}
+
 
 /* Small homepage companion: the original sculpture and import layout stay in place. */
 .home-companion {
@@ -603,7 +574,7 @@
   .home-companion__caption { display: none; }
 }
 
-/* Homepage visual preference (更多 → 首页动效): 3D retains the corner companion; snake-only uses a hero. */
+/* The narrow homepage uses a centered mascot in the main reading column. */
 .app--snake-home .layer--sculpture { display: none; }
 .app--snake-home .home-intro, .app--snake-home .import-entry { position: relative; z-index: 1; }
 .home-companion--hero {
@@ -618,7 +589,6 @@
   .app--snake-home .import-entry { order: 2; width: 100%; margin-top: 0; }
 }
 @media (max-width: 760px) {
-  .home-visual-toggle { display: none; }
   .home-companion--hero { width: clamp(156px, 45vw, 200px); margin: 0 auto; }
   .home-companion--hero .home-companion__caption { display: none; }
 }
@@ -631,6 +601,7 @@
   .app:not(.app--idle) .stepper { display: none; }
 
   .evidence-badge { top: var(--sp-2); left: var(--sp-2); right: auto; padding: 4px; gap: 0; font-size: 0; }
+  .evidence-badge[data-state="original"] { display: none; }
   .evidence-badge > :not(.evidence-badge__dot) { display: none; }
 
   .bench[data-open] { width: 100vw; }

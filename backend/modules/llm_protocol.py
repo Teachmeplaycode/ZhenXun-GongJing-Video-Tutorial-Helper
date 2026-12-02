@@ -1,0 +1,45 @@
+"""Provider presets and endpoint normalization shared by the client and the settings form."""
+from urllib.parse import parse_qsl, urlsplit, urlunsplit
+
+PRESETS = {
+    "deepseek": ("DeepSeek", "https://api.deepseek.com", "deepseek-flash"),
+    "openai": ("OpenAI", "https://api.openai.com/v1", "gpt-4.1-mini"),
+    "dashscope": ("阿里百炼（中国内地）", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus"),
+    "zhipu": ("智谱", "https://open.bigmodel.cn/api/paas/v4", "glm-4-flash"),
+    "moonshot": ("Moonshot", "https://api.moonshot.cn/v1", "moonshot-v1-8k"),
+    "volcengine": ("火山方舟", "https://ark.cn-beijing.volces.com/api/v3", ""),
+    "siliconflow": ("SiliconFlow", "https://api.siliconflow.cn/v1", ""),
+    "openrouter": ("OpenRouter", "https://openrouter.ai/api/v1", ""),
+    "vllm": ("本机 vLLM", "http://localhost:8000/v1", ""),
+    "lmstudio": ("本机 LM Studio", "http://localhost:1234/v1", ""),
+    "custom": ("自定义", "", ""),
+}
+KEYLESS = {"vllm", "lmstudio"}
+LEGACY_BASE = PRESETS["deepseek"][1]
+
+
+def preset_name(env: dict[str, str], prefix: str = "LLM") -> str:
+    explicit = env.get(f"{prefix}_PRESET", "").strip().lower()
+    if explicit:
+        return explicit
+    provider = env.get(f"{prefix}_PROVIDER", "").strip().lower()
+    return "deepseek" if prefix == "LLM" and provider in ("", "deepseek") else "custom"
+
+
+def endpoint_parts(raw: str, *, allow_api_version: bool = False) -> tuple[str, dict[str, str]]:
+    """Return a safe root and URL parameters. An API version is the only supported query value."""
+    from re import fullmatch
+
+    url = urlsplit(raw.strip())
+    if (url.scheme not in {"http", "https"} or not url.hostname or url.username is not None
+            or url.password is not None or url.fragment or any(c.isspace() for c in raw)):
+        raise ValueError("invalid endpoint")
+    _ = url.port
+    query = parse_qsl(url.query, keep_blank_values=True, strict_parsing=True)
+    if query and (not allow_api_version or len(query) != 1 or query[0][0] != "api-version"
+                  or not fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}(?:-preview)?", query[0][1])):
+        raise ValueError("invalid endpoint query")
+    path = url.path.rstrip("/")
+    if path.endswith("/chat/completions"):
+        path = path.removesuffix("/chat/completions")
+    return urlunsplit((url.scheme, url.netloc, path, "", "")), dict(query)

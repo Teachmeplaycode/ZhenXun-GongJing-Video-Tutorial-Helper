@@ -180,7 +180,15 @@ def test_incremental_ocr_is_marked_partial_and_sampled(ready_job):
     ready_job.screentext.status = "running"
     ready_job.screentext.segments = [Caption(0, 12, "首批画面文字", "middle")]
     client = Client()
-    events = collect(ready_job, client, "概括课程内容")
+    async def go():
+        events = []
+        async for event in run.run_agent(ready_job, client, "概括课程内容"):
+            events.append(event)
+            if event["type"] == "assistant.observation.completed":
+                ready_job.screentext.status = "done"
+                ready_job.emit({"type": "screentext", "status": "done"})
+        return events
+    events = asyncio.run(go())
     body = str(client.calls[0]["messages"])
     assert "首批画面文字" in body and "资料仍在补充" in body
     assert "未采样" in body and "每秒识别" not in body

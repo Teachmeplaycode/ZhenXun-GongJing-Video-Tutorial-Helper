@@ -5,12 +5,14 @@ import { createPortal } from 'react-dom'
 import { IconBook, IconClose } from './Icons'
 import { exportSessionUrl, getSession } from '../api/client'
 import { exportItems, withSavedIds } from '../lib/conversationTurns'
+import { captureWindowOrigin, useWindowMotion } from '../lib/window-motion'
 export { exportItems } from '../lib/conversationTurns'
 import '../styles/export.css'
 
 /** Pick the turns and the format, then download the Markdown bundle or open the PDF print page. */
-export default function ExportDialog({ sessionId, messages, onClose }) {
+export default function ExportDialog({ sessionId, messages, onClose, entranceOrigin = null }) {
   useEscape(onClose)
+  const panelRef = useWindowMotion(entranceOrigin)
   const [saved, setSaved] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -45,7 +47,7 @@ export default function ExportDialog({ sessionId, messages, onClose }) {
     return next
   })
 
-  const [preview, setPreview] = useState(null) // the print page's address while previewing
+  const [preview, setPreview] = useState(null)
   const exportUrl = (format) => {
     const ids = chosen.flatMap((it) => it.ids)
     return exportSessionUrl(sessionId, { format, ids })
@@ -101,7 +103,7 @@ export default function ExportDialog({ sessionId, messages, onClose }) {
 
   return createPortal(
     <div className="overlay" onClick={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="export-dialog" role="dialog" aria-label="导出笔记">
+      <div ref={panelRef} className="export-dialog" role="dialog" aria-label="导出笔记">
         <header className="export-dialog__head">
           <strong><IconBook size={14} /> 导出笔记</strong>
           <button type="button" className="icon-btn" onClick={onClose} aria-label="关闭"><IconClose size={14} /></button>
@@ -138,13 +140,14 @@ export default function ExportDialog({ sessionId, messages, onClose }) {
         </div>
         <footer className="export-dialog__actions">
           <button type="button" className="btn btn--ghost" onClick={onClose}>取消</button>
-          <button type="button" className="btn btn--ghost" disabled={!canExport} onClick={() => setPreview(exportUrl('pdf'))}>预览</button>
+          <button type="button" className="btn btn--ghost" disabled={!canExport}
+            onClick={(event) => setPreview({ src: exportUrl('pdf'), entranceOrigin: captureWindowOrigin(event.currentTarget) })}>预览</button>
           <button type="button" className="btn btn--ghost" disabled={!canExport} onClick={downloadMarkdown}>导出 Markdown</button>
           <button type="button" className="btn btn--dark" disabled={!canExport} onClick={openPrintPage}>导出 PDF（打印页）</button>
         </footer>
       </div>
       {preview ? (
-        <PreviewDialog title="导出预览" src={preview} onClose={() => setPreview(null)}>
+        <PreviewDialog title="导出预览" src={preview.src} entranceOrigin={preview.entranceOrigin} onClose={() => setPreview(null)}>
           <button type="button" className="btn btn--ghost" onClick={() => setPreview(null)}>返回修改</button>
           <button type="button" className="btn btn--ghost" onClick={downloadMarkdown}>导出 Markdown</button>
           <button type="button" className="btn btn--dark" onClick={openPrintPage}>导出 PDF（打印页）</button>
