@@ -1815,8 +1815,11 @@ async def test_local_model(body: SettingsUpdate, request: Request, role: str = "
     saved = all_settings()
     updates = local_config.validate(body.values, body.clear)
     draft = local_config.preview(updates) if updates else saved
+    checks = {"tools"} if prefix == "LLM" else set()
+    if prefix == "VISION" or draft.get("VISION_MODE", "same").strip().lower() == "same":
+        checks.add("vision")
     try:
-        result = await llm_probe.probe(draft, saved, prefix, updates, checks={"vision", "tools"})
+        result = await llm_probe.probe(draft, saved, prefix, updates, checks=checks)
     except LLMError as exc:
         result = {"connection": {"ok": False, "code": exc.code, "message": exc.message}}
     except (ValueError, httpx.HTTPError):

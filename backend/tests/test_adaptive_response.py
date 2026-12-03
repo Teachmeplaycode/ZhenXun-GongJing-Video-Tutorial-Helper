@@ -12,6 +12,8 @@ from modules.screentext import ScreenText
 from modules.transcript import Segment, Transcript
 from tests.test_agent import make_job
 
+pytestmark = pytest.mark.usefixtures("classic_video_mode")
+
 
 @pytest.fixture
 def ready_job(tmp_path, monkeypatch):

@@ -18,7 +18,8 @@ def files(tmp_path, monkeypatch):
     monkeypatch.setattr(accounts, "ENV_FILE", env)
     monkeypatch.setattr(accounts, "ACCOUNTS_FILE", accounts_file)
     for key in ("LLM_API_KEY", "DEEPSEEK_API_KEY", "TAVILY_API_KEY", "LLM_PROVIDER", "LLM_MODEL",
-                "OLLAMA_NUM_CTX", "KEEP_UPLOADS", "PUBLIC_DEMO"):
+                "OLLAMA_NUM_CTX", "KEEP_UPLOADS", "PUBLIC_DEMO", "ASR_BACKEND", "QWEN_ASR_MODEL",
+                "QWEN_ASR_API_KEY", "GROQ_ASR_MODEL", "GROQ_ASR_API_KEY", "AGENT_MODE"):
         monkeypatch.delenv(key, raising=False)
     return env, accounts_file, local
 
@@ -148,3 +149,76 @@ def test_non_llm_change_keeps_client(files, monkeypatch):
                    json={"values": {"BROWSER": "off"}, "clear": []})
     assert r.status_code == 200
     assert app.llm is sentinel
+
+
+def test_video_mode_switch_keeps_model_roles_and_applies_to_next_run(files, monkeypatch):
+    import app
+    from modules.agent.active_run import active_mode
+
+    sentinel = object()
+    monkeypatch.setattr(app, "llm", sentinel)
+    roles = {"LLM_MODEL": "deepseek-flash", "VISION_MODE": "separate", "VISION_MODEL": "qwen3-vl-plus",
+             "ASR_BACKEND": "qwen-cloud"}
+    settings_module.write_local(roles)
+    client = _client()
+    headers = {"Origin": "http://localhost:5173"}
+    assert active_mode() == "two_stage"
+    groups = client.get("/api/settings", headers=headers).json()["groups"]
+    mode_field = next(f for group in groups for f in group["fields"] if f["name"] == "AGENT_MODE")
+    assert mode_field["default"] == "two_stage"
+
+    for mode in ("sequential", "two_stage", "classic"):
+        response = client.put("/api/settings", headers=headers, json={"values": {"AGENT_MODE": mode}})
+        assert response.status_code == 200
+        assert response.json()["values"]["AGENT_MODE"]["value"] == mode
+        assert active_mode() == mode
+        assert settings_module.read_local() == {**roles, "AGENT_MODE": mode}
+        assert app.llm is sentinel
+
+
+@pytest.mark.parametrize(("provider", "model_field", "model", "key_field"), [
+    ("qwen-cloud", "QWEN_ASR_MODEL", "qwen-audio-3.0-asr-flash", "QWEN_ASR_API_KEY"),
+    ("groq", "GROQ_ASR_MODEL", "whisper-large-v3", "GROQ_ASR_API_KEY"),
+])
+def test_asr_provider_and_secret_are_independent_of_chat(files, monkeypatch, provider, model_field, model, key_field):
+    import app
+
+    sentinel = object()
+    monkeypatch.setattr(app, "llm", sentinel)
+    client = _client()
+    headers = {"Origin": "http://localhost:5173"}
+    config = {"ASR_BACKEND": provider, model_field: model, key_field: "fixture-asr-only"}
+    response = client.put("/api/settings", headers=headers, json={"values": config})
+    assert response.status_code == 200
+    assert settings_module.read_local() == config
+    assert app.llm is sentinel
+
+    response = client.get("/api/settings", headers=headers)
+    assert config[key_field] not in response.text
+    body = response.json()
+    values = body["values"]
+    assert values["ASR_BACKEND"]["value"] == provider
+    assert values[model_field]["value"] == model
+    assert values[key_field]["configured"]
+    assert "value" not in values[key_field]
+    groups = {group["id"]: {field["name"] for field in group["fields"]} for group in body["groups"]}
+    asr_fields = {"ASR_BACKEND", model_field, key_field}
+    assert asr_fields <= groups["model"]
+    assert asr_fields.isdisjoint(groups["runtime"])
+
+
+def test_qwen_preset_available_for_both_roles_with_deepseek_text_default(files):
+    from modules.llm import LLMConfig
+
+    body = _client().get("/api/settings", headers={"Origin": "http://localhost:5173"}).json()
+    fields = {field["name"]: field for group in body["groups"] for field in group["fields"]}
+    assert fields["LLM_PRESET"]["default"] == "deepseek"
+    assert fields["LLM_PRESET"]["presets"]["deepseek"]["model"] == "deepseek-flash"
+    for role in ("LLM", "VISION"):
+        profile = fields[f"{role}_PRESET"]["presets"]["qwen"]
+        assert profile == {"url": "https://maas.qianwenaiapi.com/compatible-mode/v1", "model": "qwen3-vl-plus"}
+        config = LLMConfig.from_env({f"{role}_PRESET": "qwen", f"{role}_MODEL": profile["model"],
+                                     f"{role}_API_KEY": "fixture-qwen-only"}, prefix=role)
+        assert (config.base_url, config.model, config.preset) == (profile["url"], profile["model"], "qwen")
+    default_text = LLMConfig.from_env({"DEEPSEEK_API_KEY": "fixture-deepseek-only"})
+    assert (default_text.base_url, default_text.model) == ("https://api.deepseek.com", "deepseek-flash")

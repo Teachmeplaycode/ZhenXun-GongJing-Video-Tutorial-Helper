@@ -27,7 +27,7 @@ from pathlib import Path
 from modules.frames import FrameJob, cuts
 from modules.frames import images as picture_sets
 from modules.llm import ChatClient, LLMError, OllamaClient, Usage, assistant_message, exact, tool_message
-from modules.settings import settings
+from modules.settings import settings, video_agent_mode
 
 from . import progressive
 from .active_tools import ACTIVE_TRACE_NAMES, ActiveVideoTools, default_step_duration
@@ -147,12 +147,7 @@ class TransientVisualTurn:
 
 def active_mode() -> str:
     """Return 'classic' | 'sequential' | 'two_stage'."""
-    raw = (settings().get("AGENT_MODE") or "classic").strip().lower()
-    if raw in ("sequential", "online", "stage1"):
-        return "sequential"
-    if raw in ("two_stage", "twostage", "active", "blind_review"):
-        return "two_stage"
-    return "classic"
+    return video_agent_mode(settings())
 
 
 def stream_cot_enabled() -> bool:
@@ -566,6 +561,7 @@ async def run_active_agent(
     framed: list[tuple[float, float]] | None = None,
     images: list | None = None,
     command: str | None = None,
+    routing_usage: dict | None = None,
 ) -> AsyncGenerator[dict, None]:
     """Execute Online Sequential ReAct Perception (+ Offline Holistic Full-Video Review when `mode == 'two_stage'`)."""
     from .run import (
@@ -642,6 +638,9 @@ async def run_active_agent(
             usage_complete["completion"] = False
         else:
             completion_tokens += completion
+
+    if routing_usage is not None:
+        add_usage(routing_usage.get("prompt_tokens"), routing_usage.get("completion_tokens"))
 
     def total_usage():
         return {
@@ -1068,7 +1067,7 @@ async def run_active_agent(
     if progressive.Material.from_job(job).waiting:
         reading = progressive.Reading()
         async with aclosing(progressive.read_video(
-            job, client, reading, lambda _: None, base_tools, image_message, [],
+            job, client, reading, lambda _: None, base_tools, image_message, lambda: [],
         )) as events:
             async for event in events:
                 yield event

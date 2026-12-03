@@ -667,7 +667,14 @@ def test_stop_active_parallel_vision_closes_inflight_batch(tmp_path: Path, monke
 
 
 def test_two_stage_holistic_review_live_observations_and_isolation(tmp_path: Path, monkeypatch):
-    monkeypatch.setenv("AGENT_MODE", "two_stage")
+    from modules.agent import intent
+
+    async def classify(*args, **kwargs):
+        return intent.Intent("tutorial", None, {}, "测试分类",
+                             usage={"prompt_tokens": 19, "completion_tokens": 3})
+
+    monkeypatch.setattr(intent, "classify", classify)
+    monkeypatch.delenv("AGENT_MODE", raising=False)
     monkeypatch.setenv("ACTIVE_STREAM_COT", "on")
     job = make_video_job(tmp_path, duration=9.0, n_slots=6)
     cuts.save(job.root, "done", [3.0, 6.0])
@@ -719,6 +726,8 @@ def test_two_stage_holistic_review_live_observations_and_isolation(tmp_path: Pat
                                             history=history, web=False, papers=False), job))
 
     assert events[-1]["type"] == "run.completed"
+    assert events[-1]["usage"]["prompt"] == 859
+    assert events[-1]["usage"]["completion"] == 113
     state_summary = events[-1]["agent_state"]
     assert state_summary["stages_agreed"] is True
 

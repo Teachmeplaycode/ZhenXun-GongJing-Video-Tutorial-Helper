@@ -10,6 +10,8 @@ from modules.llm import ChatClient, LLMConfig, LLMError
 from modules.llm.client import read_env_file, read_key_file
 from modules.video_source import ResolvedVideo, Stream
 
+pytestmark = pytest.mark.usefixtures("classic_video_mode")
+
 
 def make_job(tmp_path, statuses):
     v = ResolvedVideo("test", "v1", "https://x/v1", "标题", 100.0, [Stream("https://a", {}, "s")], description="简介")

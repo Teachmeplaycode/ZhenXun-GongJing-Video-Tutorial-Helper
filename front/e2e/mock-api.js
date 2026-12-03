@@ -130,33 +130,63 @@ export function lectureNote() {
   }
 }
 
+const QWEN_PROVIDER = { value: 'qwen', label: '千问 AI 平台（按量）' }
+const QWEN_PROFILE = { url: 'https://maas.qianwenaiapi.com/compatible-mode/v1', model: 'qwen3-vl-plus' }
 const SETTINGS_GROUPS = [
   { id: 'model', label: '模型与 API', fields: [
     { name: 'LLM_PROVIDER', label: '模型服务', type: 'select', options: [{ value: 'deepseek', label: 'DeepSeek / OpenAI 兼容' }, { value: 'openai', label: 'OpenAI 兼容' }, { value: 'ollama', label: '本地 Ollama' }], default: 'deepseek', hint: 'OpenAI 兼容的云端服务，或本机的 Ollama。' },
     { name: 'LLM_PRESET', label: '文本模型服务预设', type: 'select', default: 'deepseek',
-      options: [{ value: 'deepseek', label: 'DeepSeek' }, { value: 'openai', label: 'OpenAI' }],
-      presets: { deepseek: { url: 'https://api.deepseek.com', model: 'deepseek-flash' }, openai: { url: 'https://api.openai.com/v1' } } },
+      options: [{ value: 'deepseek', label: 'DeepSeek' }, QWEN_PROVIDER, { value: 'openai', label: 'OpenAI' }],
+      presets: { deepseek: { url: 'https://api.deepseek.com', model: 'deepseek-flash' }, qwen: QWEN_PROFILE, openai: { url: 'https://api.openai.com/v1', model: 'gpt-4.1-mini' } } },
     { name: 'LLM_BASE_URL', label: '服务地址', type: 'url', hint: 'DeepSeek 默认 https://api.deepseek.com；Ollama 默认 http://localhost:11434。' },
     { name: 'LLM_MODEL', label: '模型名', type: 'text', hint: 'DeepSeek 用 deepseek-flash；Ollama 用 qwen3.5:9b（需支持图片）。' },
     { name: 'LLM_API_KEY', label: 'API Key', type: 'secret', aliases: ['DEEPSEEK_API_KEY'], hint: 'Ollama 不需要。留空保留原值，点「清除」删除。' },
     { name: 'VISION_MODE', label: '视觉模式', type: 'select', default: 'same',
       options: [{ value: 'same', label: '与文本模型相同' }, { value: 'separate', label: '独立视觉模型' }, { value: 'off', label: '仅文字' }] },
+    { name: 'VISION_PROVIDER', label: '视觉模型协议', type: 'select', default: 'openai',
+      options: [{ value: 'openai', label: 'OpenAI 兼容' }, { value: 'ollama', label: '本地 Ollama' }] },
     { name: 'VISION_PRESET', label: '视觉模型服务预设', type: 'select', default: 'custom',
-      options: [{ value: 'custom', label: '自定义' }, { value: 'openai', label: 'OpenAI' }],
-      presets: { custom: { url: '', model: '' }, openai: { url: 'https://api.openai.com/v1' } } },
+      options: [{ value: 'custom', label: '自定义' }, QWEN_PROVIDER, { value: 'openai', label: 'OpenAI' }],
+      presets: { custom: { url: '', model: '' }, qwen: QWEN_PROFILE, openai: { url: 'https://api.openai.com/v1', model: 'gpt-4.1-mini' } } },
     { name: 'VISION_BASE_URL', label: '视觉服务地址', type: 'url' },
     { name: 'VISION_MODEL', label: '视觉模型名', type: 'text' },
     { name: 'VISION_API_KEY', label: '视觉 API Key', type: 'secret' },
+    { name: 'VISION_REUSE_KEY', label: '复用文本密钥', type: 'select', default: 'off',
+      options: [{ value: 'off', label: '关闭' }, { value: 'on', label: '同服务复用' }] },
     { name: 'LLM_CAPABILITIES', label: '文本模型能力测试结果', type: 'text', internal: true },
     { name: 'VISION_CAPABILITIES', label: '视觉模型能力测试结果', type: 'text', internal: true },
     { name: 'TAVILY_API_KEY', label: 'Tavily Key', type: 'secret', hint: '联网搜索备用（tavily.com）。' },
     { name: 'OPENALEX_API_KEY', label: 'OpenAlex Key', type: 'secret', hint: '论文检索，带 key 约 1000 次/天。' },
     { name: 'CN_PROXY', label: '国内代理', type: 'url', hint: '小红书、视频号等需要国内 IP 的平台走这个代理。' },
+    { name: 'ASR_BACKEND', label: '语音转写', type: 'select', default: 'auto', options: [
+      { value: 'auto', label: '本机自动' },
+      { value: 'mlx', label: 'MLX Whisper（Mac）' },
+      { value: 'faster-whisper', label: 'Faster Whisper（本机 CPU）' },
+      { value: 'paraformer', label: 'Paraformer（云端）' },
+      { value: 'qwen-cloud', label: '千问 ASR（云端）' },
+      { value: 'groq', label: 'Groq（云端）' },
+    ] },
+    { name: 'QWEN_ASR_MODEL', label: '千问 ASR 模型', type: 'select', default: 'qwen-audio-3.1-asr-flash', options: [
+      { value: 'qwen-audio-3.1-asr-flash', label: 'qwen-audio-3.1-asr-flash' },
+      { value: 'qwen-audio-3.0-asr-flash', label: 'qwen-audio-3.0-asr-flash' },
+    ] },
+    { name: 'QWEN_ASR_API_KEY', label: '千问 ASR API Key', type: 'secret', hint: '留空时可复用同一千问 AI 平台的文本或独立视觉 API Key。' },
+    { name: 'DASHSCOPE_API_KEY', label: 'Paraformer API Key', type: 'secret' },
+    { name: 'GROQ_ASR_MODEL', label: 'Groq ASR 模型', type: 'select', default: 'whisper-large-v3-turbo', options: [
+      { value: 'whisper-large-v3-turbo', label: 'whisper-large-v3-turbo' },
+      { value: 'whisper-large-v3', label: 'whisper-large-v3' },
+    ] },
+    { name: 'GROQ_ASR_API_KEY', label: 'Groq ASR API Key', type: 'secret' },
   ] },
   { id: 'runtime', label: '本地运行', fields: [
     { name: 'OLLAMA_NUM_CTX', label: 'Ollama 上下文长度', type: 'number', default: '65536', hint: 'Ollama 的上下文窗口。' },
     { name: 'LLM_FIRST_TOKEN_TIMEOUT', label: '首字超时（秒）', type: 'number', hint: '等第一个字的最长时间。' },
     { name: 'LLM_TEMPERATURE', label: '采样温度', type: 'number', hint: '默认 0.3。' },
+    { name: 'AGENT_MODE', label: '视频推理架构', type: 'select', default: 'two_stage', options: [
+      { value: 'classic', label: '渐进观看' },
+      { value: 'sequential', label: '顺序增量观看' },
+      { value: 'two_stage', label: '顺序增量观看 + 独立复核（默认）' },
+    ] },
     { name: 'DECISION', label: '决策模块', type: 'select', options: [{ value: 'on', label: '开启' }, { value: 'off', label: '关闭' }], hint: '过滤搜索结果、拦截注入。' },
     { name: 'BROWSER', label: '浏览器操作', type: 'select', options: [{ value: 'on', label: '需要时启动' }, { value: 'off', label: '关闭' }], hint: '扫码登录和部分平台解析要用无头浏览器。' },
   ] },
@@ -191,6 +221,12 @@ export class MockApi {
       TAVILY_API_KEY: { configured: false, source: null, overridden_by_env: false },
       OPENALEX_API_KEY: { configured: false, source: null, overridden_by_env: false },
       CN_PROXY: { value: '', source: null, overridden_by_env: false },
+      ASR_BACKEND: { value: '', source: null, overridden_by_env: false },
+      QWEN_ASR_MODEL: { value: '', source: null, overridden_by_env: false },
+      QWEN_ASR_API_KEY: { configured: false, source: null, overridden_by_env: false },
+      DASHSCOPE_API_KEY: { configured: false, source: null, overridden_by_env: false },
+      GROQ_ASR_MODEL: { value: '', source: null, overridden_by_env: false },
+      GROQ_ASR_API_KEY: { configured: false, source: null, overridden_by_env: false },
       OLLAMA_NUM_CTX: { value: '65536', source: null, overridden_by_env: false },
       LLM_FIRST_TOKEN_TIMEOUT: { value: '', source: null, overridden_by_env: false },
       LLM_TEMPERATURE: { value: '', source: null, overridden_by_env: false },
@@ -549,8 +585,12 @@ export class MockApi {
       return json({ models: ['test-compatible-model'] })
     }
     if (path === '/api/settings/llm/test') {
-      return json({ checks: { connection: { ok: true, message: '连接正常' }, vision: { ok: true, message: '通过' } },
-        capabilities: 'vision=1' })
+      const role = url.searchParams.get('role') || 'text'
+      const mode = body.values?.VISION_MODE || this.settingsValues.VISION_MODE?.value || 'same'
+      const checks = { connection: { ok: true, message: '连接正常' } }
+      if (role === 'vision' || mode === 'same') checks.vision = { ok: true, message: '通过' }
+      if (role === 'text') checks.tools = { ok: true, message: '通过' }
+      return json({ checks, capabilities: Object.keys(checks).filter((name) => name !== 'connection').map((name) => name + '=1').join(',') })
     }
     if (path === '/api/settings' && req.method() === 'GET') {
       return json({ groups: this.publicDemo ? [] : SETTINGS_GROUPS, values: this.publicDemo ? {} : this.settingsValues, public: this.publicDemo, readonly: this.publicDemo })

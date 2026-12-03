@@ -60,6 +60,21 @@ def settings() -> dict[str, str]:
             **os.environ, **(overlay.get() or {})}
 
 
+DEFAULT_AGENT_MODE = "two_stage"
+
+
+def video_agent_mode(config: dict[str, str] | None = None) -> str:
+    """Resolve the same mode for settings, frame sampling and video questions."""
+    if config is None:
+        config = settings()
+    mode = config.get("AGENT_MODE", "").strip().lower() or DEFAULT_AGENT_MODE
+    if mode in ("sequential", "online", "stage1"):
+        return "sequential"
+    if mode in ("two_stage", "twostage", "active", "blind_review"):
+        return "two_stage"
+    return "classic"
+
+
 def settings_int(name: str, default: int, *, minimum: int, config: dict[str, str] | None = None) -> int:
     if config is None:
         config = settings()
@@ -167,6 +182,26 @@ SETTINGS_GROUPS: list[dict] = [
         *_model_fields("VISION"),
         {"name": "VISION_REUSE_KEY", "label": "复用文本密钥", "type": "select", "default": "off",
          "options": [{"value": "off", "label": "关闭"}, {"value": "on", "label": "同服务复用"}]},
+        {"name": "ASR_BACKEND", "label": "语音转写", "type": "select", "default": "auto",
+         "options": [{"value": "auto", "label": "本机自动"},
+                     {"value": "mlx", "label": "MLX Whisper（本机）"},
+                     {"value": "faster-whisper", "label": "Faster Whisper（本机）"},
+                     {"value": "paraformer", "label": "Paraformer（云端）"},
+                     {"value": "qwen-cloud", "label": "千问 ASR（云端）"},
+                     {"value": "groq", "label": "Groq Whisper（云端）"}],
+         "hint": "保存后，下一次解析会使用所选转写服务。"},
+        {"name": "QWEN_ASR_MODEL", "label": "千问 ASR 模型", "type": "select", "default": "qwen-audio-3.1-asr-flash",
+         "options": [{"value": "qwen-audio-3.1-asr-flash", "label": "qwen-audio-3.1-asr-flash"},
+                     {"value": "qwen-audio-3.0-asr-flash", "label": "qwen-audio-3.0-asr-flash"}]},
+        {"name": "QWEN_ASR_API_KEY", "label": "千问 ASR API Key", "type": "secret",
+         "hint": "留空保留已保存的密钥。未配置时，可复用同一千问 AI 平台的文本或独立视觉 API Key。"},
+        {"name": "DASHSCOPE_API_KEY", "label": "Paraformer API Key", "type": "secret",
+         "aliases": ["Paraformer", "PARAFORMER_API_KEY"]},
+        {"name": "GROQ_ASR_MODEL", "label": "Groq ASR 模型", "type": "select", "default": "whisper-large-v3-turbo",
+         "options": [{"value": "whisper-large-v3-turbo", "label": "whisper-large-v3-turbo"},
+                     {"value": "whisper-large-v3", "label": "whisper-large-v3"}]},
+        {"name": "GROQ_ASR_API_KEY", "label": "Groq ASR API Key", "type": "secret",
+         "hint": "填写 Groq 的语音转写 API Key，留空保留已保存的密钥。"},
         {"name": "TAVILY_API_KEY", "label": "Tavily Key", "type": "secret",
          "hint": "联网搜索备用（tavily.com）。"},
         {"name": "OPENALEX_API_KEY", "label": "OpenAlex Key", "type": "secret",
@@ -181,13 +216,14 @@ SETTINGS_GROUPS: list[dict] = [
          "hint": "等第一个字的最长时间；Ollama 默认 300，云端默认 90。"},
         {"name": "LLM_TEMPERATURE", "label": "采样温度", "type": "number", "min": 0, "max": 2, "step": 0.1,
          "hint": "默认 0.3；基准测试用 0 让两次结果更接近。"},
-        {"name": "AGENT_MODE", "label": "视频推理架构", "type": "select", "default": "classic",
+        {"name": "AGENT_MODE", "label": "视频推理架构", "type": "select", "default": DEFAULT_AGENT_MODE,
          "options": [
-             {"value": "classic", "label": "经典全局抽帧（默认）"},
-             {"value": "sequential", "label": "顺序增量观看（Online Pass）"},
-             {"value": "two_stage", "label": "顺序增量 + 两阶段盲审裁决"},
+             {"value": "classic", "label": "渐进观看"},
+             {"value": "sequential", "label": "顺序增量观看"},
+             {"value": "two_stage", "label": "顺序增量观看 + 独立复核（默认）"},
          ],
-         "hint": "切换单轮全局抽帧、按时间轴增量记忆观看，或带防锚定盲审与冲突复核的两阶段模式。"},
+         "hint": "保存后对下一次问答生效。顺序模式沿时间轴分段看，独立复核会再核对一遍全片。"
+                 "顺序模式需要开启视觉，并使用支持工具调用的文本模型。"},
         {"name": "DECISION", "label": "本机决策模型", "type": "select", "default": "on",
          "options": [{"value": "on", "label": "开启"}, {"value": "off", "label": "关闭"}],
          "hint": "过滤搜索结果、拦截注入、判断是否查资料；关闭后退回简单规则。"},

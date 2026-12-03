@@ -26,7 +26,8 @@ export function modelService(prefix, form, fields, savedValues = {}) {
 }
 
 function ProviderMark({ id }) {
-  const url = marks[`../assets/providers/${id}.svg`]
+  const mark = id === 'qwen' ? 'dashscope' : id
+  const url = marks[`../assets/providers/${mark}.svg`]
   return (
     <span className="settings-provider__mark" aria-hidden="true">
       {!url ? <IconLink size={18} /> : MONOCHROME.has(id) ? (

@@ -84,7 +84,7 @@ def sequential_first(slots: list["Slot"]) -> list[int]:
 def use_sequential_sampling(explicit: bool | None = None) -> bool:
     if explicit is not None:
         return explicit
-    from ..settings import settings
+    from ..settings import settings, video_agent_mode
 
     env = settings()
     order_pref = env.get("FRAME_SAMPLING_ORDER", "").strip().lower()
@@ -92,8 +92,7 @@ def use_sequential_sampling(explicit: bool | None = None) -> bool:
         return True
     if order_pref in ("coarse", "coarse_first", "binary"):
         return False
-    mode = env.get("AGENT_MODE", "classic").strip().lower()
-    return mode in ("sequential", "online", "stage1", "two_stage", "twostage", "active", "blind_review")
+    return video_agent_mode(env) != "classic"
 
 
 @dataclass
@@ -209,10 +208,11 @@ class FrameJob:
     # ---- sampling -----------------------------------------------------------------------
     async def run(self, indexes: list[int] | None = None, *, sequential: bool | None = None) -> None:
         targets = set(indexes) if indexes is not None else {s.index for s in self.slots}
-        base_order = sequential_first(self.slots) if use_sequential_sampling(sequential) else coarse_first(len(self.slots))
+        sequential = use_sequential_sampling(sequential)
+        base_order = sequential_first(self.slots) if sequential else coarse_first(len(self.slots))
         order = [i for i in base_order if i in targets]
         self.running = True
-        self.emit({"type": "started", "indexes": order, "order": "sequential" if use_sequential_sampling(sequential) else "coarse_first"})
+        self.emit({"type": "started", "indexes": order, "order": "sequential" if sequential else "coarse_first"})
         sem = asyncio.Semaphore(self.concurrency)
 
         async def one(i: int) -> None:
