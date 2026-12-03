@@ -215,7 +215,7 @@ export default function MessageBubble({ message, onStop, onTime = null, duration
               onTime={part.evidence ? onTime : null} duration={duration} pictures={pictures} evidence={part.evidence} />
             {part.frames?.length ? (
               <ViewFrames d={{ frames: part.frames.map(({ src }) => src), secs: part.frames.map(({ time }) => time) }}
-                onSeek={onTime} tag="顺序观看" />
+                onSeek={onTime} tag="顺序观看" layout="article" />
             ) : null}
           </section>
         ) : part.kind === 'steps' ? (
