@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import json
 import math
-import os
 import re
 import time
 from collections.abc import AsyncIterator
@@ -140,7 +139,7 @@ class TransientVisualTurn:
 
 def active_mode() -> str:
     """Return 'classic' | 'sequential' | 'two_stage'."""
-    raw = (settings().get("AGENT_MODE") or os.environ.get("AGENT_MODE") or "classic").strip().lower()
+    raw = (settings().get("AGENT_MODE") or "classic").strip().lower()
     if raw in ("sequential", "online", "stage1"):
         return "sequential"
     if raw in ("two_stage", "twostage", "active", "blind_review"):
@@ -150,19 +149,19 @@ def active_mode() -> str:
 
 def stream_cot_enabled() -> bool:
     """Whether Online step-by-step CoT & watching notes stream live into the chat response."""
-    raw = (settings().get("ACTIVE_STREAM_COT") or os.environ.get("ACTIVE_STREAM_COT") or "on").strip().lower()
+    raw = (settings().get("ACTIVE_STREAM_COT") or "on").strip().lower()
     return raw not in ("off", "0", "false", "no")
 
 
 def dynamic_steps_enabled() -> bool:
     """Whether OmniAgent duration-adaptive turn scaling (`USE_DYNAMIC_STEP`) is active."""
-    raw = (settings().get("ACTIVE_DYNAMIC_STEPS") or os.environ.get("ACTIVE_DYNAMIC_STEPS") or "on").strip().lower()
+    raw = (settings().get("ACTIVE_DYNAMIC_STEPS") or "on").strip().lower()
     return raw not in ("off", "0", "false", "no")
 
 
 def early_stop_min_duration() -> float:
     try:
-        raw = settings().get("ACTIVE_EARLY_STOP_MIN_DURATION") or os.environ.get("ACTIVE_EARLY_STOP_MIN_DURATION")
+        raw = settings().get("ACTIVE_EARLY_STOP_MIN_DURATION")
         return max(4.0, float(raw)) if raw is not None and str(raw).strip() != "" else DEFAULT_EARLY_STOP_MIN_DURATION
     except ValueError:
         return DEFAULT_EARLY_STOP_MIN_DURATION
@@ -172,8 +171,8 @@ def compute_adaptive_budgets(video_duration: float = 0.0) -> tuple[int, int, int
     """Compute `(max_rounds, max_inspect_calls, max_auto_advances, is_dynamic)` following OmniAgent's
     `effective_max_steps = min(MIN_MAX_STEPS + ceil(duration / step_span), MAX_STEPS)` scaling law."""
     env = settings()
-    explicit_rounds = (env.get("ACTIVE_MAX_ROUNDS") or os.environ.get("ACTIVE_MAX_ROUNDS") or "").strip()
-    explicit_inspect = (env.get("ACTIVE_MAX_INSPECT") or os.environ.get("ACTIVE_MAX_INSPECT") or "").strip()
+    explicit_rounds = (env.get("ACTIVE_MAX_ROUNDS") or "").strip()
+    explicit_inspect = (env.get("ACTIVE_MAX_INSPECT") or "").strip()
 
     dur = max(0.0, float(video_duration or 0.0))
     step_span = default_step_duration(dur)
@@ -214,7 +213,7 @@ def max_inspect_budget(video_duration: float = 0.0) -> int:
 
 def stage2_global_frame_limit() -> int:
     try:
-        return max(4, min(20, int(settings().get("STAGE2_GLOBAL_FRAMES") or os.environ.get("STAGE2_GLOBAL_FRAMES") or str(DEFAULT_STAGE2_GLOBAL_FRAMES))))
+        return max(4, min(20, int(settings().get("STAGE2_GLOBAL_FRAMES") or str(DEFAULT_STAGE2_GLOBAL_FRAMES))))
     except ValueError:
         return DEFAULT_STAGE2_GLOBAL_FRAMES
 
