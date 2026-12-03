@@ -13,6 +13,7 @@ from . import asr, groq_asr, qwen_asr, timing
 from .asr import Segment, hallucinated
 from .audio import read_audio, wav_seconds
 from .cloud import CloudASRError
+from .qwen_local import LocalASRError
 
 # pending · running · done · empty (no speech found) · none (no audio track) · unavailable (no ASR here) · failed
 FINISHED = {"done", "empty", "none", "unavailable"}
@@ -67,8 +68,11 @@ async def run_transcript(job: FrameJob, *, read: ReadAudio = read_audio, transcr
     if transcribe is None:
         transcribe = asr.transcribe if await asyncio.to_thread(asr.available) else None
     if transcribe is None:
-        if message := MISSING_CLOUD_KEYS.get(asr.backend_name()):
-            return finish("failed", message)
+        backend = asr.backend_name()
+        if message := MISSING_CLOUD_KEYS.get(backend):
+            return finish("unavailable" if backend == "qwen-cloud" else "failed", message)
+        if backend == "qwen-local":
+            return finish("unavailable", "本机 Qwen3-ASR 需要安装推理后端并准备识别模型和时间戳模型")
         return finish("unavailable", "当前环境未安装可用的语音识别引擎，只分析画面")
 
     state.status, state.segments, state.stages = "running", [], {}
@@ -102,15 +106,21 @@ async def run_transcript(job: FrameJob, *, read: ReadAudio = read_audio, transcr
         try:
             with timing.stage("asr"):
                 state.segments = await transcribe(wav)
-        except CloudASRError as exc:
+        except (CloudASRError, LocalASRError) as exc:
             return finish("failed", str(exc))
         except Exception as exc:  # model load / decode failures are reported, not raised
             return finish("failed", f"语音识别失败：{type(exc).__name__}")
         partial = {"partial": f"；{result.detail}，后面没能读取", "gaps": f"；{result.detail}"}.get(result.kind, "")
+        fallback = state.stages.get("asr_fallback")
+        if fallback:
+            engine = "Qwen3-ASR" if fallback == "qwen-local" else "Whisper"
+            partial += f"；云端转写失败，已回退到本机 {engine}"
+        elif skipped := state.stages.get("qwen_invalid_rows"):
+            partial += f"；千问返回的 {skipped} 条结果没有有效时间戳，已跳过"
         if state.segments:
             finish("done", f"已转写 {len(state.segments)} 句{partial}")
         else:
-            finish("empty", "没有识别到语音，只分析画面")
+            finish("empty", f"没有识别到语音，只分析画面{partial}")
     finally:
         wav.unlink(missing_ok=True)
         wav.with_suffix(".part.wav").unlink(missing_ok=True)

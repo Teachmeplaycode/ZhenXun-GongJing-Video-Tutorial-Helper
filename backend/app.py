@@ -784,7 +784,7 @@ async def job_frame(job_id: str, index: int, detail: bool = False):
 
 @app.post("/api/link-jobs/{job_id}/retry")
 async def retry_missing(job_id: str):
-    """Sample the missing frames again (trial-limited ones excluded); a failed transcript or on-screen text pass is redone too."""
+    """Retry missing frames, unfinished transcription and failed on-screen text."""
     job = own_job(job_id)
     if job_id in media_retrying:
         raise HTTPException(409, "正在准备重试，请稍候")

@@ -36,7 +36,8 @@ export default function MobileProcessing({ stage, meta, analysis, frames, upload
   const speechRunning = activeTask(analysis.transcript)
   const textRunning = activeTask(analysis.screentext)
   const auxiliaryRunning = speechRunning || textRunning
-  const failedTasks = [analysis.transcript?.status === 'failed' && '语音转写', analysis.screentext?.status === 'failed' && '文字识别'].filter(Boolean)
+  const speechFailed = ['failed', 'unavailable'].includes(analysis.transcript?.status)
+  const failedTasks = [speechFailed && '语音转写', analysis.screentext?.status === 'failed' && '文字识别'].filter(Boolean)
   const count = analysis.frames || 0
   const upload = Math.min(1, Math.max(0, Number(uploadProgress) || 0))
   const ratio = acquiring ? upload : total ? Math.min(1, count / total) : 0
@@ -162,7 +163,7 @@ export default function MobileProcessing({ stage, meta, analysis, frames, upload
           <summary>处理详情 <span aria-hidden="true">+</span></summary>
           <dl>{details.map(item => <div key={item.label}><dt>{item.label}</dt><dd data-warning={item.state === 'warn' || undefined}>{item.done || item.state === 'done' ? <IconCheck size={14} /> : null}{item.value || '等待处理'}</dd></div>)}</dl>
           {analysis.status && !ready ? <p>{analysis.status}</p> : null}
-          {failedTasks.length > 0 ? <p>{[analysis.transcript?.status === 'failed' && analysis.transcript.message, analysis.screentext?.status === 'failed' && analysis.screentext.message].filter(Boolean).join('；')}</p> : null}
+          {failedTasks.length > 0 ? <p>{[speechFailed && analysis.transcript.message, analysis.screentext?.status === 'failed' && analysis.screentext.message].filter(Boolean).join('；')}</p> : null}
         </details>
       </div>
 

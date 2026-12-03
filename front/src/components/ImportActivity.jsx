@@ -29,6 +29,7 @@ export default function ImportActivity({ sources, primaryId, onOpen, onShowAccou
           const speechError = speechRetryable(source.transcript) ? source.transcript.message || '语音转写未完成' : ''
           const screenError = source.screentext?.status === 'failed' ? source.screentext.message || '画面文字识别未完成' : ''
           const error = [source.retryError || source.error, speechError, screenError].filter(Boolean).join(' · ')
+          const speechNotice = !speechError && /已跳过|已回退/.test(source.transcript?.message || '') ? source.transcript.message : ''
           const speech = speechError ? '' : speechStep(source.transcript).value
           const screen = screenError ? '' : screenStep(source.screentext).value
           const stats = [
@@ -44,6 +45,7 @@ export default function ImportActivity({ sources, primaryId, onOpen, onShowAccou
                 <strong title={source.title}>{source.title}</strong>
                 {platform || stats ? <span className="import-activity__details">{[platform, stats].filter(Boolean).join(' · ')}</span> : null}
                 {error ? <span className="import-activity__error" role="alert">{error}</span> : null}
+                {speechNotice ? <span className="import-activity__details">{speechNotice}</span> : null}
                 {source.error?.includes('「账号」') && onShowAccounts
                   ? <button type="button" className="link-btn" onClick={(event) => onShowAccounts(account, event.currentTarget)}>去扫码登录</button> : null}
               </div>

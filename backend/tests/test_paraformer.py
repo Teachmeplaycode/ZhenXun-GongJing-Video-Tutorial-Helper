@@ -30,7 +30,10 @@ def test_a_failed_cloud_call_falls_back_to_the_local_model(tmp_path, monkeypatch
         raise paraformer.ParaformerError("识别失败")
 
     monkeypatch.setattr(paraformer, "transcribe", boom)
-    monkeypatch.setattr(asr, "_local_whisper", lambda: True)
+    from modules.transcript import qwen_local
+
+    monkeypatch.setattr(qwen_local, "available", lambda config: False)
+    monkeypatch.setattr(asr, "_whisper_available", lambda backend: backend == "faster-whisper")
     monkeypatch.setattr(asr, "_run", lambda path, config: [asr.Segment(0, 1, "本地")])
     assert asyncio.run(asr.transcribe(tmp_path / "a.wav"))[0].text == "本地"
     assert asr.available()

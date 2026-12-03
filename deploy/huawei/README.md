@@ -27,6 +27,8 @@
 
 ## 准备与启动
 
+可在隔离环境中试用本机 Qwen3-ASR CPU。使用 uv 时，先在 `backend` 执行 `uv sync --frozen --python 3.12 --extra cloud --extra qwen-local-torch --no-dev`。从模型仓库准备 Qwen3-ASR 0.6B 和 ForcedAligner 0.6B 两个目录。启动前指定 `ASR_BACKEND=qwen-local`、`QWEN_LOCAL_RUNTIME=torch`、`QWEN_LOCAL_MODEL` 和 `QWEN_LOCAL_ALIGNER`，后两个变量填已下载的模型目录。生产打包仍走已有后端，ARM CPU 速度和内存需在目标机上测量。 [本机模型安装](../../backend/README.md#本机-qwen3-asr)
+
 源码包采用显式白名单，只含后端代码、前端代码、测试、依赖清单与部署脚本。
 
 ```bash

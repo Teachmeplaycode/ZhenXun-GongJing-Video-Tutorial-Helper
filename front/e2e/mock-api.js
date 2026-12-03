@@ -160,12 +160,18 @@ const SETTINGS_GROUPS = [
     { name: 'CN_PROXY', label: '国内代理', type: 'url', hint: '小红书、视频号等需要国内 IP 的平台走这个代理。' },
     { name: 'ASR_BACKEND', label: '语音转写', type: 'select', default: 'auto', options: [
       { value: 'auto', label: '本机自动' },
+      { value: 'qwen-local', label: 'Qwen3-ASR（本机）' },
       { value: 'mlx', label: 'MLX Whisper（Mac）' },
       { value: 'faster-whisper', label: 'Faster Whisper（本机 CPU）' },
       { value: 'paraformer', label: 'Paraformer（云端）' },
       { value: 'qwen-cloud', label: '千问 ASR（云端）' },
       { value: 'groq', label: 'Groq（云端）' },
     ] },
+    { name: 'QWEN_LOCAL_RUNTIME', label: 'Qwen3-ASR 本机运行时', type: 'select', default: 'auto', options: [
+      { value: 'auto', label: '自动' }, { value: 'mlx', label: 'MLX（Apple Silicon）' }, { value: 'torch', label: 'PyTorch（CPU）' },
+    ] },
+    { name: 'QWEN_LOCAL_MODEL', label: 'Qwen3-ASR 模型路径', type: 'text' },
+    { name: 'QWEN_LOCAL_ALIGNER', label: 'Qwen3 ForcedAligner 路径', type: 'text' },
     { name: 'QWEN_ASR_MODEL', label: '千问 ASR 模型', type: 'select', default: 'qwen-audio-3.1-asr-flash', options: [
       { value: 'qwen-audio-3.1-asr-flash', label: 'qwen-audio-3.1-asr-flash' },
       { value: 'qwen-audio-3.0-asr-flash', label: 'qwen-audio-3.0-asr-flash' },
@@ -223,6 +229,9 @@ export class MockApi {
       OPENALEX_API_KEY: { configured: false, source: null, overridden_by_env: false },
       CN_PROXY: { value: '', source: null, overridden_by_env: false },
       ASR_BACKEND: { value: '', source: null, overridden_by_env: false },
+      QWEN_LOCAL_RUNTIME: { value: '', source: null, overridden_by_env: false },
+      QWEN_LOCAL_MODEL: { value: '', source: null, overridden_by_env: false },
+      QWEN_LOCAL_ALIGNER: { value: '', source: null, overridden_by_env: false },
       QWEN_ASR_MODEL: { value: '', source: null, overridden_by_env: false },
       QWEN_ASR_API_KEY: { configured: false, source: null, overridden_by_env: false },
       DASHSCOPE_API_KEY: { configured: false, source: null, overridden_by_env: false },
