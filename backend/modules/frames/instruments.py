@@ -66,6 +66,21 @@ def learned() -> dict | None:
         return None
 
 
+MIN_CAMERA_SAMPLES = 8
+MIN_COUNT_SAMPLES = 30
+
+
+def min_samples(kind: str) -> int:
+    from modules.settings import settings
+
+    key = "CALIBRATION_MIN_CAMERA_N" if kind == "camera" else "CALIBRATION_MIN_COUNT_N"
+    default = MIN_CAMERA_SAMPLES if kind == "camera" else MIN_COUNT_SAMPLES
+    try:
+        return max(1, int(settings().get(key, str(default))))
+    except ValueError:
+        return default
+
+
 def camera_note(camera: str) -> str:
     """What the right answer turned out to be when this reading came up in practice; the fixed note otherwise."""
     if uncalibrated():
@@ -73,9 +88,13 @@ def camera_note(camera: str) -> str:
     table = (learned() or {}).get("camera") or {}
     key = "+".join(sorted(reading_labels(camera))) or "unknown"
     row = (table.get("readings") or {}).get(key)
+    min_n = min_samples("camera")
     if not row:
         return CALIBRATION["camera"] if not table else (
             f"这种读数在练习题里出现得太少，没有统计；总体上读数和标准答案一致约 {table.get('agreement', 0):.0%}，只作参考")
+    if int(row.get("n", 0)) < min_n:
+        return (f"这种读数在练习题里仅出现 {row.get('n', 0)} 次（低于可靠统计门槛 {min_n} 次，不展示细分比例以免误导）；"
+                f"总体上读数和标准答案一致约 {table.get('agreement', 0):.0%}，只作参考，以画面为准")
     dist = "、".join(f"{LABEL_NAMES.get(k, k)} {v:.0%}" for k, v in row["truth"].items())
     return f"在 {row['n']} 道出现过这种读数的练习题里，正确答案是：{dist}（一题可能同时属于几类）"
 
@@ -85,13 +104,44 @@ def count_note(peaks: int) -> tuple[str, int | None]:
     if uncalibrated():
         return "", None
     table = (learned() or {}).get("count") or {}
+    min_n = min_samples("count")
     if not table:
         return f"约 {round(peaks / 2)} 次——一个来回的动作通常产生两个运动峰，所以按峰值数的一半估计（{CALIBRATION['count']}）", round(peaks / 2)
+    sample_n = int(table.get("n", 0))
+    if sample_n < min_n:
+        est = max(1, round(peaks / 2))
+        return (f"约 {est} 次——当前校准表练习样本仅 {sample_n} 题（低于门槛 {min_n} 题，暂不启用分位区间），"
+                f"退回按峰值数的一半估计（{CALIBRATION['count']}）"), est
     est = max(1, round(peaks * table["ratio_median"]))
     lo, hi = max(1, round(peaks * table["ratio_q1"])), max(1, round(peaks * table["ratio_q3"]))
-    return (f"约 {est} 次（多半在 {lo}–{hi} 次之间）——在 {table['n']} 道练习题里，真实次数约为峰值数的 {table['ratio_median']} 倍"
+    return (f"约 {est} 次（多半在 {lo}–{hi} 次之间）——在 {sample_n} 道练习题里，真实次数约为峰值数的 {table['ratio_median']} 倍"
             f"（一半的题落在 {table['ratio_q1']}–{table['ratio_q3']} 倍）；用这个估计选最接近的选项选对 {table['pick_with_median']:.0%}，"
             f"随机猜约 {table['chance']:.0%}"), est
+
+
+def structured_calibration(r: "Reading") -> dict:
+    """Structured reading + sample-gated calibration metadata for evidence_pool and blind review."""
+    cam_text = camera_note(r.camera)
+    cnt_text, cnt_est = count_note(len(r.peaks)) if len(r.peaks) >= 2 else ("", None)
+    return {
+        "start": r.start,
+        "end": r.end,
+        "fps": r.fps,
+        "frames": r.frames,
+        "camera": r.camera,
+        "camera_key": "+".join(sorted(reading_labels(r.camera))) or "unknown",
+        "camera_detail": list(r.camera_detail),
+        "camera_calibration": cam_text,
+        "energy": list(r.energy),
+        "energy_bar": bar(r.energy),
+        "bucket_sec": r.bucket,
+        "peaks": list(r.peaks),
+        "peak_count": len(r.peaks),
+        "period_sec": r.period,
+        "count_estimate": cnt_est,
+        "count_calibration": cnt_text,
+        "region": r.region,
+    }
 
 
 MAX_SPAN = 30.0

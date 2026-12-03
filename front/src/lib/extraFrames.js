@@ -1,4 +1,5 @@
 import { apiUrl } from '../api/client'
+import { CLOCK_STAMP, toSeconds } from './format.js'
 
 // Frames the agent read on demand during the conversation, for the timeline: each slow-motion replay
 // (frames.replay) and each closer look (frames.view) is a group with its time range and frames.
@@ -11,11 +12,21 @@ export function collectExtras(messages) {
       if (part.kind !== 'steps') continue
       for (const call of part.calls) {
         const d = call.data
-        const kind = call.tool === 'frames.replay' ? 'replay' : call.tool === 'frames.view' ? 'view' : null
+        const isRewind = call.tool === 'player.rewind_slowmo'
+        const isReplay = call.tool === 'frames.replay' || (isRewind && d?.fps)
+        const isView = (
+          call.tool === 'frames.view'
+          || call.tool === 'player.step_forward'
+          || call.tool === 'player.fast_forward'
+          || call.tool === 'player.pause_at'
+          || call.tool === 'player.crop_zoom'
+          || isRewind
+        )
+        const kind = isReplay ? 'replay' : isView ? 'view' : null
         if (!kind || !d?.frames?.length) continue
-        const times = kind === 'replay' ? d.times : d.secs
+        const times = isReplay ? (d.times || d.secs) : (d.secs || (d.timestamp != null ? [d.timestamp] : d.times))
         const frames = d.frames
-          .map((path, i) => ({ src: apiUrl(path), time: Number(times?.[i]), kind }))
+          .map((path, i) => ({ src: apiUrl(path), time: Number(times?.[i] ?? d.timestamp ?? d.start), kind }))
           .filter((f) => Number.isFinite(f.time) && !seen.has(f.src))
         if (!frames.length) continue
         frames.forEach((f) => seen.add(f.src))
@@ -27,15 +38,15 @@ export function collectExtras(messages) {
 }
 
 // Times the answers point at ([01:55], 02:10 …, as the answer text turns them into buttons), for marks
-// on the timeline: one per second, each with how many answers cited it. Manual replays have no text.
-const CITED = /(?<![\d:])\[?(\d{1,2}:\d{2}(?::\d{2})?)\]?(?![\d:])/g
+// on the timeline. Keep distinct sub-second citations. Manual replays have no text.
+const CITED = new RegExp(`(?<![\\d:])${CLOCK_STAMP.source}(?!\\d|\\.\\d|:\\d)`, 'g')
 export function collectCited(messages, duration = null) {
   const counts = new Map()
   for (const m of messages) {
     if (m.role !== 'assistant' || m.status === 'running' || !m.text) continue
     const seen = new Set()
     for (const [, stamp] of m.text.matchAll(CITED)) {
-      const t = stamp.split(':').reduce((acc, n) => acc * 60 + Number(n), 0)
+      const t = toSeconds(stamp)
       if (duration != null && t > duration + 1) continue  // a clock-like number, not a moment of the video
       if (seen.has(t)) continue
       seen.add(t)

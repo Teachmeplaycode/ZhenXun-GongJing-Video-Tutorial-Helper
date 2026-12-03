@@ -182,6 +182,11 @@ const SETTINGS_GROUPS = [
     { name: 'OLLAMA_NUM_CTX', label: 'Ollama 上下文长度', type: 'number', default: '65536', hint: 'Ollama 的上下文窗口。' },
     { name: 'LLM_FIRST_TOKEN_TIMEOUT', label: '首字超时（秒）', type: 'number', hint: '等第一个字的最长时间。' },
     { name: 'LLM_TEMPERATURE', label: '采样温度', type: 'number', hint: '默认 0.3。' },
+    { name: 'AGENT_MODE', label: '视频推理架构', type: 'select', default: 'classic', options: [
+      { value: 'classic', label: '渐进观看（默认）' },
+      { value: 'sequential', label: '顺序增量观看' },
+      { value: 'two_stage', label: '顺序增量观看 + 独立复核' },
+    ] },
     { name: 'DECISION', label: '决策模块', type: 'select', options: [{ value: 'on', label: '开启' }, { value: 'off', label: '关闭' }], hint: '过滤搜索结果、拦截注入。' },
     { name: 'BROWSER', label: '浏览器操作', type: 'select', options: [{ value: 'on', label: '需要时启动' }, { value: 'off', label: '关闭' }], hint: '扫码登录和部分平台解析要用无头浏览器。' },
   ] },
@@ -387,7 +392,7 @@ export class MockApi {
     }
     m = path.match(/^\/api\/link-jobs\/(\w+)\/events$/)
     if (m) return stream(this.jobEvents().filter((e) => e.seq >= Number(url.searchParams.get('since') || 0)))
-    m = path.match(/^\/api\/link-jobs\/(\w+)\/(frames\/\d+|replay\/[\d-]+\/\d{2}|extra\/\d{8})\.jpg$/)
+    m = path.match(/^\/api\/link-jobs\/(\w+)\/(frames\/\d+|replay\/[\d-]+\/\d{2}|extra\/\d{8}|crops\/\d{8}-[0-9a-f]{10})\.jpg$/)
     if (m) return route.fulfill({ status: 200, contentType: 'image/jpeg', body: FRAME })
     m = path.match(/^\/api\/link-jobs\/(\w+)\/notes(\/board|\/export)?$/)
     if (m) {

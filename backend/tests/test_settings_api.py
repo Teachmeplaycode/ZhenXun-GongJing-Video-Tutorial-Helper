@@ -19,7 +19,7 @@ def files(tmp_path, monkeypatch):
     monkeypatch.setattr(accounts, "ACCOUNTS_FILE", accounts_file)
     for key in ("LLM_API_KEY", "DEEPSEEK_API_KEY", "TAVILY_API_KEY", "LLM_PROVIDER", "LLM_MODEL",
                 "OLLAMA_NUM_CTX", "KEEP_UPLOADS", "PUBLIC_DEMO", "ASR_BACKEND", "QWEN_ASR_MODEL",
-                "QWEN_ASR_API_KEY", "GROQ_ASR_MODEL", "GROQ_ASR_API_KEY"):
+                "QWEN_ASR_API_KEY", "GROQ_ASR_MODEL", "GROQ_ASR_API_KEY", "AGENT_MODE"):
         monkeypatch.delenv(key, raising=False)
     return env, accounts_file, local
 
@@ -149,6 +149,28 @@ def test_non_llm_change_keeps_client(files, monkeypatch):
                    json={"values": {"BROWSER": "off"}, "clear": []})
     assert r.status_code == 200
     assert app.llm is sentinel
+
+
+def test_video_mode_switch_keeps_model_roles_and_applies_to_next_run(files, monkeypatch):
+    import app
+    from modules.agent.active_run import active_mode
+
+    sentinel = object()
+    monkeypatch.setattr(app, "llm", sentinel)
+    roles = {"LLM_MODEL": "deepseek-flash", "VISION_MODE": "separate", "VISION_MODEL": "qwen3-vl-plus",
+             "ASR_BACKEND": "qwen-cloud"}
+    settings_module.write_local(roles)
+    client = _client()
+    headers = {"Origin": "http://localhost:5173"}
+    assert active_mode() == "classic"
+
+    for mode in ("sequential", "two_stage", "classic"):
+        response = client.put("/api/settings", headers=headers, json={"values": {"AGENT_MODE": mode}})
+        assert response.status_code == 200
+        assert response.json()["values"]["AGENT_MODE"]["value"] == mode
+        assert active_mode() == mode
+        assert settings_module.read_local() == {**roles, "AGENT_MODE": mode}
+        assert app.llm is sentinel
 
 
 @pytest.mark.parametrize(("provider", "model_field", "model", "key_field"), [

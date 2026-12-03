@@ -11,7 +11,7 @@ from pathlib import Path
 import os
 import re
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import aclosing
 
 from modules.frames import FrameJob
@@ -520,10 +520,32 @@ async def wait_for_material(job: FrameJob, sleep=None, *, requested=None, images
 async def run_agent(job: FrameJob, client: ChatClient | OllamaClient, question: str, *,
                     frames: list[int] | None = None, history: list[dict] | None = None, decider=None,
                     web: bool = True, papers: bool = True, framed: list[tuple[float, float]] | None = None,
-                    images: list | None = None, command: str | None = None) -> AsyncIterator[dict]:
+                    images: list | None = None, command: str | None = None) -> AsyncGenerator[dict, None]:
     """`web` / `papers`: the composer's switches for this question (both still subject to LLM_WEB).
     `framed`: stretches the user replayed by hand on the timeline right before asking (oldest first)."""
     """Yield §9.2 events. Errors end the stream with `run.error` instead of raising."""
+    from .active_run import active_mode, run_active_agent
+
+    mode = active_mode()
+    text_only = isinstance(client, VisionRouter) and client.vision is None
+    rounds = tool_rounds() if getattr(client.config, "tools_supported", True) else 0
+    if (
+        mode in ("sequential", "two_stage")
+        and not picture_sets.is_images(job.video)
+        and not frames
+        and not command
+        and not text_only
+        and rounds > 0
+    ):
+        active_events = run_active_agent(
+            job, client, question, mode=mode, frames=frames, history=history,
+            decider=decider, web=web, papers=papers, framed=framed, images=images, command=command,
+        )
+        async with aclosing(active_events):
+            async for event in active_events:
+                yield event
+        return
+
     started = time.perf_counter()
     steps = 0
 
@@ -537,8 +559,6 @@ async def run_agent(job: FrameJob, client: ChatClient | OllamaClient, question: 
                and not (frames or images or ranges or picture_sets.is_images(job.video)))
     reading = progressive.Reading()
     tools = AgentTools(job, decider=decider, llm=client)
-    text_only = isinstance(client, VisionRouter) and client.vision is None
-    rounds = tool_rounds() if getattr(client.config, "tools_supported", True) else 0
 
     def checked_material():
         parts = []

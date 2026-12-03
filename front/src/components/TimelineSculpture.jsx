@@ -544,11 +544,12 @@ export default function TimelineSculpture({ frames, pictures = false, extras = [
         {cuts.map((t) => (
           <span key={`c${t}`} className="tl-cut" style={{ left: xOfTime(t) }} title={`镜头切换 ${fine(t)}`} aria-hidden="true" />
         ))}
-        {cited.map((c) => (
-          <button key={`q${c.time}`} type="button" className="tl-mark tl-cite" style={{ left: xOfTime(c.time) }}
-            onClick={() => pointAt(c.time)} title={`回答提到 ${fmtClock(c.time)}${c.n > 1 ? `（${c.n} 次）` : ''}`}
-            aria-label={`回答提到的时间 ${fmtClock(c.time)}`} data-many={c.n > 1 || undefined} />
-        ))}
+        {cited.map((c) => {
+          const stamp = Number.isInteger(c.time) ? fmtClock(c.time) : fmtTime(c.time, 3).replace(/0+$/, '')
+          return <button key={`q${c.time}`} type="button" className="tl-mark tl-cite" style={{ left: xOfTime(c.time) }}
+            onClick={() => pointAt(c.time)} title={`回答提到 ${stamp}${c.n > 1 ? `（${c.n} 次）` : ''}`}
+            aria-label={`回答提到的时间 ${stamp}`} data-many={c.n > 1 || undefined} />
+        })}
         {shade ? (
           <div className="tl-range" style={{ left: shade.left, width: Math.max(2, shade.right - shade.left) }} aria-hidden="true">
             <span className="tl-range__label mono-sm">{shade.label}</span>

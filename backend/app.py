@@ -10,7 +10,7 @@ import shutil
 import time
 import uuid
 from collections.abc import Awaitable
-from contextlib import asynccontextmanager
+from contextlib import aclosing, asynccontextmanager
 from pathlib import Path
 from urllib.parse import quote
 
@@ -882,6 +882,18 @@ async def extra_frame(job_id: str, name: str):
     return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "max-age=86400"})
 
 
+@app.get("/api/link-jobs/{job_id}/crops/{name}")
+async def crop_frame(job_id: str, name: str):
+    """A cropped and zoomed region produced by crop_and_zoom, for the chat trace and evidence cards."""
+    get_job(job_id)
+    if not re.fullmatch(r"\d{8}-[0-9a-f]{10}\.jpg", name):
+        raise HTTPException(404, "没有这张局部放大图")
+    path = DATA_DIR / job_id / "crops" / name
+    if not path.is_file() or DATA_DIR.resolve() not in path.resolve().parents:
+        raise HTTPException(404, "没有这张局部放大图")
+    return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "max-age=86400"})
+
+
 @app.get("/api/link-jobs/{job_id}/cuts")
 async def job_cuts(job_id: str):
     """The video's shot changes, for marks on the timeline. Sessions from before cuts existed get them on first ask."""
@@ -1589,13 +1601,12 @@ async def agent_run(body: AgentRequest):
 
     async def stream():
         answering.add(run_id)
-        inner = answer()
         try:
-            async for chunk in inner:
-                yield chunk
+            async with aclosing(answer()) as inner:
+                async for chunk in inner:
+                    yield chunk
         finally:
             answering.discard(run_id)
-            await inner.aclose()  # a stop closes it now, so what arrived is saved (answer()'s finally)
 
     async def answer():
         job = find_job(body.video_id)
@@ -1633,29 +1644,31 @@ async def agent_run(body: AgentRequest):
         calls: dict[str, dict] = {}  # call_id → {name, start, ok, count, ms}
         final: dict = {}
         try:
-            async for event in with_evidence(run_agent(job, client, question, frames=frames, history=history, decider=get_decider(),
-                                         web=body.web, papers=body.papers, framed=framed,
-                                         images=[DATA_DIR / job.id / "attachments" / f"{i}.jpg" for i in attached],
-                                         **({"command": body.command} if body.command else {})), job, question):
-                event = {**event, "t": round(time.perf_counter() - started, 2)}
-                if event["type"] in ("assistant.message.delta", "assistant.observation.delta"):
-                    if event["type"] == "assistant.message.delta":
-                        text.append(event["delta"])
-                    if events and events[-1]["type"] == event["type"] and events[-1].get("id") == event.get("id"):
-                        events[-1] = {**events[-1], "delta": events[-1]["delta"] + event["delta"]}
+            agent_events = run_agent(job, client, question, frames=frames, history=history, decider=get_decider(),
+                                     web=body.web, papers=body.papers, framed=framed,
+                                     images=[DATA_DIR / job.id / "attachments" / f"{i}.jpg" for i in attached],
+                                     **({"command": body.command} if body.command else {}))
+            async with aclosing(with_evidence(agent_events, job, question)) as checked:
+                async for event in checked:
+                    event = {**event, "t": round(time.perf_counter() - started, 2)}
+                    if event["type"] in ("assistant.message.delta", "assistant.observation.delta"):
+                        if event["type"] == "assistant.message.delta":
+                            text.append(event["delta"])
+                        if events and events[-1]["type"] == event["type"] and events[-1].get("id") == event.get("id"):
+                            events[-1] = {**events[-1], "delta": events[-1]["delta"] + event["delta"]}
+                        else:
+                            events.append(event)
+                    elif event["type"] == "browser.frame":
+                        # Screenshots are large: a saved answer keeps only each browse's latest one.
+                        events = [e for e in events if not (e["type"] == "browser.frame" and e.get("call_id") == event.get("call_id"))]
+                        events.append(event)
                     else:
                         events.append(event)
-                elif event["type"] == "browser.frame":
-                    # Screenshots are large: a saved answer keeps only each browse's latest one.
-                    events = [e for e in events if not (e["type"] == "browser.frame" and e.get("call_id") == event.get("call_id"))]
-                    events.append(event)
-                else:
-                    events.append(event)
-                    if event["type"] in ("run.completed", "run.error"):
-                        status = "done" if event["type"] == "run.completed" else "error"
-                        final = event
-                    track(calls, event)
-                yield sse({"run_id": run_id, **event})
+                        if event["type"] in ("run.completed", "run.error"):
+                            status = "done" if event["type"] == "run.completed" else "error"
+                            final = event
+                        track(calls, event)
+                    yield sse({"run_id": run_id, **event})
         except Exception as exc:
             log.error("answer", exc, run_id=run_id, job_id=job.id)
             status, final = "error", {"code": "internal", "message": str(exc)[:200]}

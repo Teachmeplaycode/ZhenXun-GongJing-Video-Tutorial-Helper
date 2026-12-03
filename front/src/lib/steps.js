@@ -5,8 +5,12 @@ const clock = (s) => {
 }
 // "114" / 114.5 → "01:54"; "01:54" stays. Prefers the range the tool actually used (data) over what was asked.
 const at = (v) => (v == null || v === '' ? '' : /^\d+(\.\d+)?$/.test(String(v).trim()) ? clock(v) : String(v))
-const span = (p, d) => (typeof d.start === 'number' && typeof d.end === 'number'
-  ? `${clock(d.start)}–${clock(d.end)}` : `${at(p.start)}–${at(p.end)}`)
+const span = (p, d) => {
+  const s = typeof d.start === 'number' ? d.start : (p.start ?? p.start_sec ?? p.timestamp)
+  const e = typeof d.end === 'number' ? d.end : (p.end ?? p.end_sec ?? s)
+  if (s != null && e != null && String(s) !== String(e)) return `${at(s)}–${at(e)}`
+  return at(s ?? e)
+}
 const firstLine = (s) => (s || '').split('\n')[0]
 const host = (url) => {
   try {
@@ -28,9 +32,10 @@ export function stepKind(call) {
   if (t.startsWith('web.') || t === 'browser.use') return 'web'
   if (t.startsWith('papers.')) return 'paper'
   if (t.startsWith('audience.')) return 'audience'
-  if (t.startsWith('transcript.')) return 'speech'
-  if (t.startsWith('screentext.') || t === 'knowledge.lookup') return 'text'
-  if (t.startsWith('frames.') || t.startsWith('video.') || t === 'screenshot.locate' || t === 'vision.describe') return 'look'
+  if (t.startsWith('transcript.') || t === 'timeline.scout') return 'speech'
+  if (t.startsWith('screentext.') || t === 'knowledge.lookup' || t === 'chapters.read') return 'text'
+  if (t.startsWith('frames.') || t.startsWith('video.') || t.startsWith('player.')) return 'look'
+  if (['perception.calibrate', 'evidence.save', 'screenshot.locate', 'vision.describe'].includes(t)) return 'look'
   if (t === 'data.wait') return 'wait'
   return 'think'
 }
@@ -139,6 +144,83 @@ export function describeStep(call) {
     case 'skill.antifraud':
       return { verb: '反诈识别', target: '话术、引流、二维码与机构登记',
         meta: done ? (d.report ? `风险${RISK[d.report.assessment?.risk || d.report.score?.level] || '未知'}` : '未完成') : '' }
+    case 'chapters.read':
+      return { verb: '读取章节目录', target: '全片结构', meta: done ? `${n ?? 0} 章` : '' }
+    case 'player.step_forward': {
+      const uLen = (d.open_uncertainties || []).length
+      return {
+        verb: '顺序推进', target: span(p, d),
+        meta: done ? (d.finished && !n ? '已至结尾' : `${n ?? 0} 帧${uLen ? ` · 待确认盲点 ${uLen}` : ''}`) : '',
+      }
+    }
+    case 'player.pause_at': {
+      const ocrCount = (d.ocr_lines || []).length
+      return {
+        verb: '暂停定格', target: at(d.timestamp ?? p.timestamp),
+        meta: done ? (ocrCount ? `识别 ${ocrCount} 处文字` : '高清原帧') : '',
+      }
+    }
+    case 'player.fast_forward': {
+      const fromT = at(d.start ?? p.start_sec)
+      const toT = at(d.end ?? p.to_sec)
+      return {
+        verb: '快进跳过', target: fromT && toT ? `${fromT} → ${toT}` : (toT || span(p, d)),
+        meta: done ? (d.reason ? d.reason.slice(0, 18) : `${n ?? 0} 帧落地`) : '',
+      }
+    }
+    case 'timeline.scout':
+      return {
+        verb: '时间轴探路',
+        target: p.query ? `「${p.query}」` : (p.start_sec != null || p.end_sec != null ? span(p, d) : '全片结构概览'),
+        meta: done ? `${n ?? 0} 个候选窗 · 0 帧` : '',
+      }
+    case 'player.rewind_slowmo': {
+      const verb = done && !d.fps ? '回溯补看' : '回溯慢放'
+      return { verb, target: span(p, d), meta: done ? `${n ?? 0} 帧${d.fps ? ` · 每秒 ${d.fps} 帧` : ''}` : '' }
+    }
+    case 'player.crop_zoom': {
+      const box = d.bbox || p.bbox
+      return {
+        verb: '局部放大', target: at(d.timestamp ?? p.timestamp),
+        meta: done ? (Array.isArray(box) && box.length === 4 ? `区域 [${box.map((v) => Number(v).toFixed(2)).join(',')}]` : '高清裁剪') : '',
+      }
+    }
+    case 'perception.calibrate': {
+      const mode = d.mode || p.mode
+      return {
+        verb: '感知校准',
+        target: `${span(p, d)}${mode && mode !== 'auto' ? ` · ${mode}` : ''}`,
+        meta: done ? (
+          d.count_calibration ? d.count_calibration.split(/[；（]/)[0]
+            : d.camera ? d.camera.split(/[；（]/)[0]
+              : d.ocr_lines ? `OCR ${d.ocr_lines.length} 行` : `${n ?? 0} 帧`
+        ) : '',
+      }
+    }
+    case 'evidence.save':
+      return {
+        verb: '存入证据池', target: span(p, d),
+        meta: done ? `${d.evidence?.evidence_id || 'EV'}${d.evidence?.has_calibration ? ' · 含仪器读数' : ''}` : '',
+      }
+    case 'review.stage1_draft':
+      return {
+        verb: '汇总初版印象', target: p.early_stopped ? 'POHUR 早停收尾' : `${p.memory_nodes ?? 0} 段观察记忆`,
+        meta: done ? (d.choice ? `初稿选 ${d.choice}` : '已完成') : '',
+      }
+    case 'review.stage2a_blind':
+      return {
+        verb: '全片独立复习', target: `${d.global_frames ?? p.global_frames ?? 0} 张全局帧 + 证据池`,
+        meta: done ? (d.choice ? `复习选 ${d.choice}` : '已完成') : '',
+      }
+    case 'review.stage2b_arbitrate':
+      return {
+        verb: '双阶段复盘对照',
+        target: p.stage1_choice && p.stage2a_choice ? `${p.stage1_choice} vs ${p.stage2a_choice}` : '核验一致性',
+        meta: done ? (
+          d.agree ? '结论一致'
+            : d.conflict_window ? `分歧区间 ${clock(d.conflict_window[0])}–${clock(d.conflict_window[1])}` : '触发复核'
+        ) : '',
+      }
     default:
       return { verb: call.tool, target: '', meta: done && n != null ? `${n} 项` : '' }
   }
