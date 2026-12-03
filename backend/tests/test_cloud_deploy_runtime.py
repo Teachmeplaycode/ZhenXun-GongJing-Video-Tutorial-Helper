@@ -1,4 +1,5 @@
 """Exercise the actual bundle and ASR download scripts without external downloads."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -55,45 +56,61 @@ def test_bundle_default_respects_system_temp_directory(tmp_path):
     assert (tmp_path / "gongjing-cloud-source.tar.gz").is_file()
 
 
-def test_download_script_uses_a_throwaway_venv_a_pinned_revision_and_checks_the_files(tmp_path):
-    """modelscope never enters the app's venv; the download is pinned and every file checked (no network here)."""
-    root = tmp_path / "project"
-    (root / "deploy/huawei").mkdir(parents=True)
-    for name in ("download-asr.sh", "asr-model.sha256"):
-        shutil.copyfile(ROOT / "deploy/huawei" / name, root / "deploy/huawei" / name)
+@pytest.mark.parametrize(("failure", "returncode"), [(None, 0), ("download", 7), ("checksum", 1)])
+def test_download_script_pins_files_and_installs_only_after_verification(tmp_path, failure, returncode):
+    deploy = tmp_path / "deploy"
+    deploy.mkdir()
+    script = deploy / "download-asr.sh"
+    shutil.copyfile(ROOT / "deploy/huawei/download-asr.sh", script)
+    names = [line.split()[1] for line in (ROOT / "deploy/huawei/asr-model.sha256").read_text().splitlines()]
+    assert names == ["config.json", "model.bin", "tokenizer.json", "vocabulary.txt"]
+    contents = {name: f"fixture for {name}\n" for name in names}
+    (deploy / "asr-model.sha256").write_text("".join(
+        f"{hashlib.sha256(content.encode()).hexdigest()}  {name}\n" for name, content in contents.items()
+    ))
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    for tool in ("dirname", "mktemp", "rm", "sha256sum", "cat"):
-        if shutil.which(tool):
-            (bin_dir / tool).symlink_to(shutil.which(tool))
-    log, dest = tmp_path / "calls.jsonl", tmp_path / "models" / "small"
-    # python3 -m venv makes a venv whose python records each call; the download writes the model files.
+    for tool in ("dirname", "mkdir", "mktemp", "mv", "rm", "sha256sum"):
+        source = shutil.which(tool)
+        if not source:
+            pytest.skip(f"needs {tool}")
+        (bin_dir / tool).symlink_to(source)
+    log, dest = tmp_path / "download-urls.txt", tmp_path / "models" / "small"
+    dest.mkdir(parents=True)
+    (dest / "model.bin").write_text("existing weights\n")
     fake = f"""#!{sys.executable}
-import json, os, sys
+import sys
 from pathlib import Path
-with open({str(log)!r}, 'a') as f: f.write(json.dumps(sys.argv) + '\\n')
-if sys.argv[1:3] == ['-m', 'venv']:
-    target = Path(sys.argv[3]) / 'bin'; target.mkdir(parents=True)
-    (target / 'python').write_text(open(__file__).read()); (target / 'python').chmod(0o755)
-elif sys.argv[1:2] == ['-']:
-    repo, revision, out = sys.argv[2:]
-    Path(out).mkdir(parents=True, exist_ok=True)
-    for line in open({str(root / "deploy/huawei/asr-model.sha256")!r}):
-        (Path(out) / line.split()[1]).write_text('stand-in')
+target = Path(sys.argv[sys.argv.index('--output') + 1])
+with open({str(log)!r}, 'a') as calls:
+    calls.write(sys.argv[-1] + '\\n')
+failure = {failure!r}
+if target.name == 'tokenizer.json' and failure == 'download':
+    raise SystemExit(7)
+content = {contents!r}[target.name]
+if target.name == 'tokenizer.json' and failure == 'checksum':
+    content = 'corrupt response'
+target.write_text(content)
 """
-    (bin_dir / "python3").write_text(fake)
-    (bin_dir / "python3").chmod(0o755)
-    if not shutil.which("sha256sum"):
-        pytest.skip("needs sha256sum")
-    done = subprocess.run(["/bin/bash", str(root / "deploy/huawei/download-asr.sh"), str(dest)],
-                          env={"PATH": str(bin_dir)}, capture_output=True, text=True)
-    calls = [json.loads(line) for line in log.read_text().splitlines()]
-    assert calls[0][1:3] == ["-m", "venv"] and "/project/backend/" not in calls[0][3]  # a throwaway venv
-    install = next(c for c in calls if "install" in c)
-    assert install[-1] == "modelscope" and str(root / "backend") not in install[0]
-    download = next(c for c in calls if c[1:2] == ["-"])
-    assert download[2:] == ["pengzhendong/faster-whisper-small", "64d190b68b8763d051c645fb876ee6d41e73637b", str(dest)]
-    assert done.returncode != 0 and "FAILED" in done.stdout + done.stderr  # the stand-in files don't match the checksums
+    (bin_dir / "curl").write_text(fake)
+    (bin_dir / "curl").chmod(0o755)
+    command = ["/bin/bash", str(script), str(dest)]
+    env = {"PATH": str(bin_dir)}
+    done = subprocess.run(command, env=env, capture_output=True, text=True)
+    assert done.returncode == returncode, done.stdout + done.stderr
+    endpoint = "https://modelscope.cn/api/v1/models/pengzhendong/faster-whisper-small/repo"
+    revision = "64d190b68b8763d051c645fb876ee6d41e73637b"
+    expected = [f"{endpoint}?Revision={revision}&FilePath={name}" for name in names]
+    if failure == "download":
+        expected = expected[:3]
+    assert log.read_text().splitlines() == expected
+    if failure:
+        assert list(dest.iterdir()) == [dest / "model.bin"]
+        assert (dest / "model.bin").read_text() == "existing weights\n"
+    else:
+        assert {path.name: path.read_text() for path in dest.iterdir()} == contents
+        subprocess.run(command, env=env, check=True, capture_output=True, text=True)
+        assert log.read_text().splitlines() == expected  # Verified cache requires no further downloads.
 
 
 @pytest.mark.parametrize("downloaded, explicit", [(True, None), (True, "custom-model"), (False, None), (False, "custom-model")])

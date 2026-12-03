@@ -27,8 +27,6 @@
 
 ## 准备与启动
 
-可在隔离环境中试用本机 Qwen3-ASR CPU。使用 uv 时，先在 `backend` 执行 `uv sync --frozen --python 3.12 --extra cloud --extra qwen-local-torch --no-dev`。从模型仓库准备 Qwen3-ASR 0.6B 和 ForcedAligner 0.6B 两个目录。启动前指定 `ASR_BACKEND=qwen-local`、`QWEN_LOCAL_RUNTIME=torch`、`QWEN_LOCAL_MODEL` 和 `QWEN_LOCAL_ALIGNER`，后两个变量填已下载的模型目录。生产打包仍走已有后端，ARM CPU 速度和内存需在目标机上测量。 [本机模型安装](../../backend/README.md#本机-qwen3-asr)
-
 源码包采用显式白名单，只含后端代码、前端代码、测试、依赖清单与部署脚本。
 
 ```bash
@@ -57,7 +55,7 @@ curl --fail http://127.0.0.1:17080/api/health   # 另开一个终端检查
 
 ```bash
 cd /root/workspace/gongjing/backend
-uv sync --frozen --python python3 --extra cloud --extra qwen-local-torch --no-dev --system-certs
+uv sync --frozen --python 3.12 --extra cloud --extra qwen-local-torch --no-dev --system-certs
 export ASR_BACKEND=qwen-local
 export ASR_CPU_THREADS=4
 export QWEN_LOCAL_RUNTIME=torch
@@ -67,7 +65,7 @@ HF_HUB_OFFLINE=1 .venv/bin/python -c 'from modules.transcript.asr import availab
 bash ../deploy/huawei/start.sh
 ```
 
-两个模型路径应指向含权重、配置和 tokenizer 文件的完整模型目录。可在可访问权重源的机器上预下载，再复制到持久化模型目录。四线程用于限制推理线程数。华为启动脚本仍默认使用 faster-whisper small；本机千问的内存需求与模型、CPU 和计量环境有关。
+两个模型路径应指向含权重、配置和 tokenizer 文件的完整模型目录。可在可访问权重源的机器上预下载，再复制到持久化模型目录。`ASR_CPU_THREADS` 控制推理线程数。华为启动脚本默认使用 faster-whisper small。切换前应在目标机上测量速度和内存。[本机模型安装](../../backend/README.md#本机-qwen3-asr)
 
 ### 依赖解析：headless Linux 上不能让 rapidocr 拉入 opencv-python（2026-10-20 实测）
 

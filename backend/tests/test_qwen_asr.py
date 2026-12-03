@@ -254,6 +254,7 @@ def test_fixed_cumulative_final_replaces_the_provisional_prefix(tmp_path):
 
 
 @pytest.mark.parametrize(("response", "message"), [
+    (lambda: httpx.Response(400, json={"code": "CLIENT_ERROR", "message": "do not echo this body"}), "检查模型和语种"),
     (lambda: httpx.Response(401, text="do not echo this body"), "鉴权失败"),
     (lambda: httpx.Response(429, text="do not echo this body"), "请求受限"),
     (lambda: stream(output(sentence(1, 100, None, "unfinished", finished=False))), "结果不完整"),
@@ -266,6 +267,23 @@ def test_cloud_errors_are_recoverable_and_sanitized(tmp_path, response, message)
             wav, config={"QWEN_ASR_API_KEY": "fixture-only"}, transport=httpx.MockTransport(lambda _: response()),
         ))
     assert "do not echo this body" not in str(exc.value)
+
+
+def test_explicit_cloud_no_speech_preserves_other_audio_chunks(tmp_path, monkeypatch):
+    wav = write_wav(tmp_path / "music-then-speech.wav", 2)
+    monkeypatch.setattr(cloud, "CHUNK_SECONDS", 1)
+    error = {"code": "CLIENT_ERROR", "message": "ASR_RESPONSE_HAVE_NO_WORDS"}
+    no_speech = httpx.Response(400, headers={"Content-Type": "text/event-stream"},
+                               text=f"data:{json.dumps(error)}\n\n")
+    speech = stream(output(sentence(1, 100, 600, "打开 Blender。")))
+    responses = iter([no_speech, speech])
+
+    segments = asyncio.run(qwen_asr.transcribe(
+        wav, config={"QWEN_ASR_API_KEY": "fixture-only"},
+        transport=httpx.MockTransport(lambda _: next(responses)),
+    ))
+
+    assert segments == [{"start": 1.1, "end": 1.6, "text": "打开 Blender。"}]
 
 
 def test_no_speech_is_valid_but_cloud_without_credentials_is_unavailable(tmp_path, monkeypatch):

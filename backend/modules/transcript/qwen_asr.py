@@ -225,6 +225,17 @@ async def _payloads(response: httpx.Response):
         raise QwenASRError("千问语音转写返回了不支持的响应格式")
 
 
+async def _no_recognized_words(response: httpx.Response) -> bool:
+    """Recognize the provider's explicit no-speech response for a completed chunk."""
+    try:
+        async for event in _payloads(response):
+            return (isinstance(event, dict) and event.get("code") == "CLIENT_ERROR"
+                    and event.get("message") == "ASR_RESPONSE_HAVE_NO_WORDS")
+    except (QwenASRError, httpx.HTTPError, ValueError):
+        pass
+    return False
+
+
 def _record_usage(model: str, usage: dict, duration: float) -> None:
     seconds = usage.get("duration")
     reported_seconds = type(seconds) in (int, float) and 0 <= seconds <= 300
@@ -266,6 +277,8 @@ async def _request(client: httpx.AsyncClient, model: str, chunk: Chunk, body: di
         async with asyncio.timeout(180), client.stream("POST", ENDPOINT, json=body) as response:
             if not response.is_success:
                 status = response.status_code
+                if status == 400 and await _no_recognized_words(response):
+                    return [], 0
                 message = HTTP_MESSAGES.get(status, f"千问语音转写请求失败（HTTP {status}）")
                 raise QwenASRError(message, retry_after=_retry_delay(response),
                                    http_status=status, chunk_offset=chunk.offset)
