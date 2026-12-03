@@ -8,7 +8,6 @@ import { animateWindowFrom, captureWindowOrigin } from '../lib/window-motion'
 import { linkPlatform, platformName } from '../lib/platforms'
 import { BRAND, WORKSPACE_CONTENT } from '../config/workspace'
 import Wordmark from '../components/Wordmark'
-import HomepageMascot from '../components/HomepageMascot'
 import HomeMotifs from '../components/HomeMotifs'
 import HomePointerScan from '../components/HomePointerScan'
 import SamplingOptions, { DEFAULT_SAMPLING, customized, presetLabel, samplingSpec } from '../components/SamplingOptions'
@@ -29,7 +28,7 @@ function isImage(file) {
   return file.type.startsWith('image/') || /\.(jpe?g|png|webp|bmp|gif)$/i.test(file.name)
 }
 
-export default function ImportPanel({ showMascot = false, active = true, onStart, slideRef, externalError = '', onClearError, onShowAccounts, publicDemo = false, samples = [], onOpenSample = null }) {
+export default function ImportPanel({ showDesktopDetails = true, active = true, onStart, slideRef, externalError = '', onClearError, onShowAccounts, publicDemo = false, samples = [], onOpenSample = null }) {
   const [picking, setPicking] = useState(false)
   const [file, setFile] = useState(null)
   const [pics, setPics] = useState([])
@@ -151,7 +150,7 @@ export default function ImportPanel({ showMascot = false, active = true, onStart
 
   return (
     <section className="magazine-hero">
-      {!showMascot ? <><HomeMotifs active={active} /><HomePointerScan active={active} /></> : null}
+      {showDesktopDetails ? <><HomeMotifs active={active} /><HomePointerScan active={active} /></> : null}
       <div className="magazine-hero__brand" data-exit>
         <div className="magazine-hero__imprint">
           <strong>{BRAND.product}</strong>
@@ -168,7 +167,6 @@ export default function ImportPanel({ showMascot = false, active = true, onStart
           </p>
         </div>
       </div>
-      {showMascot ? <HomepageMascot placement="hero" active={active} state={shownError ? 'think' : mode !== 'empty' || dragging ? 'focus' : 'idle'} /> : null}
       <div className="import-entry">
         <div
           ref={slideRef}

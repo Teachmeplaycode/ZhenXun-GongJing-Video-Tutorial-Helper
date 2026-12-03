@@ -1024,7 +1024,7 @@ export default function App() {
   return (
     <>
     <div data-sidebar={desktopLayout && sidebarOpen || undefined}
-      className={`app app--${stage === 'uploading' ? 'idle app--uploading' : stage}${homeScene && mobile ? ' app--snake-home' : ''}${mobileProcessing ? ' app--mobile-processing' : ''}${desktopLayout ? ' app--desktop-chat' : ''}`}>
+      className={`app app--${stage === 'uploading' ? 'idle app--uploading' : stage}${mobileProcessing ? ' app--mobile-processing' : ''}${desktopLayout ? ' app--desktop-chat' : ''}`}>
       {mobileProcessing ? (
         <MobileProcessing
           stage={stage} meta={meta} analysis={analysis} frames={frames} uploadProgress={uploadProgress}
@@ -1158,7 +1158,7 @@ export default function App() {
         <div ref={uiLayerRef} className="layer layer--ui" hidden={stage !== 'idle' && stage !== 'uploading'}>
           <ImportPanel
             key={importPanelKey}
-            showMascot={mobile}
+            showDesktopDetails={!mobile}
             active={stage === 'idle' && !settingsTab}
             onStart={start}
             slideRef={slideRef}

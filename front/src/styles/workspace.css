@@ -523,7 +523,7 @@
   .app--idle .magazine-hero__brand { font-size: clamp(38px, 10.8vw, 76px); }
   .app--idle .magazine-hero__title { font-size: 26px; }
   .app--idle .magazine-hero__description { max-width: 82%; font-size: var(--fs-body-sm); }
-  .app--idle .layer--sculpture { inset: 0 0 auto auto; width: 100%; height: 420px; opacity: 0.3; }
+  .app--idle .layer--sculpture { display: none; }
   .app--idle .ornaments { display: none; }
   .app--idle .import-entry { width: 100%; margin: 0; order: 1; }
   .app--idle .recent { width: 100%; margin: 0; order: 2; }
@@ -544,53 +544,6 @@
   .sampling__mode strong { flex: none; }
   .sampling__mode small { text-align: right; }
   .app--idle .recent .session-item__row { align-items: flex-start; gap: var(--sp-8); }
-}
-
-
-
-/* Small homepage companion: the original sculpture and import layout stay in place. */
-.home-companion {
-  --brand-mascot-paper: #F5F3EF;
-  position: absolute; right: var(--sp-24); bottom: var(--sp-16); z-index: 2;
-  width: 112px; margin: 0; pointer-events: none;
-}
-.home-companion__portrait { position: relative; width: 100%; aspect-ratio: 1; }
-.home-companion__portrait::before {
-  content: ''; position: absolute; inset: 0; border-radius: 50%;
-  background: var(--brand-mascot-paper); opacity: 0;
-}
-:root[data-theme='dark'] .home-companion__portrait::before { opacity: 1; }
-.home-companion__canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%; opacity: 0; }
-.home-companion__still { position: absolute; inset: 4% 5% 6%; width: 90%; height: 90%; object-fit: contain; }
-.home-companion[data-renderer='live'] .home-companion__canvas { opacity: 1; }
-.home-companion[data-renderer='live'] .home-companion__still { opacity: 0; }
-.home-companion__caption {
-  display: flex; align-items: center; justify-content: center; gap: var(--sp-6);
-  margin-top: var(--sp-4); color: var(--text-secondary); font-size: 11px; white-space: nowrap;
-}
-.home-companion__caption i { width: var(--sp-4); height: var(--sp-4); flex: none; background: var(--accent-active); border-radius: 50%; }
-@media (max-width: 640px) {
-  .home-companion { position: relative; inset: auto; width: 80px; margin: 0 var(--sp-16) var(--sp-12) auto; }
-  .home-companion__caption { display: none; }
-}
-
-/* The narrow homepage uses a centered mascot in the main reading column. */
-.app--snake-home .layer--sculpture { display: none; }
-.app--snake-home .home-intro, .app--snake-home .import-entry { position: relative; z-index: 1; }
-.home-companion--hero {
-  right: clamp(28px, 3.8vw, 56px); top: var(--sp-48); bottom: auto;
-  width: min(42%, 540px); z-index: 0;
-}
-.home-companion--hero .home-companion__caption { margin-top: var(--sp-12); font-size: var(--fs-caption); letter-spacing: .12em; }
-@media (max-width: 1000px) {
-  .app--snake-home .magazine-hero { display: flex; flex-direction: column; gap: var(--sp-24); }
-  .app--snake-home .home-intro { order: 0; }
-  .home-companion--hero { position: relative; inset: auto; width: 220px; margin: 0 auto; order: 1; }
-  .app--snake-home .import-entry { order: 2; width: 100%; margin-top: 0; }
-}
-@media (max-width: 760px) {
-  .home-companion--hero { width: clamp(156px, 45vw, 200px); margin: 0 auto; }
-  .home-companion--hero .home-companion__caption { display: none; }
 }
 
 /* Phones, round two: one-line top bar outside the homepage, the evidence state as a dot, a slimmer

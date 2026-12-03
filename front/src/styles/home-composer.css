@@ -246,14 +246,14 @@
 }
 
 @media (min-width: 1100px) {
-  .app--idle:not(.app--snake-home) .magazine-hero {
+  .app--idle .magazine-hero {
     padding-top: clamp(116px, 14.8vh, 164px);
   }
-  .app--idle:not(.app--snake-home) .home-intro {
+  .app--idle .home-intro {
     /* Leave room for the right-hand wordmark as it grows with the viewport. */
     width: min(616px, calc(46vw - 80px));
   }
-  .app--idle:not(.app--snake-home) .magazine-hero__brand {
+  .app--idle .magazine-hero__brand {
     position: absolute;
     top: clamp(176px, 22vh, 236px);
     right: clamp(42px, 5vw, 84px);
@@ -266,15 +266,15 @@
     line-height: 0.95;
     pointer-events: none;
   }
-  .app--idle:not(.app--snake-home) .magazine-hero__lettering,
-  .app--idle:not(.app--snake-home) .magazine-hero__brand .wordmark {
+  .app--idle .magazine-hero__lettering,
+  .app--idle .magazine-hero__brand .wordmark {
     display: contents;
   }
-  .app--idle:not(.app--snake-home) .magazine-hero__brand .wordmark__cn {
+  .app--idle .magazine-hero__brand .wordmark__cn {
     grid-area: chinese;
     justify-self: end;
   }
-  .app--idle:not(.app--snake-home) .magazine-hero__brand .wordmark__en {
+  .app--idle .magazine-hero__brand .wordmark__en {
     grid-area: english;
     justify-self: start;
     font-size: 0.8em;
@@ -282,7 +282,7 @@
     paint-order: stroke fill;
     -webkit-text-stroke: 1.5px color-mix(in srgb, var(--bg-canvas) 82%, transparent);
   }
-  .app--idle:not(.app--snake-home) .magazine-hero__imprint {
+  .app--idle .magazine-hero__imprint {
     grid-area: imprint;
     align-self: end;
     display: block;
@@ -305,11 +305,11 @@
     line-height: 1.48;
   }
   .magazine-hero__imprint p > span { display: block; }
-  .app--idle:not(.app--snake-home) :is(.brand__sub, .magazine-hero__evidence-inline) { display: none; }
-  .app--idle:not(.app--snake-home) .magazine-hero__description {
+  .app--idle :is(.brand__sub, .magazine-hero__evidence-inline) { display: none; }
+  .app--idle .magazine-hero__description {
     max-width: min(26em, 36vw);
   }
-  .app--idle:not(.app--snake-home) .import-entry {
+  .app--idle .import-entry {
     --home-composer-depth-shadow:
       0 4px 10px -6px color-mix(in srgb, var(--text-primary) 30%, transparent),
       -4px 29px 52px -29px color-mix(in srgb, var(--text-primary) 49%, transparent);
@@ -551,7 +551,6 @@
 }
 @media (min-width: 761px) and (max-width: 1000px) {
   .app--idle .magazine-hero { --home-column-width: min(592px, 82%); }
-  .app--idle.app--snake-home .import-entry { width: 100%; margin-top: 0; }
 }
 @media (max-width: 520px) {
   .home-composer__tool { padding-inline: var(--sp-10); }
