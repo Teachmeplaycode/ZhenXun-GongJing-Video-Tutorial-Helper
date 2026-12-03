@@ -1,7 +1,7 @@
-"""Speech recognition with local Whisper, Paraformer, or Qwen-Audio-ASR.
+"""Speech recognition with local Whisper, Paraformer, Qwen-Audio-ASR, or Groq.
 
   ASR_BACKEND   auto (mlx on macOS, faster-whisper elsewhere), mlx, faster-whisper, paraformer
-                (cloud, with local faster-whisper fallback), or qwen-cloud (Qwen AI Platform)
+                (cloud, with local faster-whisper fallback), qwen-cloud (Qwen AI Platform), or groq
   ASR_MODEL     mlx-community/whisper-large-v3-turbo on Mac, small on Linux
   ASR_LANGUAGE  default zh; set to `auto` to let Whisper detect the language
 """
@@ -61,6 +61,10 @@ def available() -> bool:
         from . import qwen_asr
 
         return bool(qwen_asr.key(config))
+    if backend == "groq":
+        from . import groq_asr
+
+        return bool(groq_asr.key(config))
     try:
         if backend == "faster-whisper":
             import faster_whisper  # noqa: F401
@@ -79,6 +83,10 @@ def model_name(config: dict[str, str] | None = None) -> str:
         from . import qwen_asr
 
         return qwen_asr.model_name(config)
+    if backend == "groq":
+        from . import groq_asr
+
+        return groq_asr.model_name(config)
     default = "small" if backend in ("faster-whisper", "paraformer") else DEFAULT_MODEL
     return config.get("ASR_MODEL", default)
 
@@ -151,6 +159,10 @@ async def transcribe(path: Path) -> list[Segment]:
         from . import qwen_asr
 
         return clean(await qwen_asr.transcribe(path, config=config))
+    if backend == "groq":
+        from . import groq_asr
+
+        return clean(await groq_asr.transcribe(path, config=config))
     if backend == "paraformer":
         from . import paraformer
 

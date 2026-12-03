@@ -1,6 +1,6 @@
 # GongJ!ng? backend
 
-链接解析与本地视频上传、抽帧、本地语音转写，以及基于关键帧和语音的视频问答。链接只读取播放地址里的画面和音轨，不下载完整视频；上传的文件处理完即删除。
+链接解析与本地视频上传、抽帧、语音转写，以及基于关键帧和语音的视频问答。链接只读取播放地址里的画面和音轨，不下载完整视频；上传的文件处理完即删除。
 
 ## 运行
 
@@ -25,7 +25,7 @@ uv run python scripts/check_links.py # 用 ../datas 里的真实链接验证解�
 | --- | --- |
 | 问答与事实抽取 | `LLM_MAX_IMAGES`、`LLM_MAX_OUTPUT`、`LLM_TOOLS`、`LLM_MAX_TOOL_ROUNDS`、`LLM_MAX_TRANSCRIPT_CHARS`、`LLM_MAX_SCREEN_CHARS` |
 | 费用 | `LLM_PRICE`、`DAILY_BUDGET_YUAN`、`ASR_PRICE_PER_HOUR` |
-| 语音转写 | `ASR_BACKEND`、`ASR_MODEL`、`ASR_LANGUAGE`、`ASR_CPU_THREADS`、`QWEN_ASR_MODEL`、`QWEN_ASR_API_KEY`、`DASHSCOPE_API_KEY`（别名 `Paraformer` / `PARAFORMER_API_KEY`）、`DASHSCOPE_BASE`、`PARAFORMER_MODEL` |
+| 语音转写 | `ASR_BACKEND`、`ASR_MODEL`、`ASR_LANGUAGE`、`ASR_CPU_THREADS`、`QWEN_ASR_MODEL`、`QWEN_ASR_API_KEY`、`GROQ_ASR_MODEL`、`GROQ_ASR_API_KEY`、`DASHSCOPE_API_KEY`（别名 `Paraformer` / `PARAFORMER_API_KEY`）、`DASHSCOPE_BASE`、`PARAFORMER_MODEL` |
 
 整数格式无效时使用默认值，低于既有最小值时取最小值。计费值必须是有限的非负数，`DAILY_BUDGET_YUAN=0` 可以关闭每日额度。
 
@@ -39,12 +39,13 @@ uv run python scripts/check_links.py # 用 ../datas 里的真实链接验证解�
 
 ### 自带模型 API Key
 
-在「设置 → 模型与 API」选择协议和服务预设，再填模型名及对应密钥。「读取模型列表」支持 OpenAI 兼容的 `/models` 和 Ollama 的 `/api/tags`，服务未提供列表时可手填。「测试连接」使用当前未保存的表单检查流式回复、用量、工具和看图。通过后保存，后续问答使用新配置。
+在「设置 → 模型与 API」分别配置文本模型、视觉模型和语音转写。文本模型默认使用 DeepSeek 的 `deepseek-flash`，填写 DeepSeek 的 API Key 即可。文本和视觉均可另选服务预设，再填写对应的模型名及密钥。「读取模型列表」支持 OpenAI 兼容的 `/models` 和 Ollama 的 `/api/tags`，服务未提供列表时可手填。「测试连接」使用当前未保存的表单检查模型能力。通过后保存，后续问答使用新配置。
 
 - 旧配置 `LLM_PROVIDER=deepseek` 和 `DEEPSEEK_API_KEY` 仍可用。其他服务使用 `LLM_PROVIDER=openai`、`LLM_PRESET`、`LLM_MODEL` 和 `LLM_API_KEY`。选用自定义预设时还需填写 `LLM_BASE_URL`。
 - 服务地址填写 API 根路径。例如 OpenAI 使用 `https://api.openai.com/v1`，本机 vLLM 默认 `http://localhost:8000/v1`。粘贴以 `/chat/completions` 结尾的地址会自动去掉该后缀。Azure 兼容地址可带 `api-version`，并选用 `api-key` 请求头。
 - 协议选项支持 `LLM_MAX_TOKENS_PARAM`、`LLM_SEND_TEMPERATURE`、`LLM_STREAM_USAGE`、`LLM_THINKING`、`LLM_AUTH_STYLE`、`LLM_EXTRA_HEADERS` 和 `LLM_PROXY`。密钥、自定义头和代理地址只在本机存储。
 - `VISION_MODE=same` 沿用同一个模型，`separate` 让独立的 `VISION_*` 模型描述图片，再交给文本模型回答，`off` 仅使用语音转写与画面文字。图片引用仍跟随原有帧号和时间。视觉模型可单独设置 `VISION_FIRST_TOKEN_TIMEOUT` 和 `VISION_PRICE`。
+- 「千问 AI 平台（按量）」预设可用于文本或视觉，预填 `qwen3-vl-plus`。用环境变量配置独立视觉模型时，设置 `VISION_MODE=separate`、`VISION_PRESET=qwen`、`VISION_MODEL=qwen3-vl-plus` 和 `VISION_API_KEY`。[千问视觉理解文档](https://platform.qianwenai.com/docs/developer-guides/multimodal/vision)
 - DeepSeek 使用已有的计费默认值，其他服务可配置 `LLM_PRICE`。用量仍由上游流式响应提供。
 
 ## 结构
@@ -259,9 +260,15 @@ B 站自带字幕匿名拿不到（字幕列表为空或要求登录），所以
 
 实测（M5 Pro）：12 分钟口播视频，读音轨约 4 秒，识别约 19 秒，共 424 句，比抽帧（41 秒）先完成。有同音错字（如「边化」识别成「编画」），提示词要求模型保留原话并说明可能识别有误。
 
-### 千问 ASR 云端转写
+### 云端转写服务
 
-在「设置 → 本地运行 → 语音转写」选择「千问 ASR（云端）」。默认模型为 `qwen-audio-3.1-asr-flash`，也可选择 `qwen-audio-3.0-asr-flash`。帧寻从视频提取音轨，按接口时长要求分段发送给千问 AI 平台，读取带时间戳的句子供问答引用。[识别模型与时间戳说明](https://platform.qianwenai.com/docs/developer-guides/speech/asr)
+在「设置 → 模型与 API → 语音转写」可选本机 Whisper、千问 ASR、Paraformer 或 Groq Whisper。帧寻从视频提取音轨，按接口要求发送给选中的云端服务，并用返回的句段时间戳定位原视频。
+
+| 服务 | `ASR_BACKEND` | 模型及 API Key |
+| --- | --- | --- |
+| 千问 ASR | `qwen-cloud` | `QWEN_ASR_MODEL` 选 `qwen-audio-3.1-asr-flash`（默认）或 `qwen-audio-3.0-asr-flash`，密钥填 `QWEN_ASR_API_KEY`。[千问语音识别接口](https://platform.qianwenai.com/docs/api-reference/speech-recognition/qwen-audio-asr/http-api) |
+| 阿里百炼 Paraformer | `paraformer` | 填 `DASHSCOPE_API_KEY`，可用 `PARAFORMER_MODEL` 指定模型。 |
+| Groq Whisper | `groq` | `GROQ_ASR_MODEL` 选 `whisper-large-v3-turbo`（默认）或 `whisper-large-v3`，密钥填 `GROQ_ASR_API_KEY`。[Groq 语音转写文档](https://console.groq.com/docs/speech-to-text) |
 
 也可在 `backend/.env` 配置以下变量。
 
@@ -271,7 +278,7 @@ QWEN_ASR_MODEL=qwen-audio-3.1-asr-flash
 QWEN_ASR_API_KEY=填你的千问AI平台按量API密钥
 ```
 
-如果问答已使用 `https://maas.qianwenaiapi.com/compatible-mode/v1`，可省略 `QWEN_ASR_API_KEY` 以复用该服务的问答密钥。转写调用同一域名的原生 DashScope 录音识别接口，请使用千问 AI 平台按量 API Key。[千问语音识别接口](https://platform.qianwenai.com/docs/api-reference/speech-recognition/qwen-audio-asr/http-api)
+文本或独立视觉模型使用同一千问按量服务 `https://maas.qianwenaiapi.com/compatible-mode/v1` 时，可省略 `QWEN_ASR_API_KEY` 以复用对应密钥。转写调用同一域名的原生 DashScope 录音识别接口。 [千问语音识别接口](https://platform.qianwenai.com/docs/api-reference/speech-recognition/qwen-audio-asr/http-api)
 
 ## 画面文字
 
@@ -295,7 +302,7 @@ QWEN_ASR_API_KEY=填你的千问AI平台按量API密钥
 - 超时：DeepSeek 繁忙时不会报错，而是用 keep-alive 把请求挂住最长 10 分钟。所以 90 秒内没收到第一个字就以 `busy` 结束；开始出字后整条回答最多 5 分钟。
 - 后端从会话里取最近 4 轮已完成的问答作为上下文（只发文字），图片只随当前问题发送。
 - 本地模型：在 `backend/.env` 写 `LLM_PROVIDER=ollama`、`LLM_MODEL=qwen3.5:9b` 即改用本机 Ollama（不需要密钥）。走原生 `/api/chat`，因为 Ollama 的 OpenAI 兼容接口不能设上下文长度（固定 32K，超出会被悄悄截掉）；上下文用 `OLLAMA_NUM_CTX`（默认 65536），关闭思考，首字限时默认 300 秒。实测 qwen3.5:9b（M5 Pro）：同一条 12 分钟视频，16 帧加全部转写首字约 14 秒、输入 7.3k token；64 帧首字约 39 秒、输入 1.9 万 token。qwen3-vl:8b 的图片 token 约多 3 倍，16 帧首字要 90 秒。本地模型不太遵守"不用 Markdown"的要求，回答里可能出现 `**`。
-- 配置（写在 `backend/.env` 或环境变量里，环境变量优先，修改后重启）：`LLM_API_KEY` / `DEEPSEEK_API_KEY` / `LLM_KEY_FILE`，`LLM_BASE_URL`（默认 `https://api.deepseek.com`），`LLM_MODEL`（默认 `deepseek-flash`）。换成其他 OpenAI 兼容服务只需改这三项，服务需支持 `image_url` 图片输入。
+- 文本模型可用 `LLM_API_KEY`、`DEEPSEEK_API_KEY` 或 `LLM_KEY_FILE` 提供密钥。默认服务地址为 `https://api.deepseek.com`、模型为 `deepseek-flash`。切换 OpenAI 兼容服务时配置对应的预设或服务地址、模型和密钥。视觉与文本使用同一模型时，该服务需支持 `image_url` 图片输入。
 - 实测：12 分钟视频全部 64 帧，约 13k 输入 token、11 秒完成；21 秒视频发 16 帧时约 3.6k token、7 秒。
 - 本地上传的视频帧只在浏览器里，问答仍走前端模拟数据。
 

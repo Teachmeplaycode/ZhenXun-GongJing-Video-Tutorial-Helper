@@ -51,6 +51,22 @@ def test_credentials_reuse_only_the_official_paygo_origin(tmp_path):
                          "LLM_KEY_FILE": str(keyfile)}) == "from-file-fixture"
 
 
+def test_qwen_can_reuse_a_separate_qwen_vision_key_and_never_a_foreign_key(tmp_path):
+    split = {"LLM_PROVIDER": "openai", "LLM_PRESET": "deepseek", "LLM_API_KEY": "deepseek-fixture",
+             "VISION_MODE": "separate", "VISION_PRESET": "qwen", "VISION_API_KEY": "vision-fixture"}
+    assert qwen_asr.key(split) == "vision-fixture"
+    assert qwen_asr.key({**split, "VISION_MODE": "same"}) == ""
+    assert qwen_asr.key({**split, "VISION_MODE": "off"}) == ""
+    for address in ("http://maas.qianwenaiapi.com", "https://maas.qianwenaiapi.com:8443",
+                    "https://maas.qianwenaiapi.com.other.test", "https://api.deepseek.com"):
+        assert qwen_asr.key({**split, "VISION_BASE_URL": address}) == ""
+    assert qwen_asr.key({**split, "LLM_PRESET": "qwen", "LLM_API_KEY": "same-platform-text"}) == "same-platform-text"
+    assert qwen_asr.key({**split, "QWEN_ASR_API_KEY": "dedicated-fixture"}) == "dedicated-fixture"
+    keyfile = tmp_path / "mock-vision-key"
+    keyfile.write_text("from-vision-file-fixture\n")
+    assert qwen_asr.key({**split, "VISION_API_KEY": "", "VISION_KEY_FILE": str(keyfile)}) == "from-vision-file-fixture"
+
+
 def test_auto_and_cloud_resolution(monkeypatch):
     monkeypatch.setattr(asr, "sys", SimpleNamespace(platform="darwin"))
     assert asr.backend_name({"ASR_BACKEND": "auto"}) == asr.backend_name({}) == "mlx"
@@ -69,6 +85,7 @@ def test_large_clip_is_bounded_offset_and_charged_once_per_request(tmp_path, mon
     charges = []
     sent = []
     running = peak = 0
+    first_batch_ready = asyncio.Event()
     monkeypatch.setattr(qwen_asr.spend, "record", lambda kind, yuan, units: charges.append((kind, yuan, units)))
 
     async def recognize(request):
@@ -90,7 +107,10 @@ def test_large_clip_is_bounded_offset_and_charged_once_per_request(tmp_path, mon
         sent.append(seconds)
         running += 1
         peak = max(peak, running)
-        await asyncio.sleep(0)
+        if seconds == 180:
+            if running == 2:
+                first_batch_ready.set()
+            await asyncio.wait_for(first_batch_ready.wait(), 5)
         running -= 1
         usage = {"duration": seconds, "input_tokens": 100, "output_tokens": 10}
         first = output(sentence(1, 100, 300, "Hello world."), usage)

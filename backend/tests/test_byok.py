@@ -30,6 +30,26 @@ def test_legacy_and_preset_resolution():
         config(LLM_MODEL="")
 
 
+@pytest.mark.parametrize(("role", "mode", "prefix", "expected"), [
+    ("text", "same", "LLM", {"tools", "vision"}),
+    ("text", "separate", "LLM", {"tools"}),
+    ("text", "off", "LLM", {"tools"}),
+    ("vision", "separate", "VISION", {"vision"}),
+])
+def test_settings_probe_checks_only_the_selected_role(files, monkeypatch, role, mode, prefix, expected):
+    import app
+
+    async def run_probe(draft, saved, selected, updates, *, checks):
+        assert selected == prefix and draft["VISION_MODE"] == mode
+        assert checks == expected
+        return {name: {"ok": True} for name in checks}
+
+    monkeypatch.setattr(app.llm_probe, "probe", run_probe)
+    response = _client().post(f"/api/settings/llm/test?role={role}", json={"values": {"VISION_MODE": mode}})
+    assert response.is_success
+    assert set(response.json()["checks"]) == expected
+
+
 def test_endpoint_auth_and_compatibility_flags():
     profile = config(LLM_BASE_URL="https://unit.test/deploy/q/chat/completions/?api-version=2025-01-01-preview",
                      LLM_AUTH_STYLE="api-key", LLM_MAX_TOKENS_PARAM="max_completion_tokens",
