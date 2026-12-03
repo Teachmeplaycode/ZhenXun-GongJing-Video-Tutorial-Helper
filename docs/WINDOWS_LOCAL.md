@@ -30,6 +30,7 @@ macOS / Linux 使用 `python3 start.py`，均复用同一套首页和设置
 
 Windows / Linux 安装包含 faster-whisper 和 RapidOCR，Mac 使用对应平台后端
 首次语音转写可能下载 Whisper 权重，模型大小和内存取决于所选模型
+语音转写也可在设置中选择「千问 ASR（云端）」并填写按量 API Key。若要在本机运行 Qwen3-ASR，可用 `start.cmd --qwen-asr torch` 安装 CPU 依赖，再准备识别模型和 ForcedAligner。 [安装与模型下载](../backend/README.md#本机-qwen3-asr)
 扫码需要 Playwright 浏览器组件，启动器会尝试安装，失败时可再次启动补装
 未配置模型密钥时仍能进入首页配置，但无法进行模型问答
 
@@ -51,5 +52,5 @@ Windows 同样可以在终端执行 `start.cmd --check`
 ## 维护验收
 
 CI 的 Windows job 使用带中文和空格的真实工作目录，检查 start.cmd、锁定依赖、ASR/OCR 导入、设置接口、本地启动、视频抽帧及退出清理
-`scripts/local_launcher_smoke.py` 不调用付费模型、不下载识别模型，临时禁用 OCR 并使用无音轨视频，配置文件原值在 finally 中恢复
+`scripts/local_launcher_smoke.py` 使用无音轨视频，验证默认关闭 OCR、上传、抽帧和退出，配置文件原值在 finally 中恢复
 真实语音识别效果和各平台扫码需要独立业务验收

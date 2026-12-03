@@ -19,7 +19,7 @@ from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from modules import accounts, archive, backup, blender, readiness, clip, compare, compare_check, log, members, playback, recipe, recipe_revise, recipe_script, spend, steps, steps_pipeline, steps_review, stuck, visitors
 from modules.blender import check as blender_check
@@ -70,6 +70,7 @@ KEEP_UPLOADS = os.environ.get("KEEP_UPLOADS", "on").lower() not in ("0", "off", 
 registry = default_registry()
 store = SessionStore(DB_PATH)
 jobs: dict[str, FrameJob] = {}  # active jobs; saved sessions are restored on demand
+media_retrying: set[str] = set()  # claims held while a retry may be refreshing addresses
 tasks: set[asyncio.Task] = set()
 llm: ChatClient | OllamaClient | None = None
 decider: Decider | None = None
@@ -147,6 +148,8 @@ class LinkRequest(BaseModel):
     part: int | None = None
     task: str = ""  # question typed on the import screen, kept with the session
     sampling: dict | None = None  # preset and overrides chosen on the import screen (modules/frames/sampling)
+    session_id: str | None = Field(default=None, min_length=1, max_length=80)
+    source_order: int = Field(default=0, ge=0, le=1_000_000)
 
 
 class AgentRequest(BaseModel):
@@ -158,6 +161,9 @@ class AgentRequest(BaseModel):
     papers: bool = True  # composer switch: may it search papers
     history: bool = True  # send earlier turns along; the eval runner turns it off so questions don't influence each other
     images: list[str] = []  # pictures the person attached (POST /api/link-jobs/{id}/attachments), by id
+    session_id: str | None = Field(default=None, min_length=1, max_length=80)
+    turn_id: str | None = Field(default=None, min_length=1, max_length=80)
+    source_order: int = Field(default=0, ge=0, le=1_000_000)
 
 
 @app.exception_handler(ResolveError)
@@ -175,7 +181,7 @@ async def on_unexpected(request: Request, exc: Exception):
 def prune(force: bool = False) -> None:
     """Unload idle jobs from memory; on startup also delete frame folders no session owns."""
     now = time.time()
-    for job_id in [j for j, job in jobs.items() if now - job.created > JOB_TTL and not job.running]:
+    for job_id in [j for j, job in jobs.items() if now - job.created > JOB_TTL and j not in media_retrying and not busy(job)]:
         jobs.pop(job_id)
     if force and DATA_DIR.exists():
         saved = store.ids()
@@ -354,6 +360,11 @@ def snapshot(job: FrameJob) -> dict:
     return {**job.snapshot(), "transcript": job.transcript.summary(), "screentext": job.screentext.summary()}
 
 
+def conversation_source(job: FrameJob) -> dict:
+    return {"id": job.id, "title": job.video.title, "duration": job.video.duration,
+            "kind": "images" if images.is_images(job.video) else "video"}
+
+
 def samples() -> list[str]:
     """Sessions anyone may open on the public site (SAMPLE_SESSIONS: ids, comma-separated): finished
     tutorials, so a first visit (a judge) can ask straight away instead of waiting for an import."""
@@ -401,6 +412,10 @@ def own_job(job_id: str) -> FrameJob:
     return job
 
 
+def vision_enabled() -> bool:
+    return all_settings().get("VISION_MODE", "same").strip().lower() != "off"
+
+
 def get_llm() -> ChatClient | OllamaClient | VisionRouter:
     """Created on first use so a missing key only affects questions, not link parsing."""
     global llm
@@ -445,6 +460,7 @@ def sse(event: dict) -> str:
 VERSION = os.environ.get("APP_VERSION", "dev")  # the commit the image was built from (deploy/linyi/Dockerfile)
 INSIDE = {"127.0.0.1", "::1"}  # the container itself
 answering: set[str] = set()  # answers being streamed right now (run ids), for /api/internal/busy
+answering_sessions: dict[str, str] = {}  # run id → saved conversation while its answer is live
 
 
 def from_inside(request: Request) -> bool:
@@ -468,7 +484,7 @@ async def health(request: Request, deep: int = 0):
     if visitors.enabled():
         platforms = [p for p in platforms if p in visitors.platforms()]
     return {"ok": True, "version": VERSION, "platforms": platforms, "ffmpeg": bool(shutil.which("ffmpeg")),
-            "model": model, "vision": all_settings().get("VISION_MODE", "same").strip().lower() != "off",
+            "model": model, "vision": vision_enabled(),
             "public": visitors.enabled(), **(member_service.status() if visitors.enabled() else {})}
 
 
@@ -516,7 +532,8 @@ complete_service = CompleteService(lambda job_id: get_job(job_id), lambda: get_l
 app.include_router(complete_service.router)
 notes_service = NotesService(lambda job_id: get_job(job_id), spawn, lambda: get_llm(),
                              chapters_busy=lambda job_id: job_id in chapter_service.running,
-                             get_messages=lambda job_id: store.messages(job_id), own_job=lambda job_id: own_job(job_id))
+                             get_messages=lambda job_id: store.source_messages(job_id),
+                             own_job=lambda job_id: own_job(job_id))
 app.include_router(notes_service.router)
 
 
@@ -524,12 +541,20 @@ app.include_router(notes_service.router)
 async def create_link_job(body: LinkRequest):
     """Resolve the link and start sampling frames in the background."""
     prune()
+    parent_id = None
+    if body.session_id:
+        own_job(body.session_id)
+        parent_id = store.conversation_id(body.session_id) or body.session_id
+        if parent_id != body.session_id:
+            own_job(parent_id)
     timer = log.Timer()
     try:
         if visitors.enabled():  # refused before the link is fetched with the owner's logins
             visitors.check_platform(registry.find(extract_url(body.url)).platform)
             member_service.require("imports")
         resolver, video = await registry.resolve(body.url, body.part)
+        if parent_id:  # the conversation may have been deleted during resolution
+            own_job(parent_id)
         visitors.check_platform(getattr(resolver, "platform", video.platform))  # alcedo labels videos by site (douyin …)
         member_service.charge("imports")  # counted once the link resolves: a typo costs nothing
     except ResolveError as exc:
@@ -542,15 +567,15 @@ async def create_link_job(body: LinkRequest):
         job = FrameJob(job_id, video, resolver, DATA_DIR / job_id, count=len(video.extra["images"]))
         job.transcript, job.screentext = Transcript(), ScreenText()
         jobs[job_id] = job
-        store.create(job, body.url, body.task, visitors.owner())
+        store.create(job, body.url, body.task, visitors.owner(), parent_id=parent_id, source_order=body.source_order)
         spawn(process_images(job))
-        return snapshot(job)
+        return {**snapshot(job), "session_id": parent_id or job_id}
     plan = sampling.plan(body.sampling, video.duration or 0)
     job = FrameJob(job_id, video, resolver, DATA_DIR / job_id, count=plan.frames)
     job.transcript = Transcript()
     frames_run = start_sampling(job, plan)
     jobs[job_id] = job
-    store.create(job, body.url, body.task, visitors.owner())
+    store.create(job, body.url, body.task, visitors.owner(), parent_id=parent_id, source_order=body.source_order)
     spawn(frames_run)
     spawn(transcribe(job))
     if plan.ocr_fps:
@@ -558,7 +583,7 @@ async def create_link_job(body: LinkRequest):
     spawn(find_cuts(job))
     chapter_service.start(job)
     warm_decider()
-    return snapshot(job)
+    return {**snapshot(job), "session_id": parent_id or job_id}
 
 
 async def process_images(job: FrameJob) -> None:
@@ -759,11 +784,21 @@ async def job_frame(job_id: str, index: int, detail: bool = False):
 
 @app.post("/api/link-jobs/{job_id}/retry")
 async def retry_missing(job_id: str):
-    """Sample the missing frames again (trial-limited ones excluded); a failed transcript or on-screen text pass is redone too."""
+    """Retry missing frames, unfinished transcription and failed on-screen text."""
     job = own_job(job_id)
-    if busy(job):
-        raise HTTPException(409, "仍在抓取中，请稍后再试")
+    if job_id in media_retrying:
+        raise HTTPException(409, "正在准备重试，请稍候")
+    media_retrying.add(job_id)
+    try:
+        return await _retry_media(job)
+    finally:
+        media_retrying.discard(job_id)
+
+
+async def _retry_media(job: FrameJob) -> dict:
     if images.is_images(job.video):  # pictures: fetch the missing ones again, then read their text
+        if busy(job):
+            raise HTTPException(409, "仍在读取图片，请稍后再试")
         since = len(job.events)
         indexes = await job.retry_missing()
 
@@ -777,6 +812,14 @@ async def retry_missing(job_id: str):
         job.screentext.status = "running"
         spawn(again())
         return {"retrying": len(indexes), "transcript": False, "screentext": True, "since": since}
+    redo_frames = not (job.running or job.filling) and any(
+        slot.status == "missing" and slot.reason != "trial" for slot in job.slots)
+    redo_transcript = job.transcript.status in {"failed", "unavailable"}
+    redo_screen = job.screentext.status == "failed" and sampling.saved(job.video).get("ocr_fps") != 0
+    if not (redo_frames or redo_transcript or redo_screen):
+        if busy(job):
+            raise HTTPException(409, "仍在抓取中，请稍后再试")
+        return {"retrying": 0, "transcript": False, "screentext": False, "since": len(job.events)}
     if job.video.platform == LOCAL:
         kept = next((path for path in job.root.glob(f"{SOURCE}.*") if path.is_file()), None)
         if kept is None:
@@ -784,22 +827,24 @@ async def retry_missing(job_id: str):
         job.video.streams = [Stream(str(kept), {}, "local-file")]
         job.video.audio_streams = [Stream(str(kept), {}, "local-file")]
         job.restored = False
-    redo_transcript = job.transcript.status == "failed"
-    redo_screen = job.screentext.status == "failed" and sampling.saved(job.video).get("ocr_fps") != 0
-    if job.restored and (redo_transcript or redo_screen or any(s.status == "missing" and s.reason != "trial" for s in job.slots)):
+    if job.restored:
         # Rebuilt after a restart without stream addresses: resolve the link again first.
         saved_sampling = dict(sampling.saved(job.video))
-        _, job.video = await registry.resolve(job.video.canonical_url, job.video.part)
+        resolver, job.video = await registry.resolve(job.video.canonical_url, job.video.part)
+        if resolver is not None:
+            job.resolver = resolver
         if saved_sampling:
             job.video.extra["sampling"] = saved_sampling
         job.restored = False
     since = len(job.events)
-    indexes = await job.retry_missing()
-    # Claimed before the tasks start, so an event stream opened right away stays open for them.
+    indexes = await job.retry_missing() if redo_frames else []
+    # Publish the replacement state immediately so an SSE reader does not display the old error.
     if redo_transcript:
-        job.transcript.status = "running"
+        job.transcript.status, job.transcript.message = "running", "正在重试语音转写"
+        job.emit({"type": "transcript", **job.transcript.summary()})
     if redo_screen:
-        job.screentext.status = "running"
+        job.screentext.status, job.screentext.message = "running", "正在重试画面文字识别"
+        job.emit({"type": "screentext", **job.screentext.summary()})
     if indexes:
         job.running = True
         spawn(sample(job, indexes))
@@ -948,7 +993,7 @@ async def build_steps(job_id: str):
 
     steps_building.add(job.id)
     try:
-        record = await steps.build(job, complete, sharp=AgentTools(job).sharp)
+        record = await steps.build(job, complete, sharp=AgentTools(job).sharp, visual=vision_enabled())
     except LLMError as err:
         raise HTTPException(502, f"整理步骤失败：{err.message}") from err
     finally:
@@ -993,7 +1038,7 @@ async def build_steps_review(job_id: str):
 
     reviewing.add(job.id)
     try:
-        record = await steps_review.build(job, cards["steps"], complete)
+        record = await steps_review.build(job, cards["steps"], complete, visual=vision_enabled())
     except LLMError as err:
         raise HTTPException(502, f"检查步骤失败：{err.message}") from err
     finally:
@@ -1047,7 +1092,7 @@ async def start_steps_auto(job_id: str):
     async def build(j):
         steps_building.add(j.id)
         try:
-            record = await steps.build(j, complete, sharp=AgentTools(j).sharp)
+            record = await steps.build(j, complete, sharp=AgentTools(j).sharp, visual=vision_enabled())
         finally:
             steps_building.discard(j.id)
         log.event("steps", job_id=j.id, status=record["status"], count=len(record["steps"]), auto=True)
@@ -1056,7 +1101,7 @@ async def start_steps_auto(job_id: str):
     async def review(j, cards_):
         reviewing.add(j.id)
         try:
-            record = await steps_review.build(j, cards_, lambda m: complete(m, 2000))
+            record = await steps_review.build(j, cards_, lambda m: complete(m, 2000), visual=vision_enabled())
         finally:
             reviewing.discard(j.id)
         log.event("steps.review", job_id=j.id, status=record["status"], issues=len(record["issues"]), auto=True)
@@ -1217,7 +1262,7 @@ async def build_compare(body: CompareRequest):
 
     try:
         for j in missing:
-            await steps.build(j, complete, sharp=AgentTools(j).sharp)
+            await steps.build(j, complete, sharp=AgentTools(j).sharp, visual=vision_enabled())
         cards = [steps.load(j.root) or {} for j in jobs]
         empty = [j.video.title for j, c in zip(jobs, cards) if c.get("status") != "done" or c.get("kind") == "content"]
         if empty and len(jobs) - len(empty) < 2:
@@ -1245,7 +1290,13 @@ async def job_related(job_id: str):
     except ResolveError as exc:
         return {"status": "failed", "items": [], "message": exc.message}
     mine_words = locate.words(job.video.title)
-    have = {(s.get("video_id") or "") for s in store.list(200, owner=visitors.current.get() if visitors.enabled() else None)}
+    # The comparison picker can select recent standalone sessions and sources of this conversation.
+    history = (await list_sessions())["sessions"]
+    have = {s["video_id"] for s in history if s["kind"] != "images"}
+    root_id = store.conversation_id(job_id) or job_id
+    if mine(root_id):
+        have.update(source.video.video_id for source_id in [root_id, *store.children(root_id)]
+                    if (source := find_job(source_id)) and not images.is_images(source.video))
     for it in items:
         it["shared"] = len(mine_words & locate.words(it["title"]))
         it["imported"] = it["url"].rstrip("/").rsplit("/", 1)[-1] in have
@@ -1524,6 +1575,16 @@ class StudioRequest(BaseModel):
     format: str = "gif"
 
 
+def save_manual_card(job: FrameJob, data: dict) -> bool:
+    root_id = store.conversation_id(job.id)
+    if not root_id or not mine(root_id):  # a public sample is read-only; a replay can finish after deletion
+        return False
+    if job.id != root_id:
+        data = {**data, "source": conversation_source(job)}
+    store.add_message(root_id, "assistant", "", data=data)
+    return True
+
+
 @app.post("/api/link-jobs/{job_id}/studio")
 async def save_studio(job_id: str, body: StudioRequest):
     """Keep a clip studio card (\"我要这段的 GIF\") with its session, so it comes back on reopening.
@@ -1531,12 +1592,10 @@ async def save_studio(job_id: str, body: StudioRequest):
     job = get_job(job_id)
     if body.format not in ("gif", "mp4"):
         raise HTTPException(400, "格式只能是 gif 或 mp4")
-    if not mine(job.id):
-        return {"ok": True, "saved": False}  # a sample: the card works, but stays out of it
-    store.add_message(job.id, "assistant", "", data={"manual": "clip", "request": body.text[:500],
-                                                    "range": [round(body.start, 2), round(body.end, 2)], "format": body.format,
-                                                    **({"command": body.command} if body.command else {})})
-    return {"ok": True}
+    saved = save_manual_card(job, {"manual": "clip", "request": body.text[:500],
+                                   "range": [round(body.start, 2), round(body.end, 2)], "format": body.format,
+                                   **({"command": body.command} if body.command else {})})
+    return {"ok": True} if saved else {"ok": True, "saved": False}
 
 
 @app.post("/api/link-jobs/{job_id}/replay")
@@ -1556,8 +1615,7 @@ async def manual_replay(job_id: str, body: ReplayRequest):
         {"type": "tool_call.output", "call_id": call_id, "stdout": result.text, "exit_code": 0, "data": result.data, "t": round(timer.ms / 1000, 2)},
         {"type": "tool_call.completed", "call_id": call_id, "result_count": result.count, "t": round(timer.ms / 1000, 2)},
     ]
-    if mine(job.id):
-        store.add_message(job.id, "assistant", "", data={"events": events, "manual": "replay"})
+    save_manual_card(job, {"events": events, "manual": "replay"})
     return {"manual": "replay", "events": events}
 
 
@@ -1607,13 +1665,25 @@ async def agent_run(body: AgentRequest):
                     yield chunk
         finally:
             answering.discard(run_id)
+            answering_sessions.pop(run_id, None)
 
     async def answer():
         job = find_job(body.video_id)
         if job is None:
             yield sse({"type": "run.error", "run_id": run_id, "code": "job_not_found", "message": "这个会话已被删除，请重新解析链接"})
             return
-        if body.images and all_settings().get("VISION_MODE", "same").strip().lower() == "off":
+        session_id = job.id
+        grouped = bool(body.session_id or body.turn_id)
+        if grouped:
+            root = find_job(body.session_id) if body.session_id else None
+            root_id = store.conversation_id(root.id) if root else None
+            if not root_id or not body.turn_id or store.conversation_id(job.id) != root_id or not find_job(root_id):
+                yield sse({"type": "run.error", "run_id": run_id, "code": "session_mismatch",
+                           "message": "该视频不属于当前会话，请重新打开会话"})
+                return
+            session_id = root_id
+        answering_sessions[run_id] = session_id
+        if body.images and not vision_enabled():
             yield sse({"type": "run.error", "run_id": run_id, "code": "vision_off",
                        "message": "仅文字模式无法分析截图，请在设置中启用视觉模型"})
             return
@@ -1628,14 +1698,21 @@ async def agent_run(body: AgentRequest):
             yield sse({"type": "run.error", "run_id": run_id, **err.as_dict()})
             return
         frames = body.scope.get("frames") if body.scope.get("type") == "frames" else None
-        keep = mine(job.id)  # someone else's sample: answered, but nothing is written into it
-        history = store.history(job.id) if body.history and keep else []
+        keep = mine(session_id)  # someone else's sample: answered, but nothing is written into it
+        history = []
+        if body.history and keep:
+            history = store.history(session_id, source_id=job.id) if grouped else store.history(session_id)
         framed = store.framed(job.id) if keep else []  # read before the question is saved: it ends the run of hand replays
         attached = [i for i in body.images[:ATTACH_MAX] if ATTACH_ID.fullmatch(i) and (DATA_DIR / job.id / "attachments" / f"{i}.jpg").is_file()]
         if keep:
-            store.add_message(job.id, "user", body.question, data={"frames": frames or [], "images": [
+            user = {"frames": frames or [], "images": [
                 {"id": i, "url": f"/api/link-jobs/{job.id}/attachments/{i}.jpg"} for i in attached],
-                "web": body.web, "papers": body.papers, **({"command": body.command} if body.command else {})})
+                "web": body.web, "papers": body.papers, **({"command": body.command} if body.command else {})}
+            if grouped:
+                store.add_turn_message(session_id, "user", body.question,
+                                       data={**user, "turn_id": body.turn_id, "video_id": job.id})
+            else:
+                store.add_message(session_id, "user", body.question, data=user)
         # The answer is saved as its text plus its events in order, consecutive text deltas merged,
         # so the UI can replay where text fell between tool calls. `t` is seconds since the question.
         # A disconnect (the user pressed stop) saves what arrived so far.
@@ -1678,7 +1755,12 @@ async def agent_run(body: AgentRequest):
             if status == "stopped":
                 events.append({"type": "run.error", "code": "stopped", "message": "已停止"})
             if keep:
-                store.add_message(job.id, "assistant", "".join(text), status=status, data={"events": events})
+                data = {"events": events}
+                if grouped:
+                    data.update(turn_id=body.turn_id, source_order=body.source_order, source=conversation_source(job))
+                    store.add_turn_message(session_id, "assistant", "".join(text), status=status, data=data)
+                else:
+                    store.add_message(session_id, "assistant", "".join(text), status=status, data=data)
             usage = final.get("usage") or {}
             log.event("answer", run_id=run_id, job_id=job.id, platform=job.video.platform, question=body.question[:200], command=body.command,
                       status=status, code=final.get("code"), message=final.get("message") if status == "error" else None,
@@ -1901,21 +1983,24 @@ async def list_sessions(limit: int = 50):
 async def get_session(session_id: str):
     """Everything needed to reopen a session: the job snapshot plus its conversation."""
     job = get_job(session_id)
-    keep = mine(session_id)  # a sample opens clean for everyone but its owner
-    return {**snapshot(job), "task": store.get(session_id)["task"] if keep else "", "messages": store.messages(session_id) if keep else [],
-            "sample": session_id in samples()}
+    root_id = store.conversation_id(session_id) or session_id
+    keep = mine(root_id)  # a sample opens clean for everyone but its owner
+    sources = [snapshot(source) for i in [root_id, *store.children(root_id)] if (source := find_job(i))] if keep else []
+    return {**snapshot(job), "session_id": root_id if keep else session_id, "sources": sources,
+            "task": store.get(root_id)["task"] if keep else "",
+            "messages": store.conversation_messages(root_id) if keep else [], "sample": session_id in samples()}
 
 
 @app.get("/api/samples")
 async def list_samples():
     """The sample sessions (finished tutorials anyone may open), in the order SAMPLE_SESSIONS names them."""
     wanted = samples()
-    found = {s["id"]: s for s in store.list(500) if s["id"] in wanted}
+    found = {s["id"]: s for s in store.list(500, include_attached=True) if s["id"] in wanted}
     return {"samples": [{k: found[i][k] for k in ("id", "title", "author", "platform", "duration", "kind", "frames_ok", "cover_index")}
                         for i in wanted if i in found]}
 
 
-app.include_router(create_export_router(store=store, get_job=get_job, data_dir=DATA_DIR))
+app.include_router(create_export_router(store=store, get_job=get_job, data_dir=DATA_DIR, can_read_history=mine))
 
 
 @app.delete("/api/sessions/{session_id}")
@@ -1925,12 +2010,17 @@ async def delete_session(session_id: str):
         raise HTTPException(404, "会话不存在")
     if not mine(session_id):
         raise HTTPException(403, "示例视频不能删除")
-    if busy(job):
-        raise HTTPException(409, "仍在抓取中，请稍后再删除")
-    chapter_service.remove(session_id)
-    jobs.pop(session_id, None)
+    if store.conversation_id(session_id) != session_id:
+        raise HTTPException(409, "这是会话中的视频，请从会话管理")
+    source_ids = [session_id, *store.children(session_id)]
+    if (any(i in media_retrying or busy(get_job(i)) for i in source_ids)
+            or any(i in source_ids for i in answering_sessions.values())):
+        raise HTTPException(409, "仍在抓取或回答中，请稍后再删除")
     store.delete(session_id)
-    archive.remove_job(DATA_DIR / session_id, f"{SOURCE}.*")
-    archive.remove_job(DATA_DIR / session_id, "clips/*")  # cut GIFs / MP4s kept in the bucket
-    shutil.rmtree(DATA_DIR / session_id, ignore_errors=True)
+    for source_id in source_ids:
+        chapter_service.remove(source_id)
+        jobs.pop(source_id, None)
+        archive.remove_job(DATA_DIR / source_id, f"{SOURCE}.*")
+        archive.remove_job(DATA_DIR / source_id, "clips/*")  # cut GIFs / MP4s kept in the bucket
+        shutil.rmtree(DATA_DIR / source_id, ignore_errors=True)
     return {"ok": True}

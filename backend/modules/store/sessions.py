@@ -1,4 +1,4 @@
-"""Saved analysis sessions in SQLite: one per link job, with its frame states and conversation.
+"""Saved video jobs in SQLite, with their frame states and conversation membership.
 
 A session outlives the in-memory FrameJob: after a restart the job is rebuilt from here (without
 stream addresses), so its frames can still be viewed and questioned.
@@ -29,7 +29,9 @@ CREATE TABLE IF NOT EXISTS sessions (
   slots TEXT NOT NULL,            -- [{index, time, status, reason}]
   transcript TEXT,                -- Transcript.as_dict(): {status, message, segments: [{start, end, text}]}
   screentext TEXT,                -- ScreenText.as_dict(): {status, message, segments: [{start, end, text, pos}]}
-  owner TEXT NOT NULL DEFAULT ''  -- the visitor who made it in the public demo (modules/visitors); '' locally
+  owner TEXT NOT NULL DEFAULT '', -- the visitor who made it in the public demo (modules/visitors); '' locally
+  parent_id TEXT REFERENCES sessions(id) ON DELETE CASCADE,
+  source_order INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS messages (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -70,18 +72,36 @@ class SessionStore:
             self.db.execute("ALTER TABLE sessions ADD COLUMN screentext TEXT")
         if "owner" not in columns:  # ... and before the public demo kept visitors apart
             self.db.execute("ALTER TABLE sessions ADD COLUMN owner TEXT NOT NULL DEFAULT ''")
+        if "parent_id" not in columns:
+            self.db.execute("ALTER TABLE sessions ADD COLUMN parent_id TEXT REFERENCES sessions(id) ON DELETE CASCADE")
+        if "source_order" not in columns:
+            self.db.execute("ALTER TABLE sessions ADD COLUMN source_order INTEGER NOT NULL DEFAULT 0")
+        self.db.execute("CREATE INDEX IF NOT EXISTS sessions_parent ON sessions(parent_id, source_order, created)")
 
     def close(self) -> None:
         self.db.close()
 
     # ---- sessions ------------------------------------------------------------------------
-    def create(self, job: FrameJob, source: str, task: str = "", owner: str = "") -> None:
+    def create(self, job: FrameJob, source: str, task: str = "", owner: str = "", *,
+               parent_id: str | None = None, source_order: int = 0) -> None:
         now = time.time()
         screentext = json.dumps(job.screentext.as_dict(), ensure_ascii=False) if job.screentext is not None else None
         with self.db:
             self.db.execute(
-                "INSERT INTO sessions (id, created, updated, source, task, video, slots, owner, screentext) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (job.id, now, now, source, task, json.dumps(video_record(job.video), ensure_ascii=False), slots_json(job), owner, screentext))
+                """INSERT INTO sessions (id, created, updated, source, task, video, slots, owner, screentext, parent_id, source_order)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (job.id, now, now, source, task, json.dumps(video_record(job.video), ensure_ascii=False),
+                 slots_json(job), owner, screentext, parent_id, source_order))
+            if parent_id:
+                self.db.execute("UPDATE sessions SET updated = ? WHERE id = ?", (now, parent_id))
+
+    def conversation_id(self, job_id: str) -> str | None:
+        row = self.db.execute("SELECT COALESCE(parent_id, id) FROM sessions WHERE id = ?", (job_id,)).fetchone()
+        return row[0] if row else None
+
+    def children(self, session_id: str) -> list[str]:
+        return [r[0] for r in self.db.execute("""
+            SELECT id FROM sessions WHERE parent_id = ? ORDER BY source_order, created, id""", (session_id,))]
 
     def save_slots(self, job: FrameJob) -> None:
         with self.db:
@@ -119,7 +139,7 @@ class SessionStore:
     def get(self, session_id: str) -> sqlite3.Row | None:
         return self.db.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone()
 
-    def list(self, limit: int = 50, owner: str | None = None) -> list[dict]:
+    def list(self, limit: int = 50, owner: str | None = None, *, include_attached: bool = False) -> list[dict]:
         """Most recently used first; only `owner`'s when given."""
         rows = self.db.execute("""
             SELECT s.id, s.created, s.updated, s.video, s.slots, json_extract(s.transcript, '$.status') AS transcript,
@@ -128,7 +148,8 @@ class SessionStore:
                      ORDER BY m.id DESC LIMIT 1) AS last_question,
                    (SELECT json_extract(m.data, '$.command') FROM messages m WHERE m.session_id = s.id AND m.role = 'user'
                      ORDER BY m.id DESC LIMIT 1) AS last_command
-            FROM sessions s WHERE ? IS NULL OR s.owner = ? ORDER BY s.updated DESC LIMIT ?""", (owner, owner, limit)).fetchall()
+            FROM sessions s WHERE (? IS NULL OR s.owner = ?) AND (? OR s.parent_id IS NULL)
+            ORDER BY s.updated DESC LIMIT ?""", (owner, owner, include_attached, limit)).fetchall()
         items = []
         for row in rows:
             video, slots = json.loads(row["video"]), json.loads(row["slots"])
@@ -187,16 +208,61 @@ class SessionStore:
                 (session_id, now, role, content, status, json.dumps(data or {}, ensure_ascii=False)))
             self.db.execute("UPDATE sessions SET updated = ? WHERE id = ?", (now, session_id))
 
+    def add_turn_message(self, session_id: str, role: str, content: str, *, status: str = "done", data: dict) -> None:
+        """One question per turn and one answer per source, even when the streams arrive out of order."""
+        now = time.time()
+        source_id = (data.get("source") or {}).get("id")
+        with self.db:
+            inserted = self.db.execute("""
+                INSERT INTO messages (session_id, created, role, content, status, data)
+                SELECT ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (
+                  SELECT 1 FROM messages WHERE session_id = ? AND role = ?
+                    AND json_extract(data, '$.turn_id') = ? AND json_extract(data, '$.source.id') IS ?
+                )""", (session_id, now, role, content, status, json.dumps(data, ensure_ascii=False),
+                       session_id, role, data["turn_id"], source_id))
+            if inserted.rowcount:
+                self.db.execute("UPDATE sessions SET updated = ? WHERE id = ?", (now, session_id))
+
     def messages(self, session_id: str) -> list[dict]:
         rows = self.db.execute(
             "SELECT id, created, role, content, status, data FROM messages WHERE session_id = ? ORDER BY id", (session_id,))
         return [{"id": r["id"], "created": r["created"], "role": r["role"], "content": r["content"],
                  "status": r["status"], **json.loads(r["data"])} for r in rows]
 
-    def framed(self, session_id: str) -> list[tuple[float, float]]:
-        """Stretches replayed by hand on the timeline since the last question, oldest first."""
+    def conversation_messages(self, session_id: str, source_id: str | None = None) -> list[dict]:
+        """Order each turn by its question and sources. A source-specific reader gets only its answers."""
+        ordered = []
+        turns = {}
+        for message in self.messages(session_id):
+            turn_id = message.get("turn_id")
+            # A grouped question is shared by the sources that answered it.
+            if (source_id and (not turn_id or message["role"] == "assistant")
+                    and message_source_id(message, session_id) != source_id):
+                continue
+            if not turn_id:
+                ordered.append([message])
+                continue
+            if turn_id not in turns:
+                turns[turn_id] = []
+                ordered.append(turns[turn_id])
+            turns[turn_id].append(message)
+        result = []
+        for group in ordered:
+            if source_id and group[0].get("turn_id") and not any(m["role"] == "assistant" for m in group):
+                continue
+            result.extend(sorted(group, key=lambda m: m.get("source_order", -1)))
+        return result
+
+    def source_messages(self, job_id: str) -> list[dict]:
+        return self.conversation_messages(self.conversation_id(job_id) or job_id, job_id)
+
+    def framed(self, job_id: str) -> list[tuple[float, float]]:
+        """Hand replays on this source since its last question, oldest first."""
+        root_id = self.conversation_id(job_id) or job_id
         out = []
-        for row in reversed(self.messages(session_id)):
+        for row in reversed(self.messages(root_id)):
+            if message_source_id(row, root_id) != job_id:
+                continue
             if row.get("manual") != "replay":
                 break
             data = next((e.get("data") for e in row.get("events", []) if e.get("type") == "tool_call.output"), None) or {}
@@ -204,10 +270,10 @@ class SessionStore:
                 out.append((float(data["start"]), float(data["end"])))
         return out[::-1]
 
-    def history(self, session_id: str, turns: int = HISTORY_TURNS) -> list[dict]:
+    def history(self, session_id: str, turns: int = HISTORY_TURNS, *, source_id: str | None = None) -> list[dict]:
         """Completed question/answer pairs, oldest first, as chat messages."""
         pairs = []
-        rows = self.messages(session_id)
+        rows = self.conversation_messages(session_id, source_id or session_id)
         for question, answer in zip(rows, rows[1:]):
             if question["role"] == "user" and answer["role"] == "assistant" and answer["status"] == "done" and answer["content"]:
                 content = question["content"]
@@ -217,6 +283,10 @@ class SessionStore:
                 pairs.append([{"role": "user", "content": content},
                               {"role": "assistant", "content": answer["content"]}])
         return [m for pair in pairs[-turns:] for m in pair]
+
+
+def message_source_id(message: dict, root_id: str) -> str:
+    return (message.get("source") or {}).get("id") or message.get("video_id") or root_id
 
 
 def slots_json(job: FrameJob) -> str:

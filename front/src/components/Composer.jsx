@@ -62,7 +62,8 @@ function SelectedCommand({ command, onRemove }) {
 //   pictures and no text asks where the person is stuck.
 // complete(text, signal) → the rest of the question; hints: questions to complete from without asking.
 export default function Composer({ draft, setDraft, command = null, setCommand, running, blocked = false, onSend, onStop, selected, onRemoveFrame, onClearSelection, onPickFrames, scopeNote, clip = null, onClearClip = null,
-  suggestions = [], onSuggest = null, stuckPill = false, onUpload = null, complete = null, hints = [], timeline = null }) {
+  canImportLinks = false, linksToImport = 0, suggestions = [], onSuggest = null, stuckPill = false, attachmentSourceId = null,
+  onUpload = null, complete = null, hints = [], timeline = null }) {
   const [switches, setSwitches] = useState(loadSwitches)
   const [active, setActive] = useState(0)
   const [dismissed, setDismissed] = useState(false)
@@ -70,7 +71,8 @@ export default function Composer({ draft, setDraft, command = null, setCommand, 
   const menuRef = useRef(null)
   const inputRef = useRef(null)
   const fileRef = useRef(null)
-  const [images, setImages] = useState([]) // { key, name, preview, id?, url?, error? }
+  const [uploads, setUploads] = useState([])
+  const images = uploads.filter((image) => image.sourceId === attachmentSourceId)
   const [ghost, setGhost] = useState('') // the predicted rest of the question
   const uploading = images.some((im) => !im.id && !im.error)
   const ready = images.filter((im) => im.id)
@@ -122,13 +124,14 @@ export default function Composer({ draft, setDraft, command = null, setCommand, 
     const pictures = [...files].filter((f) => f.type.startsWith('image/')).slice(0, MAX_IMAGES - images.length)
     for (const file of pictures) {
       const key = `${Date.now()}-${Math.random()}`
-      setImages((list) => [...list, { key, name: file.name, preview: URL.createObjectURL(file) }])
+      const preview = URL.createObjectURL(file)
+      setUploads((list) => [...list, { key, sourceId: attachmentSourceId, name: file.name, preview }])
       onUpload(file)
-        .then(({ id, url }) => setImages((list) => list.map((im) => (im.key === key ? { ...im, id, url } : im))))
-        .catch((err) => setImages((list) => list.map((im) => (im.key === key ? { ...im, error: err.message || '上传失败' } : im))))
+        .then(({ id, url }) => setUploads((list) => list.map((im) => (im.key === key ? { ...im, id, url } : im))))
+        .catch((err) => setUploads((list) => list.map((im) => (im.key === key ? { ...im, error: err.message || '上传失败' } : im))))
     }
   }
-  const removeImage = (key) => setImages((list) => list.filter((im) => im.key !== key))
+  const removeImage = (key) => setUploads((list) => list.filter((im) => im.key !== key))
   const onPaste = (e) => {
     const files = [...(e.clipboardData?.files || [])].filter((f) => f.type.startsWith('image/'))
     if (files.length && onUpload) { e.preventDefault(); addFiles(files) }
@@ -152,7 +155,7 @@ export default function Composer({ draft, setDraft, command = null, setCommand, 
     if ((!q && !clip && !selectedCommand) || running || blocked || menuOpen || uploading) return
     const accepted = onSend(q, { ...switches, ...(selectedCommand ? { command: selectedCommand.key } : {}), images: ready.map(({ id, url }) => ({ id, url })) })
     if (accepted === false) return
-    setImages([])
+    setUploads((list) => list.filter((image) => image.sourceId !== attachmentSourceId))
     setGhost('')
   }
 
@@ -185,6 +188,10 @@ export default function Composer({ draft, setDraft, command = null, setCommand, 
 
   const pills = !selectedCommand && !draft && !running && !blocked && onSuggest ? suggestions.slice(0, 4) : []
   const stuck = !selectedCommand && stuckPill && onUpload && !draft && !running && !images.length
+  const attachmentHint = [canImportLinks && '粘贴视频链接', onUpload && '粘贴或拖入截图'].filter(Boolean).join('、')
+  const placeholder = selectedCommand ? '补充你关注的问题（可选），直接发送也可以'
+    : attachmentHint ? `问点什么…  可${attachmentHint}，Enter 发送`
+      : '问点什么…  输入 / 选择常用任务，Enter 发送，Shift + Enter 换行'
   return (
     <div className="composer" onDragOver={(e) => { if (onUpload && [...e.dataTransfer.types].includes('Files')) e.preventDefault() }}
       onDrop={(e) => { if (onUpload && e.dataTransfer.files.length) { e.preventDefault(); addFiles(e.dataTransfer.files) } }}>
@@ -270,7 +277,7 @@ export default function Composer({ draft, setDraft, command = null, setCommand, 
             className="composer__input"
             rows={1}
             value={draft}
-            placeholder={selectedCommand ? '补充你关注的问题（可选），直接发送也可以' : onUpload ? '问点什么…  可以粘贴或拖入截图；输入 / 选择常用任务，Enter 发送' : '问点什么…  输入 / 选择常用任务，Enter 发送，Shift + Enter 换行'}
+            placeholder={placeholder}
             onChange={(e) => { setDraft(e.target.value); setActive(0); setDismissed(false); setManualMenu(false) }}
             onKeyDown={onKeyDown}
             onPaste={onPaste}
@@ -303,7 +310,7 @@ export default function Composer({ draft, setDraft, command = null, setCommand, 
             <Glyph name="pinwheel" className="command-glyph" /> 命令
           </button>
           {/* the scope first; what the video holds (sentences, captions…) on hover, to keep the row short */}
-          <span className="composer__scope mono-sm" title={scopeNote}>{String(scopeNote || '').split(' · ')[0]}</span>
+          <span className="composer__scope mono-sm" title={scopeNote}>{linksToImport ? scopeNote : String(scopeNote || '').split(' · ')[0]}</span>
           {running ? (
             <button type="button" className="btn btn--dark btn--icon composer__action" onClick={onStop} aria-label="停止" title="停止"><IconStop /></button>
           ) : (

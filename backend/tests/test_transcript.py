@@ -76,6 +76,20 @@ def test_transcript_success_removes_audio(tmp_path):
     assert [e["status"] for e in job.events if e["type"] == "transcript"] == ["running", "running", "done"]
 
 
+def test_qwen_partial_result_reports_missing_timing(tmp_path):
+    from modules.transcript import timing
+
+    async def partial(path):
+        timing.note(qwen_invalid_rows=2)
+        return await fake_asr(path)
+
+    job = make_job(tmp_path)
+    asyncio.run(run_transcript(job, read=reader(lambda u: GrabResult(True)), transcribe=partial))
+    assert job.transcript.status == "done"
+    assert len(job.transcript.segments) == 2
+    assert "2 条结果没有有效时间戳，已跳过" in job.transcript.message
+
+
 def test_transcript_refreshes_refused_addresses_once(tmp_path):
     job = make_job(tmp_path)
     asyncio.run(run_transcript(job, read=reader(lambda u: GrabResult(u == "https://fresh", "forbidden")), transcribe=fake_asr))

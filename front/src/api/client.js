@@ -112,6 +112,7 @@ async function linkRequest(path, init = {}) {
     const err = new Error(errorText(body) || (response.status >= 500 ? '解析服务未启动或暂时不可用' : `请求失败（HTTP ${response.status}）`))
     err.code = errorCode(body)
     err.status = response.status
+    err.retryable = body?.retryable ?? body?.detail?.retryable
     throw err
   }
   return body
@@ -147,12 +148,13 @@ export function uploadImages(files, { task = '', onProgress, signal } = {}) {
   })
 }
 
-/** Resolve a link and start remote frame sampling. Returns { job_id, video, slots, coverage }. */
-export function createLinkJob(url, { task = '', sampling = null, signal } = {}) {
+/** Resolve a link and start remote frame sampling. Returns { job_id, session_id, video, slots, coverage }. */
+export function createLinkJob(url, { task = '', sampling = null, sessionId, sourceOrder, signal } = {}) {
   return linkRequest('/api/link-jobs', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ url, task, ...(sampling ? { sampling } : {}) }),
+    body: JSON.stringify({ url, task, ...(sampling ? { sampling } : {}),
+      ...(sessionId ? { session_id: sessionId, source_order: sourceOrder } : {}) }),
     signal,
   })
 }
@@ -220,7 +222,7 @@ export const undoRecipe = (jobId) => linkRequest(`/api/link-jobs/${jobId}/recipe
 export const saveRecipeLayout = (jobId, positions) => linkRequest(`/api/link-jobs/${jobId}/recipe/layout`, {
   method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ positions }),
 })
-/** A comparison of 2–3 tutorials built before: { status: none | done | empty, videos, rows: [{ op, cells, note }], summary, message }. */
+/** A comparison of 2–5 tutorials built before: { status: none | done | empty, videos, rows: [{ op, cells, note }], summary, message }. */
 export const getCompare = (ids, { signal } = {}) => linkRequest(`/api/compare?ids=${ids.join(',')}`, { signal })
 /** Align their step cards (steps built first where missing); counted as one question. */
 export const buildCompare = (ids) => linkRequest('/api/compare', {
@@ -320,7 +322,7 @@ export async function streamLinkJob(jobId, since, onEvent, signal) {
   await readEventStream(response, onEvent)
 }
 
-// ---- Saved sessions (one per link job, kept in the backend's SQLite) -------------------
+// ---- Saved conversations (with one or more video jobs; kept in SQLite) -------------------
 
 /** Most recently used first: [{ id, title, author, video_id, duration, frames_ok, frames_total, cover_index, questions, last_question, updated }] */
 export const listSessions = ({ signal } = {}) => linkRequest('/api/sessions', { signal }).then((body) => body.sessions)

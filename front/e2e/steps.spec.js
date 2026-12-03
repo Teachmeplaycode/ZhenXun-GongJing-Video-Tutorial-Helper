@@ -92,3 +92,21 @@ test('steps: nothing is built until the steps tab is shown (it costs a question)
   await expect(page.locator('.steps-tab .step-card')).toHaveCount(2)
   expect(api.autoAsked).toBe(1)
 })
+
+test('steps: labels a result built from keyframes without speech or screen text', async ({ page }) => {
+  const api = new MockApi(page)
+  await api.install()
+  await page.route('**/api/link-jobs/job1/steps/auto', (route) => route.fulfill({ json: {
+    run: { stage: 'done' },
+    steps: { status: 'done', kind: 'operation', material: { frames: 48, transcript: 0, screentext: 0 },
+      steps: [{ n: 1, action: '从正交视图检查外壳形状', time: 30, frame: 1 }] },
+  } }))
+  await page.goto('/')
+  await page.locator('.import-control__link').fill(LINK)
+  await page.locator('.import-control__submit').click()
+  await expect(page.locator('.import-activity__source[data-status="done"]')).toBeVisible()
+  await openBench(page, '步骤')
+  const tab = page.locator('.steps-tab')
+  await expect(tab.locator('.step-card')).toContainText('从正交视图检查外壳形状')
+  await expect(tab.getByText('根据关键帧整理，仅列画面可确认的内容。')).toBeVisible()
+})

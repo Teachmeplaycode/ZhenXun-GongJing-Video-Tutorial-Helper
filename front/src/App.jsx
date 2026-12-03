@@ -22,18 +22,18 @@ import useMobileViewport from './lib/useMobileViewport'
 import ClickSpark from './components/ClickSpark'
 import DockNav from './components/DockNav'
 import MoreMenu from './components/MoreMenu'
-import ImportPanel from './stages/ImportPanel'
+import ImportPanel, { loadSampling } from './stages/ImportPanel'
 import UploadMask from './stages/UploadMask'
 import AnalyzeHud from './stages/AnalyzeHud'
 import MobileProcessing from './stages/MobileProcessing'
 import ChatStage from './stages/ChatStage'
 import PictureStage from './stages/PictureStage'
-import { createLinkJob, deleteSession, deleteSource, downloadClip, listSamples, fetchChapters, fetchCuts, fetchSource, getHealth, getSession, signOut, linkFrameUrl, listSessions, retryLinkJob, streamLinkJob, uploadImages, uploadVideo } from './api/client'
+import { createLinkJob, deleteSession, deleteSource, downloadClip, listSamples, fetchChapters, fetchCuts, fetchSource, getHealth, getLinkJob, getSession, signOut, linkFrameUrl, listSessions, retryLinkJob, streamLinkJob, uploadImages, uploadVideo } from './api/client'
 import SourcePlayer from './components/SourcePlayer'
 import EvidenceBadge from './components/EvidenceBadge'
 import { EvidenceContext } from './lib/evidence'
 import { mockUpload } from './api/mock'
-import { restoreMessages } from './api/useAgentChat'
+import { restoreMessages, submitAgentQuestion, useAgentChatSessions } from './api/useAgentChat'
 import { pickFrameCount, syntheticFrames } from './lib/video'
 import { startClientOcr } from './lib/clientOcr'
 import { token } from './lib/tokens'
@@ -41,7 +41,10 @@ import { DUR, EASE, prefersReducedMotion } from './lib/motion'
 import { captureWindowOrigin } from './lib/window-motion'
 import { fmtTime, makeRunId } from './lib/format'
 import { BRAND } from './config/workspace'
-import { importProgressPatch } from './lib/importProgress'
+import { hasSourceIssue, importProgressPatch } from './lib/importProgress'
+import { samplingSpec } from './components/SamplingOptions'
+import { loadSwitches } from './components/Composer'
+import { clipIntent } from './lib/clipIntent'
 import './styles/desktop-workspace.css'
 
 // The standalone sample keeps its walkthrough; real imports open the conversation on send.
@@ -105,7 +108,20 @@ export default function App() {
   const mobile = useMobileViewport()
   const [stage, setStage] = useState('idle')
   const [importPanelKey, setImportPanelKey] = useState(0)
-  const [importActivity, setImportActivity] = useState(null)
+  const [conversationId, setConversationId] = useState(null)
+  const [viewKey, setViewKey] = useState(null)
+  const [importActivities, setImportActivities] = useState({})
+  const importActivity = importActivities[conversationId || viewKey] || null
+  const agentSessions = useAgentChatSessions()
+  const updateActivity = useCallback((id, update) => {
+    setImportActivities((activities) => {
+      const next = update(activities[id])
+      return next === activities[id] ? activities : { ...activities, [id]: next }
+    })
+  }, [])
+  const moveActivity = (draft, id) => {
+    setImportActivities(({ [draft]: activity, ...rest }) => ({ ...rest, [id]: activity }))
+  }
   const [runId, setRunId] = useState(() => makeRunId())
   const [meta, setMeta] = useState(null)
   const [video, setVideo] = useState(null)
@@ -118,7 +134,6 @@ export default function App() {
   const [selected, setSelected] = useState([])
   const [importError, setImportError] = useState('')
   const [coverage, setCoverage] = useState(null)
-  const [retrying, setRetrying] = useState(false)
   const [initialMessages, setInitialMessages] = useState([])
   const [sessions, setSessions] = useState([])
   const [sessionsError, setSessionsError] = useState('')
@@ -231,6 +246,9 @@ export default function App() {
     }).catch(() => {})
   }, [])
   const sourceJob = video?.jobId
+  const visibleJob = useRef(null)
+  useLayoutEffect(() => { visibleJob.current = sourceJob }, [sourceJob])
+  const retrying = Boolean(importActivity?.sources.find((item) => sourceJob && item.id === sourceJob)?.retrying)
   const analysisDone = analysis.index
   const ocrMode = video?.ocrMode || 'server'
   const ocrActive = screentextActive(analysis.screentext)
@@ -238,6 +256,26 @@ export default function App() {
     if (!sourceJob || !ocrActive || !['hybrid', 'local'].includes(ocrMode)) return undefined
     return startClientOcr(sourceJob, { mode: ocrMode })
   }, [sourceJob, ocrMode, ocrActive])
+  const sourceOcrStops = useRef(new Map())
+  useEffect(() => {
+    const stops = sourceOcrStops.current
+    const others = (stage === 'chat' || stage === 'pictures' ? importActivity?.sources || [] : [])
+      .filter((item) => item.id && item.id !== sourceJob && screentextActive(item.screentext)
+        && ['hybrid', 'local'].includes(item.ocrMode))
+    const ids = new Set(others.map((item) => item.id))
+    for (const [id, stop] of stops) {
+      if (ids.has(id)) continue
+      stop()
+      stops.delete(id)
+    }
+    for (const { id, ocrMode: mode } of others) {
+      if (!stops.has(id)) stops.set(id, startClientOcr(id, { mode }))
+    }
+  }, [importActivity?.sources, sourceJob, stage])
+  useEffect(() => () => {
+    sourceOcrStops.current.forEach((stop) => stop())
+    sourceOcrStops.current.clear()
+  }, [])
   useEffect(() => {
     setPlayer(null)
     if (!sourceJob) return undefined
@@ -258,10 +296,10 @@ export default function App() {
   const [hoverChapter, setHoverChapter] = useState(null) // index pointed at in the workbench
   const [chatBusy, setChatBusy] = useState(false) // an answer or a replay in progress: no new replay meanwhile
   const [clip, setClip] = useState(null) // { start, end } framed on the timeline to ask about
-  const [replayRequest, setReplayRequest] = useState(null) // { start, end, key } framed to replay now
+  const [replayRequest, setReplayRequest] = useState(null) // { start, end, key, jobId } framed to replay now
   // A stretch framed on the timeline (or the phone's picker): replay it, ask about it, or cut it out.
   const onRangeAction = (start, end, action) => {
-    if (action === 'play') setReplayRequest({ start, end, key: Date.now() })
+    if (action === 'play') setReplayRequest({ start, end, key: Date.now(), jobId: video?.jobId })
     else if (action === 'gif' || action === 'mp4') cutClip(start, end, action)
     else setClip({ start, end })
   }
@@ -336,22 +374,31 @@ export default function App() {
   const maskRef = useRef(null)
   const contourRef = useRef(null)
   const wipeRef = useRef(null)
-  const abortRef = useRef(null)
+  const abortRef = useRef(null) // the currently visible timeline and sample
+  const importControllerRef = useRef(null) // sources keep parsing when the view changes
+  const watchingSources = useRef(new Map())
+  const sourceRetries = useRef(new Set())
+  const importSequence = useRef(0)
+  const sessionListRevision = useRef(0)
   const sessionRequestRef = useRef(null)
   const navigationRef = useRef(null)
 
   useLayoutEffect(() => () => {
     abortRef.current?.abort()
+    importControllerRef.current?.abort()
     sessionRequestRef.current?.abort()
     navigationRef.current?.kill()
   }, [])
 
   const refreshSessions = useCallback(async () => {
+    const revision = ++sessionListRevision.current
     try {
-      setSessions(await listSessions())
+      const list = await listSessions()
+      if (revision !== sessionListRevision.current) return
+      setSessions(list)
       setSessionsError('')
     } catch (err) {
-      setSessionsError(err.message)
+      if (revision === sessionListRevision.current) setSessionsError(err.message)
     }
   }, [])
   // Refresh after the backend has assigned the new conversation an ID.
@@ -447,177 +494,340 @@ export default function App() {
     })
   }
 
-  // Apply a link job's frame events to the timeline until the run reports `done`.
+  const applyLinkEvent = (jobId, ev, notes) => {
+    if (ev.type === 'frame' || ev.type === 'missing') {
+      const ok = ev.type === 'frame'
+      setFrames((list) => list.map((f) => (f.index === ev.index
+        ? { ...f, src: ok ? linkFrameUrl(jobId, ev.index) : null, status: ok ? 'ok' : 'missing', reason: ok ? '' : ev.message, reasonCode: ok ? '' : ev.reason }
+        : f)))
+      setAnalysis((a) => ({ ...a, frames: a.frames + (ok ? 1 : 0), missing: a.missing + (ok ? 0 : 1) }))
+    } else if (ev.type === 'slots') {
+      setFrames((list) => byTime([...list, ...ev.slots.map((slot) => ({ index: slot.index, time: slot.time, src: null, status: 'pending' }))]))
+    } else if (ev.type === 'status') {
+      setAnalysis((a) => ({ ...a, status: ev.message }))
+    } else if (ev.type === 'transcript') {
+      setAnalysis((a) => ({ ...a, transcript: { status: ev.status, message: ev.message, count: ev.count } }))
+    } else if (ev.type === 'screentext') {
+      setAnalysis((a) => ({ ...a, screentext: { ...ev } }))
+    } else if (ev.type === 'done') {
+      setCoverage(ev.coverage)
+      setNotice([...notes, coverageNotice(ev.coverage)].filter(Boolean).join('；'))
+      setAnalysis((a) => ({ ...a, index: true, status: '' }))
+      setStage((current) => (current === 'analyzing' ? 'ready' : current))
+    }
+  }
+
   const followLinkJob = async (jobId, since, signal, notes = [], { onEvent, includeScreentext = true } = {}) => {
-    await streamLinkJob(jobId, since, (ev) => {
-      if (signal.aborted) return
-      if (ev.type === 'screentext' && !visibleScreentext(ev, includeScreentext)) return
-      onEvent?.(ev)
-      if (ev.type === 'frame' || ev.type === 'missing') {
-        const ok = ev.type === 'frame'
-        setFrames((list) => list.map((f) => (f.index === ev.index
-          ? { ...f, src: ok ? linkFrameUrl(jobId, ev.index) : null, status: ok ? 'ok' : 'missing', reason: ok ? '' : ev.message, reasonCode: ok ? '' : ev.reason }
-          : f)))
-        setAnalysis((a) => ({ ...a, frames: a.frames + (ok ? 1 : 0), missing: a.missing + (ok ? 0 : 1) }))
-      } else if (ev.type === 'slots') {
-        // Keyframes for shots the first pass missed (backend shot fill): they arrive pending, in time order.
-        setFrames((list) => byTime([...list, ...ev.slots.map((slot) => ({ index: slot.index, time: slot.time, src: null, status: 'pending' }))]))
-      } else if (ev.type === 'status') {
-        setAnalysis((a) => ({ ...a, status: ev.message }))
-      } else if (ev.type === 'transcript') {
-        setAnalysis((a) => ({ ...a, transcript: { status: ev.status, message: ev.message, count: ev.count } }))
-      } else if (ev.type === 'screentext') {
-        setAnalysis((a) => ({ ...a, screentext: { ...ev } }))
-      } else if (ev.type === 'done') {
-        // Frames are finished: chat can start; the stream stays open while speech is still transcribing.
-        setCoverage(ev.coverage)
-        setNotice([...notes, coverageNotice(ev.coverage)].filter(Boolean).join('；'))
-        setAnalysis((a) => ({ ...a, index: true, status: '' }))
-        setStage((s) => (s === 'analyzing' ? 'ready' : s))
-      }
+    await streamLinkJob(jobId, since, (event) => {
+      if (signal.aborted || (event.type === 'screentext' && !visibleScreentext(event, includeScreentext))) return
+      onEvent?.(event)
+      applyLinkEvent(jobId, event, notes)
     }, signal)
     signal.throwIfAborted()
     setAnalysis((a) => ({ ...a, index: true, status: '' }))
-    setStage((s) => (s === 'analyzing' ? 'ready' : s))
+    setStage((current) => (current === 'analyzing' ? 'ready' : current))
   }
 
-  const runImport = async ({ links, file, images, task, sampling }, signal) => {
-    const localName = file?.name || `${images?.length || 0} 张图片`
-    const sources = links?.length ? links.map((url) => ({ url, title: url, status: 'resolving' }))
-      : [{ title: localName, status: 'uploading', upload: 0 }]
-    setImportActivity({ task, sources })
+  const pendingEvidence = (status) => ['pending', 'running'].includes(status?.status)
+  const sourceFromJob = (job, includeScreentext = true) => {
+    const v = job.video
+    const screentext = visibleScreentext(job.screentext, includeScreentext)
+    return {
+      id: job.job_id, video_id: v.video_id, url: job.url || v.canonical_url, title: v.title || v.video_id, kind: v.kind || 'video',
+      duration: v.duration, platform: v.platform, ocrMode: v.ocr_mode,
+      status: job.running || pendingEvidence(job.transcript) || pendingEvidence(screentext) ? 'reading' : 'done',
+      framesDone: !job.running, ok: job.coverage?.ok ?? 0, missing: job.coverage?.missing ?? 0, total: job.slots.length,
+      reasons: job.coverage?.reasons,
+      transcript: job.transcript, screentext,
+    }
+  }
 
-    // Start resolving immediately and swap pages once the pixel wipe covers the workspace.
+  const updateSourceRow = (id, test, patch) => updateActivity(id, (activity) => activity && {
+    ...activity, sources: activity.sources.map((source) => test(source)
+      ? { ...source, ...(typeof patch === 'function' ? patch(source) : patch) } : source),
+  })
+
+  const importSignal = () => {
+    if (!importControllerRef.current || importControllerRef.current.signal.aborted) {
+      importControllerRef.current = new AbortController()
+    }
+    return importControllerRef.current.signal
+  }
+
+  const watchSource = (id, job, { onVisibleEvent, includeScreentext = true, waitForSpeech = false, waitForText = false } = {}) => {
+    const jobId = job.job_id
+    const current = watchingSources.current.get(jobId)
+    if (current) return current
+    const signal = importSignal()
+    const patch = (value) => updateSourceRow(id, (item) => item.id === jobId, value)
+    let framesDone = !job.running
+    const watch = async () => {
+      try {
+        await streamLinkJob(jobId, job.seq || 0, (event) => {
+          if (signal.aborted || (event.type === 'screentext' && !visibleScreentext(event, includeScreentext))) return
+          if (event.type === 'done') framesDone = true
+          if (event.type === 'transcript' && !pendingEvidence(event)) waitForSpeech = false
+          if (event.type === 'screentext' && !pendingEvidence(event)) waitForText = false
+          patch((item) => {
+            const change = importProgressPatch(item, event)
+            return pendingEvidence(change.transcript) || pendingEvidence(change.screentext)
+              ? { ...change, detail: '' } : change
+          })
+          onVisibleEvent?.(event)
+        }, signal)
+        if (!framesDone || waitForSpeech || waitForText) throw new Error('与解析服务的连接中断，请恢复解析')
+        if (!signal.aborted) patch({ status: 'done', detail: '', error: '' })
+      } catch (err) {
+        if (!signal.aborted) patch({ status: 'failed', error: err.message })
+      } finally {
+        watchingSources.current.delete(jobId)
+      }
+    }
+    const task = watch()
+    watchingSources.current.set(jobId, task)
+    return task
+  }
+
+  const displayJob = (job, { isImport = false, file, includeScreentext = true } = {}) => {
+    const v = job.video
+    const item = sourceFromJob(job, includeScreentext)
+    const nextFrames = byTime(job.slots.map((slot) => ({
+      index: slot.index, time: slot.time, src: slot.status === 'ok' ? linkFrameUrl(item.id, slot.index) : null,
+      status: slot.status || 'pending', reasonCode: slot.reason,
+      reason: slot.status === 'missing' ? MISSING_REASONS[slot.reason] || slot.reason : '',
+    })))
+    setMeta({ name: file?.name || item.title, size: file?.size || 0, duration: v.duration, width: 0, height: 0,
+      link: v.platform !== 'local', backend: true, sample: false, platform: v.platform, videoId: v.video_id,
+      author: v.author, part: v.part, partCount: v.parts?.length || 0, kind: item.kind, description: v.description || '',
+      tags: v.tags || [], stats: v.stats || {} })
+    setVideo({ videoId: item.id, jobId: item.id, task: job.task, title: item.title, description: v.description,
+      ocrMode: includeScreentext ? v.ocr_mode || 'server' : 'server' })
+    setFrames(nextFrames)
+    setCoverage(job.coverage)
+    setAnalysis({ ...EMPTY_ANALYSIS, meta: true, frames: item.ok, missing: item.missing, total: item.total,
+      transcript: item.transcript, screentext: item.screentext, index: !job.running || item.kind === 'images' })
+    setNotice(!isImport && job.running ? '' : [...(v.notes || []), !job.running && coverageNotice(job.coverage)].filter(Boolean).join('；'))
+    return nextFrames
+  }
+
+  const runImport = async ({ links, file, images, task, sampling }, draftKey, viewSignal) => {
+    const signal = importSignal()
+    const localName = file?.name || `${images?.length || 0} 张图片`
+    const sources = links?.length ? links.map((url, order) => ({ key: `${draftKey}:${order}`, url, title: url, order, sampling, status: 'resolving' }))
+      : [{ title: localName, status: 'uploading', upload: 0 }]
+    let key = draftKey
+    let rootId = null
+    let rootItem = null
     let destination = 'chat'
     let pageSwapped = false
+    updateActivity(key, () => ({ task, sources, showActivity: true }))
     wipeThrough(() => {
-      if (signal.aborted) return
+      if (viewSignal.aborted) return
       pageSwapped = true
       setStage(destination)
     })
 
-    let primaryId = null
-    const update = (index, patch) => {
-      if (signal.aborted) return
-      setImportActivity((activity) => {
-        if (!activity || signal.aborted) return activity
-        return { ...activity, sources: activity.sources.map((source, i) => i === index
-          ? { ...source, ...(typeof patch === 'function' ? patch(source) : patch) }
-          : source) }
-      })
-    }
-
-    await Promise.all(sources.map(async (source, index) => {
-      let stopOcr
+    const update = (index, patch) => updateActivity(key, (activity) => activity && {
+      ...activity, sources: activity.sources.map((source, i) => i === index ? { ...source, ...patch } : source),
+    })
+    const importOne = async (source, index) => {
       try {
         const onProgress = (upload) => update(index, { upload })
         const job = source.url
-          ? await createLinkJob(source.url, { task, sampling, signal })
+          ? await createLinkJob(source.url, { task: rootId ? '' : task, sampling, sessionId: rootId, sourceOrder: index, signal })
           : images?.length
             ? await uploadImages(images, { task, signal, onProgress })
             : await uploadVideo(file, { task, sampling, signal, onProgress })
         signal.throwIfAborted()
-        const v = job.video
-        const id = job.job_id
-        const kind = v.kind || 'video'
-        const includeScreentext = kind === 'images' || sampling?.ocr_fps !== 0
-        const screentext = visibleScreentext(job.screentext, includeScreentext)
-        const ocrMode = includeScreentext ? v.ocr_mode || 'server' : 'server'
-        const title = v.title || source.title
-        const ok = job.coverage?.ok ?? 0
-        const missing = job.coverage?.missing ?? 0
-        update(index, {
-          id, title, kind, duration: v.duration, platform: v.platform, status: 'reading', framesDone: !job.running,
-          ok, missing, total: job.slots.length, transcript: job.transcript, screentext,
+        const primary = !rootId
+        const includeScreentext = job.video.kind === 'images' || sampling?.ocr_fps !== 0
+        const item = sourceFromJob(job, includeScreentext)
+        if (primary) {
+          rootId = job.session_id || job.job_id
+          rootItem = item
+          moveActivity(key, rootId)
+          key = rootId
+          if (!viewSignal.aborted) {
+            setConversationId(rootId)
+            displayJob(job, { isImport: true, file, includeScreentext })
+            if (item.kind === 'images') {
+              destination = 'pictures'
+              if (pageSwapped) setStage(destination)
+            }
+          }
+          refreshSessions()
+        }
+        update(index, { ...item, url: source.url })
+        if (primary || item.status === 'reading') watchSource(key, job, {
+          includeScreentext,
+          onVisibleEvent: primary ? (event) => {
+            if (!viewSignal.aborted) applyLinkEvent(job.job_id, event, job.video.notes || [])
+          } : undefined,
         })
-
-        let framesDone = !job.running
-        const onEvent = (event) => {
-          if (event.type === 'done') framesDone = true
-          update(index, (item) => importProgressPatch(item, event))
-        }
-        const since = job.seq || 0
-        if (!primaryId) {
-          primaryId = id
-          setMeta({ name: file?.name || title, size: file?.size || 0, duration: v.duration, width: 0, height: 0,
-            link: Boolean(source.url), backend: true, sample: false, platform: v.platform, videoId: v.video_id,
-            author: v.author, part: v.part, partCount: v.parts?.length || 0, kind, description: v.description || '',
-            tags: v.tags || [], stats: v.stats || {} })
-          setVideo({ videoId: id, jobId: id, title, description: v.description, ocrMode })
-          setFrames(byTime(job.slots.map((slot) => ({
-            ...slot, src: slot.status === 'ok' ? linkFrameUrl(id, slot.index) : null,
-            status: slot.status || 'pending', reasonCode: slot.reason,
-          }))))
-          setCoverage(job.coverage)
-          setAnalysis({ ...EMPTY_ANALYSIS, meta: true, frames: ok, missing, total: job.slots.length,
-            transcript: job.transcript, screentext, index: !job.running || kind === 'images' })
-          if (v.notes?.length) setNotice(v.notes.join('；'))
-          if (kind === 'images') {
-            destination = 'pictures'
-            if (pageSwapped) setStage(destination)
-          }
-          await followLinkJob(id, since, signal, v.notes || [], { onEvent, includeScreentext })
-        } else {
-          if (screentextActive(screentext) && ['hybrid', 'local'].includes(ocrMode)) {
-            stopOcr = startClientOcr(id, { mode: ocrMode })
-          }
-          await streamLinkJob(id, since, (event) => {
-            if (event.type !== 'screentext' || visibleScreentext(event, includeScreentext)) onEvent(event)
-          }, signal)
-        }
-        signal.throwIfAborted()
-        if (!framesDone) throw new Error('与解析服务的连接中断')
-        update(index, { status: 'done' })
+        return item
       } catch (err) {
-        if (err.name !== 'AbortError') update(index, { status: 'failed', error: err.message })
-      } finally {
-        stopOcr?.()
+        if (!signal.aborted) update(index, { status: 'failed', error: err.message, retryable: err.retryable })
+        return null
       }
-    }))
+    }
+
+    // The first working source anchors the conversation. Once it exists, the rest resolve in parallel.
+    let next = 0
+    while (next < sources.length && !rootId && !signal.aborted) {
+      await importOne(sources[next], next)
+      next += 1
+    }
+    const others = await Promise.all(sources.slice(next).map((source, index) => importOne(source, next + index)))
+    if (!rootId || signal.aborted) return
+    if (viewSignal.aborted && task && (rootItem.kind === 'images' || !clipIntent(task))) {
+      const ready = [rootItem, ...others.filter(Boolean)]
+      const sent = submitAgentQuestion({
+        agentSessions, conversationKey: rootId, videoId: rootItem.id, video: { jobId: rootItem.id, title: rootItem.title },
+        sources: ready, question: task, options: { ...loadSwitches(), sourceIds: ready.map((item) => item.id) },
+      })
+      if (sent) updateActivity(rootId, (activity) => activity && { ...activity, submitted: true })
+    }
+    refreshSessions()
   }
 
-  const retryMissing = async () => {
-    if (!video?.jobId || retrying) return
-    const signal = abortRef.current?.signal
-    if (!signal || signal.aborted) return
-    setRetrying(true)
-    const updateSource = (patch) => {
-      if (signal.aborted) return
-      setImportActivity((activity) => activity && {
-        ...activity, sources: activity.sources.map((source) => source.id === video.jobId
-          ? { ...source, ...(typeof patch === 'function' ? patch(source) : patch) } : source),
-      })
-    }
-    try {
-      const { retrying: count, transcript, screentext, since } = await retryLinkJob(video.jobId, { signal })
-      if (count) {
-        setFrames((list) => list.map((f) => (f.status === 'missing' && f.reasonCode !== 'trial' ? { ...f, status: 'pending', reason: '' } : f)))
-        setAnalysis((a) => ({ ...a, missing: a.missing - count }))
+  const addConversationLinks = (links, task, switches) => {
+    if (!conversationId) return false
+    const key = conversationId
+    const signal = importSignal()
+    const batchId = ++importSequence.current
+    const sampling = samplingSpec(loadSampling())
+    const order = importActivity?.sources.length || 1
+    const items = links.map((url, index) => ({
+      key: `${batchId}:${index}`, url, title: url, order: order + index, sampling, status: 'resolving',
+    }))
+    updateActivity(key, (activity) => ({
+      ...activity, sources: [...(activity?.sources || []), ...items], showActivity: true,
+    }))
+    return Promise.all(items.map(async (source) => {
+      const match = (item) => item.key === source.key
+      try {
+        const job = await createLinkJob(source.url, { sessionId: key, sourceOrder: source.order, sampling, signal })
+        if (signal.aborted) return null
+        const item = sourceFromJob(job, job.video.kind === 'images' || sampling.ocr_fps !== 0)
+        updateSourceRow(key, match, { ...item, url: source.url })
+        if (item.status === 'reading') watchSource(key, job, { includeScreentext: job.video.kind === 'images' || sampling.ocr_fps !== 0 })
+        return item
+      } catch (err) {
+        if (!signal.aborted) updateSourceRow(key, match, { status: 'failed', error: err.message, retryable: err.retryable })
+        return null
       }
-      if (transcript || screentext) setChapterRevision((n) => n + 1)
-      if (transcript) setAnalysis((a) => ({ ...a, transcript: { status: 'running', message: '正在重新转写', count: 0 } }))
-      if (screentext) setAnalysis((a) => ({ ...a, screentext: { status: 'running', message: '正在重新识别', count: 0 } }))
-      if (count || transcript || screentext) {
-        setNotice([count ? `正在补抓 ${count} 帧` : '', transcript ? '正在重新转写语音' : '', screentext ? '正在识别画面文字' : '']
-          .filter(Boolean).join('，') + '…')
-        updateSource((source) => ({ status: 'reading', error: '', missing: Math.max(0, source.missing - count),
-          framesDone: !count, detail: count ? '补抓关键帧' : '',
-          ...(transcript ? { transcript: { status: 'running' } } : {}),
-          ...(screentext ? { screentext: { status: 'running' } } : {}) }))
-        await followLinkJob(video.jobId, since, signal, [], {
-          onEvent: (event) => updateSource((source) => importProgressPatch(source, event)),
+    })).then((results) => {
+      if (signal.aborted) return []
+      const imported = results.filter(Boolean)
+      const sourceIds = imported.map((item) => item.id)
+      if (task && sourceIds.length) {
+        submitAgentQuestion({
+          agentSessions, conversationKey: key, initialMessages, videoId: video.jobId, video,
+          sources: imported, question: task, options: { ...switches, sourceIds },
         })
-        updateSource({ status: 'done', detail: '' })
       }
+      refreshSessions()
+      return sourceIds
+    })
+  }
+
+  const retrySource = async (source) => {
+    let key = conversationId || viewKey
+    if (!key || !source?.id && !source?.url) return
+    const lock = source.id || (conversationId ? source.key || source.url : key)
+    if (sourceRetries.current.has(lock)) return
+    sourceRetries.current.add(lock)
+    const signal = importSignal()
+    const match = (item) => source.key ? item.key === source.key : source.id ? item.id === source.id : item.url === source.url
+    const patch = (value) => {
+      if (!signal.aborted) updateSourceRow(key, match, value)
+    }
+    const watch = (job, options = {}) => {
+      const viewSignal = options.viewSignal || (visibleJob.current === job.job_id ? abortRef.current?.signal : null)
+      return watchSource(key, job, { ...options, onVisibleEvent: (event) => {
+        if (viewSignal && !viewSignal.aborted) applyLinkEvent(job.job_id, event, job.video?.notes || [])
+      } })
+    }
+
+    updateActivity(key, (activity) => activity && { ...activity, showActivity: true })
+    patch({ retrying: true, retryError: '' })
+    try {
+      if (!source.id) {
+        const viewSignal = abortRef.current?.signal
+        patch({ status: 'resolving', error: '' })
+        const job = await createLinkJob(source.url, {
+          task: conversationId ? '' : importActivity?.task,
+          sampling: source.sampling, sessionId: conversationId, sourceOrder: source.order, signal,
+        })
+        signal.throwIfAborted()
+        const includeScreentext = job.video.kind === 'images' || source.sampling?.ocr_fps !== 0
+        if (!conversationId) {
+          const root = job.session_id || job.job_id
+          moveActivity(key, root)
+          key = root
+          if (!viewSignal?.aborted) {
+            setConversationId(root)
+            displayJob(job, { isImport: true, includeScreentext })
+            setStage(job.video.kind === 'images' ? 'pictures' : 'chat')
+          }
+        }
+        const next = sourceFromJob(job, includeScreentext)
+        patch({ ...next, url: source.url, error: '', retryable: undefined })
+        refreshSessions()
+        if (next.status === 'reading') await watch(job, { includeScreentext, viewSignal: conversationId ? null : viewSignal })
+        return
+      }
+
+      const refreshSource = async () => {
+        const job = await getLinkJob(source.id, { signal })
+        signal.throwIfAborted()
+        const next = sourceFromJob(job)
+        patch({ ...next, url: next.url || source.url, error: '', retryError: '' })
+        if (visibleJob.current === source.id && !abortRef.current?.signal.aborted) displayJob(job)
+        return { job, next }
+      }
+      if (source.status === 'failed') {
+        const { job, next } = await refreshSource()
+        if (next.status === 'reading') {
+          await watch(job, { waitForSpeech: pendingEvidence(next.transcript), waitForText: pendingEvidence(next.screentext) })
+          return
+        }
+        if (!hasSourceIssue(next)) return
+      }
+
+      const { retrying: count, transcript, screentext, since } = await retryLinkJob(source.id, { signal })
+      signal.throwIfAborted()
+      if (!count && !transcript && !screentext) {
+        const { job, next } = await refreshSource()
+        if (next.status === 'reading') await watch(job, { waitForSpeech: pendingEvidence(next.transcript), waitForText: pendingEvidence(next.screentext) })
+        else if (hasSourceIssue(next)) patch({ retryError: '暂时没有可重新执行的解析项' })
+        return
+      }
+      const speech = transcript ? { status: 'running', message: '正在重新转写语音', count: 0 } : null
+      const screen = screentext ? { status: 'running', message: '正在重新识别画面文字', count: 0 } : null
+      const detail = [count ? `正在补抓 ${count} 帧` : '', speech?.message, screen?.message].filter(Boolean).join('，')
+      patch((item) => ({
+        status: 'reading', error: '', missing: Math.max(0, item.missing - count), framesDone: count ? false : item.framesDone, detail,
+        ...(speech ? { transcript: speech } : {}), ...(screen ? { screentext: screen } : {}),
+      }))
+      if (visibleJob.current === source.id && !abortRef.current?.signal.aborted) {
+        if (count) setFrames((list) => list.map((frame) => frame.status === 'missing' && frame.reasonCode !== 'trial'
+          ? { ...frame, status: 'pending', reason: '' } : frame))
+        setAnalysis((current) => ({ ...current, missing: Math.max(0, current.missing - count),
+          ...(speech ? { transcript: speech } : {}), ...(screen ? { screentext: screen } : {}),
+        }))
+        if (speech || screen) setChapterRevision((n) => n + 1)
+      }
+      await watch({ job_id: source.id, seq: since, running: Boolean(count) }, { waitForSpeech: transcript, waitForText: screentext })
     } catch (err) {
-      if (!signal.aborted && err.name !== 'AbortError') {
-        setNotice(err.message)
-        updateSource({ status: 'failed', error: err.message })
-      }
+      patch(source.id ? { retryError: err.message } : { status: 'failed', error: err.message, retryable: err.retryable })
     } finally {
-      if (!signal.aborted) setRetrying(false)
+      sourceRetries.current.delete(lock)
+      patch({ retrying: false })
     }
   }
+
+  const retryMissing = () => retrySource(importActivity?.sources.find((item) => item.id === sourceJob) || { id: sourceJob })
 
   const start = useCallback(async ({ file, task, links = null, images = null, sampling = null, trigger = document.activeElement }) => {
     // The wipe blocks pointer input while the focused importer can still receive Enter.
@@ -635,24 +845,26 @@ export default function App() {
     const controller = new AbortController()
     abortRef.current = controller
     const { signal } = controller
+    const draftKey = `import-${++importSequence.current}`
     setRunId(makeRunId())
+    setConversationId(null)
+    setViewKey(draftKey)
     setAnalysis(EMPTY_ANALYSIS)
     setFrames([])
     setNotice('')
+    setReplayRequest(null)
     setSelected([]); setExtraFrames([]); setHiddenExtras(new Set()); setCited([]); setClip(null); setActiveChapter(null); setHoverChapter(null); setPictureFocus(null)
     setUploadProgress(0)
     setVideo(null)
     setImportError('')
     setCoverage(null)
-    setRetrying(false)
     setInitialMessages([])
-    setImportActivity(null)
     setTimelineOpen(false)
     setTimelineTime(0)
     setWorkbenchOpen(false)
     setSeek(null)
     if (links?.length || file || images?.length) {
-      await runImport({ links, file, images, task, sampling }, signal)
+      await runImport({ links, file, images, task, sampling }, draftKey, signal)
       return
     }
 
@@ -760,15 +972,19 @@ export default function App() {
     }, target)
   }
 
-  // Switching saved conversations replaces the current content in place.
-  // at: a second to show once it is open (a step of another tutorial in the 对照 tab).
-  const openSession = async (id, at = null) => {
+  // A source has its own timeline, while the conversation keeps its messages and attachments.
+  const openSession = async (id, at = null, withinConversation = false) => {
     setHistoryOpen(false)
     setSidebarDrawerOpen(false)
     sessionRequestRef.current?.abort()
     const switching = stage === 'chat' || stage === 'pictures'
-    if (video?.jobId === id) {
+    if (!withinConversation && id === conversationId && switching && at == null) return
+    if (id === video?.jobId) {
       if (stage === 'ready') enterChat()
+      if (switching && at != null) {
+        if (meta?.kind === 'images') setPictureFocus({ index: Math.floor(at), key: Date.now() })
+        else seekTimeline(at)
+      }
       if (switching || stage === 'ready') return
     }
     const controller = new AbortController()
@@ -776,7 +992,7 @@ export default function App() {
     const { signal } = controller
     let saved
     try {
-      saved = await getSession(id, { signal })
+      saved = await getSession(withinConversation ? conversationId : id, { signal })
     } catch (err) {
       if (signal.aborted) return
       sessionRequestRef.current = null
@@ -785,58 +1001,82 @@ export default function App() {
       return
     }
     if (signal.aborted) return
-    const v = saved.video
-    const nextFrames = byTime(saved.slots.map((slot) => ({
-      index: slot.index,
-      time: slot.time,
-      src: slot.status === 'ok' ? linkFrameUrl(id, slot.index) : null,
-      status: slot.status,
-      reason: slot.status === 'missing' ? MISSING_REASONS[slot.reason] || slot.reason : '',
-      reasonCode: slot.reason,
-    })))
+
+    const root = saved.session_id || (withinConversation ? conversationId : id)
+    const same = root === conversationId
+    const group = saved.sources?.length ? saved.sources : [saved]
+    const job = group.find((source) => source.job_id === id) || saved
+    const openingSource = (source) => source.running || pendingEvidence(source.transcript) || pendingEvidence(visibleScreentext(source.screentext))
     const apply = () => {
       if (signal.aborted) return
       sessionRequestRef.current = null
       abortRef.current?.abort()
       abortRef.current = controller
-      setRunId(makeRunId())
+      setConversationId(root)
+      if (!same) {
+        setViewKey(root)
+        setRunId(makeRunId())
+      }
       setSessionsError('')
-      setImportActivity(null)
       setTimelineOpen(false)
       setTimelineTime(0)
-      setWorkbenchOpen(false)
+      if (!same) setWorkbenchOpen(false)
+      else setPlayer(null)
       setSeek(null)
       setMaskMounted(false)
       setSource(CACHED_SOURCE)
-      setMeta({ name: v.title || v.video_id, size: 0, type: 'link', duration: v.duration, width: 0, height: 0, link: v.platform !== 'local', backend: true, sample: false, platform: v.platform, videoId: v.video_id, author: v.author, part: v.part, partCount: v.parts.length, kind: v.kind || 'video', description: v.description || '', tags: v.tags || [], stats: v.stats || {} })
-      setVideo({ videoId: id, jobId: id, task: saved.task, title: v.title, description: v.description, ocrMode: v.ocr_mode || 'server' })
-      setFrames(nextFrames)
-      setCoverage(saved.coverage)
-      setAnalysis({ ...EMPTY_ANALYSIS, meta: true, total: saved.slots.length, frames: saved.coverage.ok, missing: saved.coverage.missing, index: true, transcript: saved.transcript, screentext: visibleScreentext(saved.screentext) })
-      setNotice(saved.running ? '' : [...(v.notes || []), coverageNotice(saved.coverage)].filter(Boolean).join('；'))
-      setInitialMessages(restoreMessages(saved.messages, nextFrames))
+      const nextFrames = displayJob({ ...job, task: same ? null : saved.task })
+      if (!same) setInitialMessages(restoreMessages(saved.messages || [], nextFrames, job.job_id))
+      setReplayRequest(null)
       setSelected([]); setExtraFrames([]); setHiddenExtras(new Set()); setCited([]); setClip(null); setActiveChapter(null); setHoverChapter(null); setPictureFocus(null)
       setImportError('')
-      setRetrying(false)
-      setStage(v.kind === 'images' ? 'pictures' : 'chat')
+      setStage(job.video.kind === 'images' ? 'pictures' : 'chat')
       if (at != null) {
-        if (v.kind === 'images') setPictureFocus({ index: Math.floor(at), key: Date.now() })
+        if (job.video.kind === 'images') setPictureFocus({ index: Math.floor(at), key: Date.now() })
         else seekTimeline(at)
       }
-      if (saved.running || saved.transcript?.status === 'running' || saved.screentext?.status === 'running') {
-        followLinkJob(id, saved.seq, signal).catch((err) => {
-          if (!signal.aborted) setNotice(err.message)
+
+      const alreadyWatching = new Set(watchingSources.current.keys())
+      updateActivity(root, (activity) => {
+        const latest = new Map(group.map((source) => [source.job_id, sourceFromJob(source)]))
+        const reconciled = (activity?.sources || []).map((source) => {
+          const fresh = latest.get(source.id)
+          if (!fresh) return source
+          latest.delete(source.id)
+          return alreadyWatching.has(source.id) ? source : { ...source, ...fresh, url: fresh.url || source.url, error: '' }
         })
+        return { ...activity, sources: [...reconciled, ...latest.values()] }
+      })
+      for (const source of group) {
+        if (!openingSource(source)) continue
+        if (source.job_id !== job.job_id) {
+          watchSource(root, source)
+        } else if (watchingSources.current.has(source.job_id)) {
+          followLinkJob(source.job_id, source.seq || 0, signal, source.video.notes || []).catch((err) => {
+            if (!signal.aborted) setNotice(err.message)
+          })
+        } else {
+          watchSource(root, source, { onVisibleEvent: (event) => {
+            if (!signal.aborted) applyLinkEvent(source.job_id, event, source.video.notes || [])
+          } })
+        }
       }
     }
     if (switching) apply()
     else wipeThrough(apply)
   }
 
+  const openChatSource = (id, at) => {
+    const inConversation = importActivity?.sources.some((source) => source.id === id)
+    openSession(id, at, inConversation)
+  }
+
   const removeSession = async (id) => {
     try {
       await deleteSession(id)
-      if (video?.jobId === id) reset()
+      agentSessions.remove(id)
+      updateActivity(id, () => undefined)
+      if (conversationId === id) reset()
       await refreshSessions()
     } catch (err) {
       setSessionsError(err.message)
@@ -861,7 +1101,8 @@ export default function App() {
     if (sculptureLayerRef.current) gsap.set(sculptureLayerRef.current, { opacity: 1, scale: 1 })
     restoreImport()
     setStage('idle')
-    setImportActivity(null)
+    setConversationId(null)
+    setViewKey(null)
     setTimelineOpen(false)
     setTimelineTime(0)
     setWorkbenchOpen(false)
@@ -869,6 +1110,7 @@ export default function App() {
     setSeek(null)
     setMaskMounted(false)
     setFrames([])
+    setReplayRequest(null)
     setSelected([]); setExtraFrames([]); setHiddenExtras(new Set()); setCited([]); setClip(null); setActiveChapter(null); setHoverChapter(null); setPictureFocus(null)
     setMeta(null)
     setVideo(null)
@@ -876,7 +1118,6 @@ export default function App() {
     setUploadProgress(0)
     setNotice('')
     setCoverage(null)
-    setRetrying(false)
   }
 
   // Back one level behind the same pixel wipe as going forward: chat → timeline, anything else → import.
@@ -961,7 +1202,11 @@ export default function App() {
   ) : null
   const chatStage = video || stage === 'chat' ? (
     <ChatStage
-      key={importActivity ? 'import' : video?.jobId || video?.videoId}
+      key={viewKey || video?.videoId}
+      agentSessions={agentSessions}
+      conversationKey={conversationId || viewKey}
+      onImportLinks={conversationId ? addConversationLinks : null}
+      onInitialQuestionSent={() => updateActivity(conversationId, (activity) => activity && { ...activity, submitted: true })}
       desktopLayout={desktopLayout}
       timelineTray={timelineTray}
       workbenchOpen={workbenchOpen}
@@ -970,8 +1215,7 @@ export default function App() {
       workbenchEvidence={desktopLayout ? sourcePlayer : null}
       importActivity={importActivity}
       notice={notice}
-      onRetryImport={retryMissing}
-      retryingImport={retrying}
+      onRetryImport={retrySource}
       onShowAccounts={publicDemo ? null : (platform, control) => openSettings('accounts', platform || null, control)}
       pictures={pictures}
       visionEnabled={visionEnabled}
@@ -1012,7 +1256,7 @@ export default function App() {
       onChapterSelect={setActiveChapter}
       onChapterHover={setHoverChapter}
       replayRequest={replayRequest}
-      onOpenSession={(id, at) => openSession(id, at)}
+      onOpenSession={openChatSource}
       clip={clip}
       onClearClip={() => setClip(null)}
     />
@@ -1035,7 +1279,7 @@ export default function App() {
       ) : null}
       {desktopLayout ? (
         <ConversationSidebar open={sidebarOpen} sessions={sessions} error={sessionsError}
-          currentId={video?.jobId} currentTitle={video?.title} onNew={newConversation} onOpen={openSession} onDelete={removeSession}
+          currentId={conversationId} currentTitle={importActivity?.sources.find((item) => item.id === conversationId)?.title || video?.title} onNew={newConversation} onOpen={openSession} onDelete={removeSession}
           onSettings={(event) => openSettings('model', null, event.currentTarget)} onClose={() => {
             setSidebarOpen(false)
             sidebarToggleRef.current?.focus()
@@ -1269,7 +1513,7 @@ export default function App() {
         open={historyOpen}
         sessions={sessions}
         error={sessionsError}
-        currentId={video?.jobId}
+        currentId={conversationId}
         onOpen={openSession}
         onDelete={removeSession}
         onClose={() => setHistoryOpen(false)}

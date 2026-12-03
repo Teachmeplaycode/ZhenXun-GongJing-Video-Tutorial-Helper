@@ -1,3 +1,22 @@
+export const speechRetryable = (item) => ['failed', 'unavailable'].includes(item?.status)
+
+export const hasSourceIssue = (source) => Boolean(source.error || source.retryError || source.missing
+  || speechRetryable(source.transcript) || source.screentext?.status === 'failed')
+
+export function retryLabel(source) {
+  if (source.status === 'failed') {
+    if (source.id) return '恢复解析'
+    if (source.url && source.retryable !== false) return '重试链接'
+    return ''
+  }
+  const labels = [
+    source.missing > (source.reasons?.trial || 0) && '补抓缺失画面',
+    speechRetryable(source.transcript) && '重试语音转写',
+    source.screentext?.status === 'failed' && '重试画面文字',
+  ].filter(Boolean)
+  return labels.length > 1 ? '重试未完成内容' : labels[0] || ''
+}
+
 export function importProgressPatch(source, event) {
   switch (event.type) {
     case 'slots':

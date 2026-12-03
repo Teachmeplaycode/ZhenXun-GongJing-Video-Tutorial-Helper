@@ -15,7 +15,7 @@ import SamplingOptions, { DEFAULT_SAMPLING, customized, presetLabel, samplingSpe
 const MAX_PICTURES = 60
 const MAX_LINKS = 5
 const SAMPLING_KEY = 'import.sampling'
-function loadSampling() {
+export function loadSampling() {
   try {
     const saved = JSON.parse(localStorage.getItem(SAMPLING_KEY) || '{}')
     return { ...DEFAULT_SAMPLING, ...saved, ocr_mode: normalizeOcrMode(saved?.ocr_mode) }

@@ -689,9 +689,10 @@ test('a replay framed on one video is not replayed again when the next one opens
   const menu = await frame(page, 0.45, 0.55)
   await menu.getByRole('menuitem', { name: '直接慢放' }).click()
   await expect(page.locator('.msg--manual .viz-replay__strip button')).toHaveCount(4)
-  // back to the import screen, and the next video
+  // Return to the importer and open a different video/job, as the real API does for each import.
   await page.getByRole('button', { name: '新会话', exact: true }).click()
-  await page.locator('.import-control__link').fill(LINK)
+  mock.nextJob = { id: 'next1', title: '另一段测试视频' }
+  await page.locator('.import-control__link').fill('https://www.bilibili.com/video/BV1TEST00002')
   await page.locator('.import-control__submit').click()
   await expect(page.locator('.import-activity__source[data-status="done"]')).toBeVisible()
   await expect(page.locator('.composer__input')).toBeVisible()

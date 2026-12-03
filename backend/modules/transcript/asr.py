@@ -1,9 +1,9 @@
-"""Speech recognition with local Whisper, Paraformer, Qwen-Audio-ASR, or Groq.
+"""Speech recognition with local Qwen3-ASR or Whisper and optional cloud providers.
 
-  ASR_BACKEND   auto (mlx on macOS, faster-whisper elsewhere), mlx, faster-whisper, paraformer
-                (cloud, with local faster-whisper fallback), qwen-cloud (Qwen AI Platform), or groq
+  ASR_BACKEND   auto (installed Qwen3-ASR, otherwise platform Whisper), qwen-local,
+                mlx, faster-whisper, paraformer, qwen-cloud, or groq
   ASR_MODEL     mlx-community/whisper-large-v3-turbo on Mac, small on Linux
-  ASR_LANGUAGE  default zh; set to `auto` to let Whisper detect the language
+  ASR_LANGUAGE  default zh; set to `auto` for automatic language detection
 """
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from ..settings import settings, settings_int
+from .cloud import CloudASRError
 
 DEFAULT_MODEL = "mlx-community/whisper-large-v3-turbo"
 # Steers Chinese output to simplified characters with punctuation.
@@ -47,7 +48,26 @@ def backend_name(config: dict[str, str] | None = None) -> str:
     backend = config.get("ASR_BACKEND", "").strip()
     if backend and backend != "auto":
         return backend
+    from . import qwen_local
+
+    if qwen_local.available(config):
+        return "qwen-local"
+    return _platform_whisper()
+
+
+def _platform_whisper() -> str:
     return "mlx" if sys.platform == "darwin" else "faster-whisper"
+
+
+def _whisper_available(backend: str) -> bool:
+    try:
+        if backend == "faster-whisper":
+            import faster_whisper  # noqa: F401
+        else:
+            import mlx_whisper  # noqa: F401
+    except ImportError:
+        return False
+    return True
 
 
 def available() -> bool:
@@ -65,14 +85,11 @@ def available() -> bool:
         from . import groq_asr
 
         return bool(groq_asr.key(config))
-    try:
-        if backend == "faster-whisper":
-            import faster_whisper  # noqa: F401
-        else:
-            import mlx_whisper  # noqa: F401
-    except ImportError:
-        return False
-    return True
+    if backend == "qwen-local":
+        from . import qwen_local
+
+        return qwen_local.available(config)
+    return backend in {"mlx", "faster-whisper"} and _whisper_available(backend)
 
 
 def model_name(config: dict[str, str] | None = None) -> str:
@@ -87,6 +104,10 @@ def model_name(config: dict[str, str] | None = None) -> str:
         from . import groq_asr
 
         return groq_asr.model_name(config)
+    if backend == "qwen-local":
+        from . import qwen_local
+
+        return qwen_local.model_name(config)
     default = "small" if backend in ("faster-whisper", "paraformer") else DEFAULT_MODEL
     return config.get("ASR_MODEL", default)
 
@@ -144,12 +165,30 @@ def _run(path: Path, config: dict[str, str] | None = None) -> list[Segment]:
     return clean(result.get("segments") or [])
 
 
-def _local_whisper() -> bool:
-    try:
-        import faster_whisper  # noqa: F401
-    except ImportError:
-        return False
-    return True
+async def _local_transcribe(path: Path, config: dict[str, str], backend: str) -> list[Segment]:
+    async with _lock:
+        if backend == "qwen-local":
+            from . import qwen_local
+
+            return clean(await qwen_local.transcribe(path, config=config))
+        return await asyncio.to_thread(_run, path, {**config, "ASR_BACKEND": backend})
+
+
+async def _local_fallback(path: Path, config: dict[str, str], failed_backend: str) -> list[Segment] | None:
+    from modules import log
+    from . import qwen_local, timing
+
+    whisper = "faster-whisper" if failed_backend == "paraformer" else _platform_whisper()
+    if qwen_local.available(config):
+        backend = "qwen-local"
+    elif await asyncio.to_thread(_whisper_available, whisper):
+        backend = whisper
+    else:
+        return None
+    log.event("asr.fallback", source=failed_backend, backend=backend)
+    result = await _local_transcribe(path, config, backend)
+    timing.note(asr_fallback=backend)
+    return result
 
 
 async def transcribe(path: Path) -> list[Segment]:
@@ -158,7 +197,16 @@ async def transcribe(path: Path) -> list[Segment]:
     if backend == "qwen-cloud":
         from . import qwen_asr
 
-        return clean(await qwen_asr.transcribe(path, config=config))
+        try:
+            return clean(await qwen_asr.transcribe(path, config=config))
+        except CloudASRError as error:
+            try:
+                local_result = await _local_fallback(path, config, backend)
+            except Exception:
+                raise CloudASRError(f"{error}，本机回退识别也未完成") from None
+            if local_result is None:
+                raise
+            return local_result
     if backend == "groq":
         from . import groq_asr
 
@@ -168,11 +216,9 @@ async def transcribe(path: Path) -> list[Segment]:
 
         try:  # a cloud call: no need to queue behind the lock
             return clean(await paraformer.transcribe(path, config=config))
-        except Exception as exc:  # noqa: BLE001 — any failure: the local model, if there is one
-            if not _local_whisper():
+        except Exception:  # noqa: BLE001 — a cloud failure can use an installed local backend
+            local_result = await _local_fallback(path, config, backend)
+            if local_result is None:
                 raise
-            from modules import log
-
-            log.event("asr.fallback", error=str(exc)[:160])
-    async with _lock:
-        return await asyncio.to_thread(_run, path, config)
+            return local_result
+    return await _local_transcribe(path, config, backend)

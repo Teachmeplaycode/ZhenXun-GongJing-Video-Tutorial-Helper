@@ -63,7 +63,12 @@ def complete_cards(record: dict | None, job) -> bool:
     if not record or record.get("status") != "done":
         return False
     made = record.get("material")
-    return made is None or all(made.get(k, 0) >= v for k, v in material(job).items())
+    if made is None:
+        return True
+    current = material(job)
+    if "frames" in made:
+        current["frames"] = sum(slot.status == "ok" for slot in job.slots)
+    return all(made.get(k, 0) >= v for k, v in current.items())
 
 
 Builder = Callable[[object], Awaitable[dict]]

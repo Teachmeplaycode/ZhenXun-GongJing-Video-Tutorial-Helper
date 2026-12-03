@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import gsap from 'gsap'
 import MessageBubble from '../components/MessageBubble'
 import ImportActivity from '../components/ImportActivity'
+import { hasSourceIssue } from '../lib/importProgress'
 import Composer, { loadSwitches } from '../components/Composer'
 import ChaptersPanel from '../components/ChaptersPanel'
 import StepsTab from '../components/bench/StepsTab'
@@ -12,6 +13,8 @@ import { useConversationSelection } from '../api/useConversationSelection'
 import TurnNavigation from '../components/TurnNavigation'
 import { completeQuestion, fetchSuggestions, uploadAttachment } from '../api/client'
 import AnimatedContent from '../components/react-bits/AnimatedContent'
+import { extractLinks, withoutLinks } from '../lib/links'
+import { linkPlatform } from '../lib/platforms'
 import { WORKSPACE_CONTENT } from '../config/workspace'
 import { prefersReducedMotion } from '../lib/motion'
 import { screenStep, speechStep } from './AnalyzeHud'
@@ -23,6 +26,9 @@ import ClipStudio from '../components/ClipStudio'
 import Workbench, { workbenchOverlayQuery } from '../components/Workbench'
 import NotesTab from '../components/bench/NotesTab'
 import '../styles/desktop-conversation.css'
+
+const videoLinks = (text) => extractLinks(text).filter((url) => linkPlatform(url)?.id)
+const allSourcesQuestion = (text) => /(?:每[个部条支]|所有|全部|这[些几]).{0,6}(?:来源|视频|教程)|each video|all (?:the )?videos/i.test(text)
 
 const STICK_THRESHOLD = 48 // px from bottom that still counts as "following"
 // 114.25 → "01:54.3" (the agent reads tenths; whole seconds stay "01:54")
@@ -36,22 +42,23 @@ const fineClock = (t) => {
 // onPickFrames: open the timeline so frames can be picked as attachments.
 // onExtras: receives the frames replayed or looked at closer in this conversation, for the timeline;
 // onCited the times the answers point at; onBusy whether an answer (or a replay) is in progress.
-// replayRequest { start, end, key }: a stretch framed on the timeline to replay now, without the model.
+// replayRequest { start, end, key, jobId }: a stretch framed on the timeline to replay now, without the model.
 // clip { start, end }: a stretch framed on the timeline to ask about; the question asks to replay it first.
 export default function ChatStage({
   active, video, frames, duration = null, onSeek = null, coverage = null, transcript = null, screentext = null,
   chapters = null, pictures = false, visionEnabled = true, activeChapter = null, onChapterSelect = null,
-  onChapterHover = null, initialMessages, importActivity = null, notice = '', onRetryImport, retryingImport,
+  onChapterHover = null, initialMessages, importActivity = null, notice = '', onRetryImport,
   onShowAccounts, selected, onClearSelection, onRemoveFrame, onPickFrames, onExtras = null, onCited = null,
   onBusy = null, replayRequest = null, clip = null, onClearClip = null, framesPanel = null, onOpenSession = null,
   desktopLayout = false, timelineTray = null, workbenchOpen = false, onWorkbenchOpenChange = null,
-  workbenchEvidence = null, onWorkbenchBusyChange = null,
+  workbenchEvidence = null, onWorkbenchBusyChange = null, agentSessions, conversationKey,
+  onImportLinks = null, onInitialQuestionSent,
 }) {
   const desktop = desktopLayout && !pictures
   const sources = importActivity?.sources
   const preparing = Boolean(sources && (!video?.jobId || sources.some(({ status }) => status === 'resolving' || status === 'uploading')))
   const { messages, send, regenerate, stop, running, replay, cancelReplay, studio } = useAgentChat({
-    videoId: video?.videoId, frames, coverage, video, initialMessages, sources,
+    agentSessions, conversationKey, videoId: video?.videoId, frames, coverage, video, initialMessages, sources,
   })
   // The workbench sidebar: open or not and which tab, remembered across visits.
   const [bench, setBench] = useState(() => {
@@ -81,27 +88,29 @@ export default function ChatStage({
       // private mode: the sidebar still works for this visit
     }
   }, [bench, desktop])
-  const primaryMessages = useMemo(() => messages.filter((message) => !message.source || message.source.id === video?.jobId), [messages, video?.jobId])
+  const jobId = video?.jobId
+  const rootSource = sources?.find((source) => source.id === conversationKey)
+  const primaryMessages = useMemo(() => messages.filter((message) => !jobId || message.role === 'user'
+    || (message.source?.id || conversationKey) === jobId), [messages, jobId, conversationKey])
   const extras = useMemo(() => collectExtras(primaryMessages), [primaryMessages])
   const extrasKey = extras.map((g) => `${g.id}:${g.frames.length}`).join('|')
   useEffect(() => {
     onExtras?.(extras)
     // only when a group arrives or grows, not on every streamed token
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [extrasKey])
+  }, [extrasKey, jobId])
   const cited = useMemo(() => collectCited(primaryMessages, duration), [primaryMessages, duration])
   const citedKey = cited.map((c) => `${c.time}:${c.n}`).join('|')
   useEffect(() => {
     onCited?.(cited)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [citedKey])
+  }, [citedKey, jobId])
   useEffect(() => { onBusy?.(running) }, [running, onBusy])
 
   // Questions written for this very video (backend modules/suggest.py), once its speech and on-screen
   // text are read; until then, and if they can't be made, the general ones.
   const [tailored, setTailored] = useState([])
-  const jobId = video?.jobId
-  const conversationSelection = useConversationSelection(jobId, primaryMessages)
+  const conversationSelection = useConversationSelection(jobId ? conversationKey : null, primaryMessages)
   const fresh = !messages.length
   useEffect(() => {
     if (!jobId || !fresh) return undefined
@@ -128,7 +137,7 @@ export default function ChatStage({
   // A replay framed before this chat opened belongs to another video (or an earlier visit): ignore it.
   const openedAt = useRef(Date.now())
   useEffect(() => {
-    if (!replayRequest || running || replayRequest.key < openedAt.current) return
+    if (!replayRequest || replayRequest.jobId !== jobId || running || replayRequest.key < openedAt.current) return
     followRef.current = true
     setFollowing(true)
     navigationLockRef.current = false
@@ -137,6 +146,7 @@ export default function ChatStage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [replayRequest?.key])
   const [draft, setDraft] = useState('')
+  const [importError, setImportError] = useState('')
   const [command, setCommand] = useState(null)
   const [following, setFollowing] = useState(true)
   const scrollRef = useRef(null)
@@ -215,10 +225,6 @@ export default function ChatStage({
     targetTimerRef.current = setTimeout(() => node.removeAttribute('data-turn-target'), 900)
   }, [])
 
-  useEffect(() => {
-    if (!active) stop()
-  }, [active, stop])
-
   // Sticky-bottom: follow the stream unless the user scrolled up; then offer a way back.
   const onScroll = () => {
     const el = scrollRef.current
@@ -243,17 +249,21 @@ export default function ChatStage({
     el.scrollTo({ top: el.scrollHeight, behavior: prefersReducedMotion() ? 'auto' : 'smooth' })
   }
 
-  // Submit a question entered with the sources as soon as the jobs have IDs. The agent can wait
-  // for the first usable evidence while the independent import streams keep updating the cards.
+  // Start the requested question once the import has resolved its source IDs.
   const seeded = useRef(null)
   useEffect(() => {
-    const task = importActivity?.task || video?.task
-    if (!active || !task || !video?.videoId || preparing || messages.length || seeded.current === video.videoId) return
-    seeded.current = video.videoId
-    if (importActivity || video.autoAsk) ask(task, loadSwitches())
-    else setDraft(task)
+    const sessionTask = importActivity?.task || video?.task
+    if (!active || !video?.videoId || preparing || running) return
+    if (!sessionTask || messages.length || importActivity?.submitted || seeded.current === conversationKey) return
+    seeded.current = conversationKey
+    if (importActivity?.task || video.autoAsk) {
+      if (ask(sessionTask, { ...loadSwitches(), sourceIds: sources?.map((source) => source.id).filter(Boolean), imported: true })) {
+        onInitialQuestionSent?.()
+      }
+    } else setDraft(sessionTask)
+    // Wait only for a change in readiness or the queued question, never each streamed token.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, video?.videoId, preparing])
+  }, [active, video?.videoId, conversationKey, preparing, running])
 
   // Suggested questions as pills above the input: the ones written for this video, else general ones,
   // less those already asked. They also seed the grey Tab completion, with the questions asked before.
@@ -265,6 +275,20 @@ export default function ChatStage({
   const ask = (question, switches = {}) => {
     const chosenCommand = switches.command || null
     if ((!question && !clip && !chosenCommand) || !video?.videoId || preparing || running) return false
+    setImportError('')
+    const links = onImportLinks && !switches.imported && !chosenCommand && !clip && !selected.length && !switches.images?.length
+      ? videoLinks(question) : []
+    if (links.length) {
+      if (links.length > 5) {
+        setImportError('一次最多解析 5 个链接，请移除多余链接')
+        return false
+      }
+      const task = extractLinks(question).length === links.length ? withoutLinks(question)
+        : links.reduce((text, url) => text.replaceAll(url, ''), question).trim()
+      if (!onImportLinks(links, task, switches)) return false
+      setDraft('')
+      return true
+    }
     navigationLockRef.current = false
     followRef.current = true
     setFollowing(true)
@@ -285,7 +309,9 @@ export default function ChatStage({
     }
     // A framed stretch: say so in the question, which makes the agent replay it before answering.
     const q = clip ? `慢放 ${fineClock(clip.start)} 到 ${fineClock(clip.end)}：${question || '这段发生了什么？'}` : question
-    send(q, selected, switches, clip ? jobId : null)
+    const sourceIds = switches.sourceIds || (allSourcesQuestion(question)
+      ? sources?.map((source) => source.id).filter(Boolean) : undefined)
+    if (!send(q, selected, { ...switches, sourceIds }, clip ? jobId : null)) return false
     setDraft('')
     setCommand(null)
     onClearSelection()
@@ -293,8 +319,10 @@ export default function ChatStage({
     return true
   }
 
+  const draftLinks = onImportLinks && !command ? videoLinks(draft) : []
   const sourceCount = sources?.filter((source) => source.id).length || 0
-  const scopeNote = sourceCount > 1 && !clip && !selected.length ? `范围：${sourceCount} 个来源` : pictures
+  const scopeNote = draftLinks.length ? `${draftLinks.length} 个链接 · 加入当前会话`
+    : sourceCount > 1 && !clip && !selected.length ? (allSourcesQuestion(draft) ? `范围：${sourceCount} 个来源` : '范围：当前来源') : pictures
     ? `范围：${selected.length ? `已选 ${selected.length} 张` : '全部图片'}${screentext ? ` · 图片文字 ${screenStep(screentext).value || '等待'}` : ''}`
     : `范围：${clip ? `先慢放 ${fineClock(clip.start)}–${fineClock(clip.end)}` : selected.length ? `已选 ${selected.length} 帧` : '整段视频'}${transcript ? ` · 语音 ${speechStep(transcript).value || '等待'}` : ''}${screentext ? ` · 字幕 ${screenStep(screentext).value || '等待'}` : ''}`
 
@@ -311,24 +339,26 @@ export default function ChatStage({
     },
     onReview: () => { conversationSelection.onSelectingChange(true); setBenchTab('notes') },
   }
+  const comparisonRoot = rootSource?.kind === 'video' ? rootSource : null
+  const comparisonVideo = comparisonRoot ? { jobId: comparisonRoot.id } : video
   const panels = {
     // Phones: the frame grid lives here (the timeline is gone); a choice made in it closes the workbench.
     ...(framesPanel ? { frames: React.cloneElement(framesPanel, { onClose: () => setBenchOpen(false) }) } : {}),
     chapters: <ChaptersPanel data={chapters} onSeek={onSeek} embedded active={activeChapter}
       onSelect={onChapterSelect} onHover={onChapterHover} />,
-    steps: <StepsTab video={video} onSeek={onSeek} onBusy={(b) => setBusyTabs((t) => ({ ...t, steps: b }))}
+    steps: <StepsTab key={jobId} video={video} onSeek={onSeek} onBusy={(b) => setBusyTabs((t) => ({ ...t, steps: b }))}
       onStuck={(s, kind) => {
         if (kind === 'content') { setDraft(`第 ${s.n} 步「${s.action}」这里我没看懂，能展开讲讲吗？`); return }
         setCommand('卡点'); setDraft(`我做到第 ${s.n} 步「${s.action}」卡住了，下一步该怎么做？（可以附上截图）`)
       }}
       onToNotes={() => { setStepsToNotes((n) => n + 1); setBenchTab('notes') }} />,
-    compare: <CompareTab video={video} onSeek={onSeek} onOpenSession={onOpenSession} onBusy={(b) => setBusyTabs((t) => ({ ...t, compare: b }))} />,
-    notes: <NotesTab video={video} messages={messages} conversation={conversation} stepsToNotes={stepsToNotes} />,
+    compare: <CompareTab key={comparisonVideo?.jobId} video={comparisonVideo} activeId={jobId} sources={sources} onImportLinks={onImportLinks} onSeek={onSeek} onOpenSession={onOpenSession} onBusy={(b) => setBusyTabs((t) => ({ ...t, compare: b }))} />,
+    notes: <NotesTab video={video} messages={primaryMessages} conversation={conversation} stepsToNotes={stepsToNotes} />,
   }
 
-  const activityCard = sources ? (
-    <ImportActivity sources={sources} primaryId={jobId} onOpen={running ? null : onOpenSession}
-      onShowAccounts={onShowAccounts} onRetry={onRetryImport} retrying={retryingImport} />
+  const activityCard = sources && (importActivity.showActivity || sources.length > 1 || sources.some((source) => source.status !== 'done' || hasSourceIssue(source))) ? (
+    <ImportActivity sources={sources} primaryId={jobId} onOpen={onOpenSession}
+      onShowAccounts={onShowAccounts} onRetry={onRetryImport} />
   ) : null
   const directory = <TurnNavigation conversation={conversation} activeKey={activeTurnKey} compact={desktop || compactDirectory} onJump={jumpToTurn} />
 
@@ -341,7 +371,7 @@ export default function ChatStage({
         onWheel={() => { navigationLockRef.current = false }} onTouchStart={() => { navigationLockRef.current = false }}
         onKeyDown={(e) => { if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'].includes(e.key)) navigationLockRef.current = false }}>
         <div className="chat__thread">
-          {importActivity?.task && !messages.length
+          {importActivity?.task && !importActivity?.submitted && !messages.length
             ? <MessageBubble message={{ role: 'user', text: importActivity.task }} /> : null}
           {(!importActivity?.task || !messages.length) ? activityCard : null}
           {!messages.length && !importActivity?.task && (!sources || sources.some(source => source.status === 'done')) ? (
@@ -374,7 +404,8 @@ export default function ChatStage({
             </AnimatedContent>
           ) : (
             messages.map((m, index) => {
-              const otherSource = m.source && m.source.id !== jobId ? m.source : null
+              const messageSource = m.source || (m.role === 'assistant' ? rootSource : null)
+              const otherSource = messageSource && messageSource.id !== jobId ? messageSource : null
               return (
                 <React.Fragment key={m.id}>
                   <div className="chat__message-anchor" data-message-id={m.id} tabIndex={-1}
@@ -385,7 +416,8 @@ export default function ChatStage({
                       onTime={otherSource ? (time) => onOpenSession?.(otherSource.id, time) : onSeek}
                       duration={otherSource ? otherSource.duration : duration}
                       pictures={otherSource ? otherSource.kind === 'images' : pictures}
-                      renderStudio={(msg) => <ClipStudio jobId={video?.jobId} title={video?.title} duration={duration} frames={frames} range={msg.range} format={msg.format} />}
+                      renderStudio={(msg) => <ClipStudio jobId={otherSource?.id || jobId} title={otherSource?.title || video?.title}
+                        duration={otherSource?.duration || duration} frames={otherSource ? [] : frames} range={msg.range} format={msg.format} />}
                       onRegenerate={m.role === 'assistant' && !running ? () => { navigationLockRef.current = false; followRef.current = true; regenerate(m.id) } : null} />
                   </div>
                   {index === 0 && importActivity?.task ? activityCard : null}
@@ -404,9 +436,12 @@ export default function ChatStage({
       ) : null}
       </div>
       {!visionEnabled ? <p className="chat__vision-note mono-sm muted">仅文字模式。截图问答需启用视觉模型。</p> : null}
+      {importError ? <p className="chat__vision-note mono-sm" role="alert">{importError}</p> : null}
       <Composer
         draft={draft}
-        setDraft={setDraft}
+        setDraft={(text) => { setImportError(''); setDraft(text) }}
+        canImportLinks={Boolean(onImportLinks)}
+        linksToImport={draftLinks.length}
         command={command}
         setCommand={setCommand}
         running={running}
@@ -423,6 +458,7 @@ export default function ChatStage({
         suggestions={!desktop || fresh ? suggestions : []}
         stuckPill={!pictures && visionEnabled && (!desktop || fresh)}
         onSuggest={(question) => ask(question, loadSwitches())}
+        attachmentSourceId={jobId}
         onUpload={video?.jobId && visionEnabled ? (file) => uploadAttachment(video.jobId, file) : null}
         complete={video?.jobId && !pictures ? (text, signal) => completeQuestion(video.jobId, text, { signal }) : null}
         hints={hints}

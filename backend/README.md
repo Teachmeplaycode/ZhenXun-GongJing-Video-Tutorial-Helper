@@ -250,19 +250,41 @@ tests/                       解析器与抽帧任务的单元测试
 解析链接后，转写和抽帧同时开始：
 
 1. 解析器同时取得 DASH 音频轨（`ResolvedVideo.audio_streams`，最低码率在前）；ffmpeg 只读音轨，转成 16 kHz 单声道 WAV 放在任务目录，转写完立即删除。地址全部被拒时重新获取一次。
-2. 按配置选择转写服务。默认使用本地 Whisper，Apple Silicon 使用 mlx-whisper，Linux 使用 faster-whisper。同一时间只跑一个本机识别任务。转写会过滤疑似非语音段、Whisper 在静音和音乐上常见的幻觉句和自我重复。评测中没有口播的视频常被识别出「字幕志愿者 李宗盛」或「作词 李宗盛」。这些句子在转写和旧会话加载时都会过滤。
+2. 本机自动优先使用依赖及两套模型均已准备好的 Qwen3-ASR。其他本机环境沿用平台 Whisper。同一时间只跑一个本机识别任务。转写和旧会话加载会过滤已知幻觉句，转写还会合并相邻的重复句。
 3. 结果存入会话（`sessions.transcript`），重启后恢复；重启时没转完的标为失败，补抓时会重做。
 4. 进度通过任务事件流 `transcript` 推送，读取音轨或识别语音为 `running`。结束后为 `done`、`empty`（没有语音）、`none`（没有音轨）、`unavailable`（转写服务不可用）或 `failed`。
 
 B 站自带字幕匿名拿不到（字幕列表为空或要求登录），所以不用。
 
-配置见[配置来源](#配置来源)。`ASR_MODEL` 在 mlx 上默认 `mlx-community/whisper-large-v3-turbo`，在 faster-whisper 上默认 `small`。`ASR_LANGUAGE` 控制本地 Whisper，默认 `zh`，填 `auto` 自动识别语言。
+配置见[配置来源](#配置来源)。`ASR_MODEL` 在 mlx 上默认 `mlx-community/whisper-large-v3-turbo`，在 faster-whisper 上默认 `small`。`ASR_LANGUAGE` 控制本机识别语言，默认 `zh`，填 `auto` 自动识别。Qwen3-ASR 的粤语可填 `yue`。
 
 实测（M5 Pro）：12 分钟口播视频，读音轨约 4 秒，识别约 19 秒，共 424 句，比抽帧（41 秒）先完成。有同音错字（如「边化」识别成「编画」），提示词要求模型保留原话并说明可能识别有误。
 
+### 本机 Qwen3-ASR
+
+在 `backend` 目录安装适合本机的可选依赖并准备两套模型。Apple Silicon 使用 MLX，Linux / Windows 使用 PyTorch CPU。Python 3.12 与本机启动器一致。
+
+```bash
+# Apple Silicon
+uv sync --frozen --python 3.12 --extra qwen-local-mlx
+uv run --no-sync hf download mlx-community/Qwen3-ASR-0.6B-8bit
+uv run --no-sync hf download mlx-community/Qwen3-ForcedAligner-0.6B-8bit
+
+# Windows / Linux CPU
+uv sync --frozen --python 3.12 --extra cloud --extra qwen-local-torch
+uv run --no-sync hf download Qwen/Qwen3-ASR-0.6B
+uv run --no-sync hf download Qwen/Qwen3-ForcedAligner-0.6B
+```
+
+各运行时依赖不同版本的 Transformers，在同一个环境选择一套 extra。用仓库根目录的启动器时，附上 `--qwen-asr mlx` 或 `--qwen-asr torch` 来保留对应依赖。已有依赖可用 `--skip-install` 启动。Apple Silicon 上试用 PyTorch 时，在设置中将本机运行时选为「PyTorch（CPU）」。
+
+在「设置 → 模型与 API → 语音转写」选择「Qwen3-ASR（本机）」。已下载到默认缓存时可留空模型路径。已有其他离线模型目录时，分别填写识别模型和 ForcedAligner 的目录。环境变量对应 `ASR_BACKEND=qwen-local`、`QWEN_LOCAL_RUNTIME`、`QWEN_LOCAL_MODEL` 和 `QWEN_LOCAL_ALIGNER`。
+
+本机转写只从磁盘读取模型和音轨。ForcedAligner 的实际字词边界按停顿和句末标点组成句级时间戳，长音轨在安静处切分并平移回原视频时间轴。模型尚未准备好时，任务会标记语音转写不可用并继续读取画面。 [Qwen3-ASR 官方说明](https://github.com/QwenLM/Qwen3-ASR)
+
 ### 云端转写服务
 
-在「设置 → 模型与 API → 语音转写」可选本机 Whisper、千问 ASR、Paraformer 或 Groq Whisper。帧寻从视频提取音轨，按接口要求发送给选中的云端服务，并用返回的句段时间戳定位原视频。
+在「设置 → 模型与 API → 语音转写」选择云端服务后，视频音轨会上传给该服务商。千问云端与 Paraformer 调用失败时，优先尝试已就绪的本机 Qwen3-ASR。没有就绪的 Qwen3-ASR 时，千问云端尝试平台 Whisper，Paraformer 保留 faster-whisper 回退。重试和回退会显示在转写状态里。
 
 | 服务 | `ASR_BACKEND` | 模型及 API Key |
 | --- | --- | --- |
@@ -278,7 +300,9 @@ QWEN_ASR_MODEL=qwen-audio-3.1-asr-flash
 QWEN_ASR_API_KEY=填你的千问AI平台按量API密钥
 ```
 
-文本或独立视觉模型使用同一千问按量服务 `https://maas.qianwenaiapi.com/compatible-mode/v1` 时，可省略 `QWEN_ASR_API_KEY` 以复用对应密钥。转写调用同一域名的原生 DashScope 录音识别接口。 [千问语音识别接口](https://platform.qianwenai.com/docs/api-reference/speech-recognition/qwen-audio-asr/http-api)
+文本或独立视觉模型使用同一千问按量服务 `https://maas.qianwenaiapi.com/compatible-mode/v1` 时，可省略 `QWEN_ASR_API_KEY` 以复用同源密钥。百炼 Paraformer 使用单独的 DashScope Key。千问走官方按量 HTTP 接口，直接发送 Base64 WAV。音轨按最多 180 秒一段，最多并发两段。服务返回毫秒时间戳，帧寻补回段偏移。 [HTTP 接口](https://platform.qianwenai.com/docs/api-reference/speech-recognition/qwen-audio-asr/http-api) · [密钥使用说明](https://platform.qianwenai.com/docs/api-reference/preparation/api-key)
+
+官方文档列出的录音接口单段上限为 5 分钟、2 GB，支持 WAV 和 Opus。3.1 按用量记账，输入每百万 token 0.8 元，输出每百万 token 2.7 元。3.0 按音频时长每秒 0.00022 元。数据处理以平台公开的数据安全说明为准。 [录音识别指引](https://platform.qianwenai.com/docs/developer-guides/speech/asr) · [3.1 价格](https://platform.qianwenai.com/docs/models/qwen-audio-3-1-asr-flash) · [3.0 价格](https://platform.qianwenai.com/docs/models/qwen-audio-3-0-asr-flash) · [数据安全](https://platform.qianwenai.com/docs/developer-guides/security-compliance/data-security)
 
 ## 画面文字
 

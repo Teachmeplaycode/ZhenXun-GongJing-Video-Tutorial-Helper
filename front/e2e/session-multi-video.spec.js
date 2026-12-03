@@ -1,0 +1,294 @@
+import { expect, test } from '@playwright/test'
+import { MockApi, openBench, openMore } from './mock-api.js'
+
+const PRIMARY = '现有教程会话'
+const SECONDARY = '另一条会话'
+const LINKS = Array.from({ length: 5 }, (_, i) => `https://www.bilibili.com/video/BV1TEST0000${i + 1}`)
+
+async function openPrimary(page) {
+  const api = new MockApi(page)
+  api.addSession('primary', {
+    title: PRIMARY,
+    messages: [
+      { role: 'user', content: '原有问题', status: 'done' },
+      { role: 'assistant', content: '原有回答', status: 'done', events: [] },
+    ],
+  })
+  api.addSession('secondary', { title: SECONDARY })
+  await api.install()
+  await page.goto('/')
+  await page.locator('.btn--history').click()
+  await page.locator('.history .session-item__open', { hasText: PRIMARY }).click()
+  await expect(page.getByRole('heading', { name: PRIMARY, exact: true })).toBeVisible()
+  return api
+}
+
+const sidebar = (page) => page.getByRole('complementary', { name: '会话侧栏' })
+const conversation = (page, title) => sidebar(page).getByRole('button', { name: title, exact: true })
+
+async function send(page, text) {
+  await page.locator('.composer__input').fill(text)
+  await page.locator('.composer__input').press('Enter')
+}
+
+async function openSource(page, title) {
+  const row = page.locator('.import-activity__source').filter({ has: page.getByText(title, { exact: true }) })
+  await row.getByRole('button', { name: '打开来源' }).click()
+  await expect(page.getByRole('heading', { name: title, exact: true })).toBeVisible()
+}
+
+test('regenerating an old single-source answer still sends it to that source', async ({ page }) => {
+  const api = await openPrimary(page)
+  api.batch = {}
+  await send(page, LINKS[0])
+  await expect(page.locator('.import-activity__source', { hasText: '教程1' })).toContainText('解析完成')
+  await openSource(page, '教程1')
+  const original = page.locator('.msg--assistant').filter({ hasText: '原有回答' })
+  await original.hover()
+  await original.getByRole('button', { name: '重新回答' }).click()
+  await expect.poll(() => api.runsSent()).toMatchObject([{ video_id: 'primary', question: '原有问题' }])
+})
+
+test('a screenshot draft stays with the source that owns its upload', async ({ page }) => {
+  const api = await openPrimary(page)
+  api.batch = {}
+  await send(page, LINKS[0])
+  await expect(page.locator('.import-activity__source', { hasText: '教程1' })).toContainText('解析完成')
+  await page.locator('.composer input[type=file]').setInputFiles({ name: 'shot.png', mimeType: 'image/png', buffer: Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64') })
+  await expect(page.locator('.image-chip')).toHaveAttribute('data-state', 'ready')
+  await openSource(page, '教程1')
+  await expect(page.locator('.image-chip')).toHaveCount(0)
+  await openSource(page, PRIMARY)
+  await expect(page.locator('.image-chip')).toHaveAttribute('data-state', 'ready')
+  await page.getByRole('button', { name: '发送', exact: true }).click()
+  await expect.poll(() => api.runsSent()).toMatchObject([{ video_id: 'primary', images: ['a00000000001'] }])
+})
+
+test('a late step comment response cannot overwrite the opened source', async ({ page }) => {
+  const api = await openPrimary(page)
+  api.batch = {}
+  await send(page, LINKS[0])
+  await expect(page.locator('.import-activity__source', { hasText: '教程1' })).toContainText('解析完成')
+  await page.route('**/api/link-jobs/*/steps/auto', (route) => {
+    const isPrimary = route.request().url().includes('/primary/')
+    return route.fulfill({ json: { run: { stage: 'done' }, steps: { status: 'done', kind: 'operation',
+      steps: [{ n: 1, time: 12, action: isPrimary ? '原教程步骤' : '附加教程步骤', frame: 1 }] } } })
+  })
+  let release
+  const gate = new Promise((resolve) => { release = resolve })
+  await page.route('**/api/link-jobs/*/step-comments', async (route) => {
+    if (route.request().method() === 'POST') {
+      await gate
+      return route.fulfill({ json: { status: 'empty', message: '原教程评论' } })
+    }
+    const isPrimary = route.request().url().includes('/primary/')
+    return route.fulfill({ json: isPrimary ? { status: 'none' } : { status: 'empty', message: '附加教程评论' } })
+  })
+  try {
+    await openBench(page, '步骤')
+    await expect(page.locator('.step-card')).toContainText('原教程步骤')
+    await openMore(page, '步骤的更多操作')
+    const response = page.waitForResponse((res) => res.url().includes('/primary/step-comments') && res.request().method() === 'POST')
+    await page.getByRole('menuitem', { name: /读评论区/ }).click()
+    await expect(page.getByText('正在读评论区和弹幕', { exact: true })).toBeVisible()
+    await openSource(page, '教程1')
+    await openBench(page, '步骤')
+    await expect(page.locator('.step-card')).toContainText('附加教程步骤')
+    await expect(page.locator('.steps-tab__voices')).toContainText('附加教程评论')
+    release()
+    await (await response).finished()
+    await expect(page.locator('.steps-tab__voices')).toContainText('附加教程评论')
+  } finally {
+    release()
+  }
+})
+
+test('five video jobs stay with the current conversation through switching and reopening', async ({ page }, testInfo) => {
+  const api = await openPrimary(page)
+  api.batch = {}
+  let release
+  const gate = new Promise((resolve) => { release = resolve })
+  await page.route('**/api/link-jobs/multi*/events*', async (route) => {
+    await gate
+    await route.fallback()
+  })
+
+  const imports = () => api.requests.filter(({ path, method }) => path === '/api/link-jobs' && method === 'POST')
+  const progress = page.getByRole('region', { name: '来源和解析进度' })
+  const completed = progress.locator('.import-activity__source[data-status="done"]')
+  const checkAttachedSources = async () => {
+    await expect(completed.locator('strong').filter({ hasText: /^教程[1-5]$/ })).toHaveCount(5)
+    await expect(sidebar(page).locator('.session-item__open')).toHaveCount(2)
+  }
+
+  try {
+    await send(page, LINKS.join('\n'))
+    await expect.poll(() => imports().map(({ body }) => body.url).sort()).toEqual([...LINKS].sort())
+    expect(imports().map(({ body }) => body.session_id)).toEqual(Array(5).fill('primary'))
+
+    await expect(sidebar(page).locator('[data-current]')).toContainText(PRIMARY)
+    await expect(page.locator('.msg--assistant .streaming-text').first()).toHaveText('原有回答')
+    await expect(progress.locator('.import-activity__source[data-status="reading"]')).toHaveCount(5)
+
+    await conversation(page, SECONDARY).click()
+    await expect(page.getByRole('heading', { name: SECONDARY, exact: true })).toBeVisible()
+    await expect(progress).toHaveCount(0)
+    release()
+    await expect.poll(() => [...api.sourceJobs.values()].filter(({ snapshot }) => !snapshot.running).length).toBe(5)
+
+    await conversation(page, PRIMARY).click()
+    await expect(sidebar(page).locator('[data-current]')).toContainText(PRIMARY)
+    await checkAttachedSources()
+    await expect(page.locator('.msg--assistant .streaming-text').first()).toHaveText('原有回答')
+
+    await page.reload()
+    await page.locator('.btn--history').click()
+    await page.locator('.history .session-item__open', { hasText: PRIMARY }).click()
+    await checkAttachedSources()
+    await progress.screenshot({ path: testInfo.outputPath('five-sources-after-reopen.png') })
+    expect(api.runsSent()).toEqual([])
+    expect(api.requests.some(({ path }) => path.startsWith('/api/compare'))).toBe(false)
+
+    await openBench(page, '对照')
+    const compare = page.locator('.compare-tab')
+    const build = compare.getByRole('button', { name: /对照这|先选/ })
+    await expect(build).toBeDisabled()
+    await compare.getByRole('checkbox', { name: PRIMARY }).uncheck()
+    for (let i = 1; i <= 5; i += 1) {
+      await compare.getByRole('checkbox', { name: `教程${i}`, exact: true }).check()
+    }
+    await expect(build).toHaveText('对照这 5 个教程')
+    await build.click()
+    await expect(compare.locator('.compare-row')).toHaveCount(2)
+    expect(api.compared.ids).toEqual(['multi1', 'multi2', 'multi3', 'multi4', 'multi5'])
+    await compare.locator('.compare-row').first().locator('.compare-cell').first().click()
+    await expect(page.getByRole('heading', { name: '教程1', exact: true })).toBeVisible()
+    await expect(sidebar(page).locator('[data-current]')).toContainText(PRIMARY)
+    await expect(page.locator('.msg--assistant .streaming-text').first()).toHaveText('原有回答')
+  } finally {
+    release()
+  }
+})
+
+test('an ongoing answer keeps running through switching conversations and shows its final answer when reopened', async ({ page }) => {
+  const api = await openPrimary(page)
+  const release = api.holdNextRun()
+  const question = '请继续理解原教程'
+  const stop = page.getByRole('button', { name: '停止', exact: true })
+
+  try {
+    await send(page, question)
+    await expect(stop).toBeVisible()
+    await expect.poll(() => api.runsSent().map(({ question }) => question)).toEqual([question])
+
+    await conversation(page, SECONDARY).click()
+    await expect(page.getByRole('heading', { name: SECONDARY, exact: true })).toBeVisible()
+    await expect(stop).toHaveCount(0)
+    await expect(page.getByText(question, { exact: true })).toHaveCount(0)
+
+    await conversation(page, PRIMARY).click()
+    await expect(page.getByRole('heading', { name: PRIMARY, exact: true })).toBeVisible()
+    await expect(stop).toBeVisible()
+    await expect(page.getByText(question, { exact: true })).toHaveCount(1)
+    await expect(page.getByText('已停止', { exact: true })).toHaveCount(0)
+
+    release()
+    await expect(page.locator('.msg--assistant .streaming-text').last()).toContainText('会影响部分药物')
+    await expect(stop).toHaveCount(0)
+    expect(api.runsSent().map(({ video_id }) => video_id)).toEqual(['primary'])
+  } finally {
+    release()
+  }
+})
+
+test('explicit Stop only stops the selected conversation', async ({ page }) => {
+  const api = await openPrimary(page)
+  const releasePrimary = api.holdNextRun()
+  const stop = page.getByRole('button', { name: '停止', exact: true })
+  let releaseSecondary
+  try {
+    await send(page, '继续读第一条')
+    await expect.poll(() => api.runsSent().map(({ video_id }) => video_id)).toEqual(['primary'])
+    await conversation(page, SECONDARY).click()
+    await expect(page.getByRole('heading', { name: SECONDARY, exact: true })).toBeVisible()
+
+    releaseSecondary = api.holdNextRun()
+    await send(page, '看看第二条')
+    await expect.poll(() => api.runsSent().map(({ video_id }) => video_id)).toEqual(['primary', 'secondary'])
+    await stop.click()
+    await expect(page.getByText('已停止', { exact: true })).toBeVisible()
+
+    await conversation(page, PRIMARY).click()
+    await expect(stop).toBeVisible()
+    await expect(page.getByText('已停止', { exact: true })).toHaveCount(0)
+    releasePrimary()
+    await expect(page.locator('.msg--assistant .streaming-text').last()).toContainText('会影响部分药物')
+    await expect(stop).toHaveCount(0)
+  } finally {
+    releasePrimary()
+    releaseSecondary?.()
+  }
+})
+
+test('a question submitted with five links persists once with five answers even when the runs finish in the background', async ({ page }, testInfo) => {
+  const api = await openPrimary(page)
+  api.batch = {}
+  const question = '分别总结这五段视频'
+  const submitted = []
+  const resolving = []
+  let releaseImports
+  let releaseAgents
+  const importGate = new Promise((resolve) => { releaseImports = resolve })
+  const agentGate = new Promise((resolve) => { releaseAgents = resolve })
+  await page.route('**/api/link-jobs', async (route) => {
+    resolving.push(route.request().postDataJSON().url)
+    await importGate
+    await route.fallback()
+  })
+  await page.route('**/api/agent/runs', async (route) => {
+    const body = route.request().postDataJSON()
+    if (body.question === question) {
+      submitted.push(body)
+      await agentGate
+    }
+    await route.fallback()
+  })
+
+  const assertAnswers = async () => {
+    await expect(page.locator('.msg--user .bubble__text', { hasText: question })).toHaveCount(1)
+    await expect(page.locator('.chat__answer-source', { hasText: /^教程[1-5]$/ })).toHaveCount(5)
+    await expect(page.locator('.msg--assistant .streaming-text', { hasText: '会影响部分药物' })).toHaveCount(5)
+    await expect(page.getByText('已停止', { exact: true })).toHaveCount(0)
+  }
+
+  try {
+    await send(page, [...LINKS, question].join('\n'))
+    await expect.poll(() => [...resolving].sort()).toEqual([...LINKS].sort())
+    await conversation(page, SECONDARY).click()
+    await expect(page.getByRole('heading', { name: SECONDARY, exact: true })).toBeVisible()
+    expect(submitted).toEqual([])
+    releaseImports()
+
+    await expect.poll(() => submitted.map(({ video_id }) => video_id).sort()).toEqual(['multi1', 'multi2', 'multi3', 'multi4', 'multi5'])
+    expect(submitted.every(({ session_id }) => session_id === 'primary')).toBe(true)
+    expect(new Set(submitted.map(({ turn_id }) => turn_id)).size).toBe(1)
+    expect(submitted[0].turn_id).toBeTruthy()
+    expect(submitted.map(({ source_order }) => source_order).sort()).toEqual([0, 1, 2, 3, 4])
+    await expect(page.getByText(question, { exact: true })).toHaveCount(0)
+    releaseAgents()
+
+    await expect.poll(() => api.sessions.find(({ summary }) => summary.id === 'primary').detail.messages
+      .filter((message) => message.role === 'assistant' && message.turn_id === submitted[0].turn_id).length).toBe(5)
+    await conversation(page, PRIMARY).click()
+    await assertAnswers()
+    await page.reload()
+    await page.locator('.btn--history').click()
+    await page.locator('.history .session-item__open', { hasText: PRIMARY }).click()
+    await assertAnswers()
+    await page.screenshot({ path: testInfo.outputPath('grouped-answer-after-reload.png') })
+  } finally {
+    releaseImports()
+    releaseAgents()
+  }
+})
