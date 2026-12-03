@@ -110,6 +110,21 @@ test('the desktop wordmark clears the import box at wide and scaled viewports', 
   }
 })
 
+test('the homepage stacks when the workspace is narrower than the browser', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await openHome(page)
+  await page.addStyleTag({ content: '.app--idle { max-width: 1024px }' })
+  await page.evaluate(() => document.fonts.ready)
+  const wordmark = await page.locator('.magazine-hero__brand').boundingBox()
+  const intro = await page.locator('.home-intro').boundingBox()
+  const composer = await page.locator('.home-composer__box').boundingBox()
+  expect(wordmark.y + wordmark.height).toBeLessThanOrEqual(intro.y)
+  expect(intro.y + intro.height).toBeLessThan(composer.y)
+  const input = page.getByRole('textbox', { name: '教程链接或问题' })
+  await input.fill('这一步怎么操作？')
+  await expect(input).toHaveValue('这一步怎么操作？')
+})
+
 test('mobile puts the import box under the intro and restores the sculpture on a wider viewport', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await openHome(page)

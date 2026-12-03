@@ -1,3 +1,4 @@
+.app--idle .layer--ui { container: home / inline-size; }
 .app--idle .magazine-hero {
   --home-column-width: min(592px, 60%);
   --home-depth-ink: light-dark(#28221b, #000);
@@ -246,36 +247,45 @@
 }
 
 @media (min-width: 1100px) {
+  .app--idle .brand__sub { display: none; }
+}
+
+@container home (min-width: 1052px) {
   .app--idle .magazine-hero {
     --home-gutter: clamp(28px, 3.8vw, 56px);
-    --home-composer-width: min(616px, 49cqi);
     --home-composer-offset: calc(clamp(12px, 1.8vw, 30px) - clamp(8px, 1vw, 16px));
-    --home-wordmark-inset: clamp(42px, 5vw, 84px);
-    --home-wordmark-space: calc(
-      100cqi + var(--home-gutter) - var(--home-wordmark-inset)
-      - var(--home-composer-width) - var(--home-composer-offset) - var(--sp-24)
-    );
-    container-type: inline-size;
-    padding-top: clamp(116px, 14.8vh, 164px);
+    --home-top-space: clamp(116px, 14.8vh, 164px);
+    --home-composer-drop: clamp(14px, 2.2vh, 22px);
+    display: grid;
+    grid-template-areas: 'intro brand' 'import brand';
+    grid-template-columns: minmax(0, calc(min(616px, 49%) + var(--home-composer-offset))) minmax(0, 1fr);
+    align-items: start;
+    gap: calc(clamp(var(--sp-40), 6.4vh, var(--sp-64)) + var(--home-composer-drop)) var(--sp-24);
+    padding-block: var(--home-top-space) calc(var(--sp-32) - var(--home-composer-drop));
     padding-inline: var(--home-gutter);
   }
   .app--idle .home-intro {
-    /* Leave room for the right-hand wordmark as it grows with the viewport. */
-    width: min(616px, calc(46vw - 80px));
+    grid-area: intro;
+    width: min(100%, 616px, calc(46vw - 80px));
   }
   .app--idle .magazine-hero__brand {
-    position: absolute;
-    top: clamp(176px, 22vh, 236px);
-    inset-inline-end: var(--home-wordmark-inset);
+    grid-area: brand;
+    container-type: inline-size;
+    margin: 0;
+    margin-block-start: calc(clamp(176px, 22vh, 236px) - var(--home-top-space));
+    margin-inline-end: calc(clamp(42px, 5vw, 84px) - var(--home-gutter));
+    pointer-events: none;
+  }
+  .app--idle .magazine-hero__brand-layout {
     display: grid;
     grid-template: 'imprint chinese' auto 'english english' auto / minmax(0, 1fr) auto;
     gap: 0.11em 0.24em;
     width: max-content;
-    margin: 0;
+    margin-inline-start: auto;
     /* The full English wordmark takes about 5.23em at the brand's font size. */
-    font-size: min(clamp(82px, 7.65vw, 126px), calc(var(--home-wordmark-space) / 5.5));
+    font-size: min(clamp(82px, 7.65vw, 126px), calc(100cqi / 5.5));
+    letter-spacing: -0.04em;
     line-height: 0.95;
-    pointer-events: none;
   }
   .app--idle .magazine-hero__lettering,
   .app--idle .magazine-hero__brand .wordmark {
@@ -316,19 +326,22 @@
     line-height: 1.48;
   }
   .magazine-hero__imprint p > span { display: block; }
-  .app--idle :is(.brand__sub, .magazine-hero__evidence-inline) { display: none; }
+  .app--idle .magazine-hero__evidence-inline { display: none; }
   .app--idle .magazine-hero__description {
     max-width: min(26em, 36vw);
   }
   .app--idle .import-entry {
+    grid-area: import;
     --home-composer-depth-shadow:
       0 4px 10px -6px color-mix(in srgb, var(--text-primary) 30%, transparent),
       -4px 29px 52px -29px color-mix(in srgb, var(--text-primary) 49%, transparent);
-    width: var(--home-composer-width);
-    margin-top: clamp(var(--sp-40), 6.4vh, var(--sp-64));
+    width: auto;
+    margin-top: 0;
     margin-inline-start: var(--home-composer-offset);
-    inset-block-start: clamp(14px, 2.2vh, 22px);
   }
+}
+@container home (width < 1052px) {
+  .app--idle .magazine-hero { --home-column-width: min(592px, 82%); }
 }
 @media (max-width: 1000px) {
   .home-motif-layer { display: none; }
@@ -558,9 +571,6 @@
   .app--idle .import-entry { margin-top: 0; }
   .app--idle .home-composer__body { padding-inline: var(--sp-14); }
   .app--idle .home-composer__input { min-height: 64px; }
-}
-@media (min-width: 761px) and (max-width: 1000px) {
-  .app--idle .magazine-hero { --home-column-width: min(592px, 82%); }
 }
 @media (max-width: 520px) {
   .home-composer__tool { padding-inline: var(--sp-10); }
