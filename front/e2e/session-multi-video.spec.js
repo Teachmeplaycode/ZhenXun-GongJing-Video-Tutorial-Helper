@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { MockApi, openBench } from './mock-api.js'
+import { MockApi, openBench, openMore } from './mock-api.js'
 
 const PRIMARY = '现有教程会话'
 const SECONDARY = '另一条会话'
@@ -30,6 +30,79 @@ async function send(page, text) {
   await page.locator('.composer__input').fill(text)
   await page.locator('.composer__input').press('Enter')
 }
+
+async function openSource(page, title) {
+  const row = page.locator('.import-activity__source').filter({ has: page.getByText(title, { exact: true }) })
+  await row.getByRole('button', { name: '打开来源' }).click()
+  await expect(page.getByRole('heading', { name: title, exact: true })).toBeVisible()
+}
+
+test('regenerating an old single-source answer still sends it to that source', async ({ page }) => {
+  const api = await openPrimary(page)
+  api.batch = {}
+  await send(page, LINKS[0])
+  await expect(page.locator('.import-activity__source', { hasText: '教程1' })).toContainText('解析完成')
+  await openSource(page, '教程1')
+  const original = page.locator('.msg--assistant').filter({ hasText: '原有回答' })
+  await original.hover()
+  await original.getByRole('button', { name: '重新回答' }).click()
+  await expect.poll(() => api.runsSent()).toMatchObject([{ video_id: 'primary', question: '原有问题' }])
+})
+
+test('a screenshot draft stays with the source that owns its upload', async ({ page }) => {
+  const api = await openPrimary(page)
+  api.batch = {}
+  await send(page, LINKS[0])
+  await expect(page.locator('.import-activity__source', { hasText: '教程1' })).toContainText('解析完成')
+  await page.locator('.composer input[type=file]').setInputFiles({ name: 'shot.png', mimeType: 'image/png', buffer: Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64') })
+  await expect(page.locator('.image-chip')).toHaveAttribute('data-state', 'ready')
+  await openSource(page, '教程1')
+  await expect(page.locator('.image-chip')).toHaveCount(0)
+  await openSource(page, PRIMARY)
+  await expect(page.locator('.image-chip')).toHaveAttribute('data-state', 'ready')
+  await page.getByRole('button', { name: '发送', exact: true }).click()
+  await expect.poll(() => api.runsSent()).toMatchObject([{ video_id: 'primary', images: ['a00000000001'] }])
+})
+
+test('a late step comment response cannot overwrite the opened source', async ({ page }) => {
+  const api = await openPrimary(page)
+  api.batch = {}
+  await send(page, LINKS[0])
+  await expect(page.locator('.import-activity__source', { hasText: '教程1' })).toContainText('解析完成')
+  await page.route('**/api/link-jobs/*/steps/auto', (route) => {
+    const isPrimary = route.request().url().includes('/primary/')
+    return route.fulfill({ json: { run: { stage: 'done' }, steps: { status: 'done', kind: 'operation',
+      steps: [{ n: 1, time: 12, action: isPrimary ? '原教程步骤' : '附加教程步骤', frame: 1 }] } } })
+  })
+  let release
+  const gate = new Promise((resolve) => { release = resolve })
+  await page.route('**/api/link-jobs/*/step-comments', async (route) => {
+    if (route.request().method() === 'POST') {
+      await gate
+      return route.fulfill({ json: { status: 'empty', message: '原教程评论' } })
+    }
+    const isPrimary = route.request().url().includes('/primary/')
+    return route.fulfill({ json: isPrimary ? { status: 'none' } : { status: 'empty', message: '附加教程评论' } })
+  })
+  try {
+    await openBench(page, '步骤')
+    await expect(page.locator('.step-card')).toContainText('原教程步骤')
+    await openMore(page, '步骤的更多操作')
+    const response = page.waitForResponse((res) => res.url().includes('/primary/step-comments') && res.request().method() === 'POST')
+    await page.getByRole('menuitem', { name: /读评论区/ }).click()
+    await expect(page.getByText('正在读评论区和弹幕', { exact: true })).toBeVisible()
+    await openSource(page, '教程1')
+    await openBench(page, '步骤')
+    await expect(page.locator('.step-card')).toContainText('附加教程步骤')
+    await expect(page.locator('.steps-tab__voices')).toContainText('附加教程评论')
+    release()
+    await (await response).finished()
+    await expect(page.locator('.steps-tab__voices')).toContainText('附加教程评论')
+  } finally {
+    release()
+  }
+})
 
 test('five video jobs stay with the current conversation through switching and reopening', async ({ page }, testInfo) => {
   const api = await openPrimary(page)

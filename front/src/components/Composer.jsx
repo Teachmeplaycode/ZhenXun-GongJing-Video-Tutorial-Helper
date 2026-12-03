@@ -62,7 +62,8 @@ function SelectedCommand({ command, onRemove }) {
 //   pictures and no text asks where the person is stuck.
 // complete(text, signal) → the rest of the question; hints: questions to complete from without asking.
 export default function Composer({ draft, setDraft, command = null, setCommand, running, blocked = false, onSend, onStop, selected, onRemoveFrame, onClearSelection, onPickFrames, scopeNote, clip = null, onClearClip = null,
-  canImportLinks = false, linksToImport = 0, suggestions = [], onSuggest = null, stuckPill = false, onUpload = null, complete = null, hints = [], timeline = null }) {
+  canImportLinks = false, linksToImport = 0, suggestions = [], onSuggest = null, stuckPill = false, attachmentSourceId = null,
+  onUpload = null, complete = null, hints = [], timeline = null }) {
   const [switches, setSwitches] = useState(loadSwitches)
   const [active, setActive] = useState(0)
   const [dismissed, setDismissed] = useState(false)
@@ -70,7 +71,8 @@ export default function Composer({ draft, setDraft, command = null, setCommand, 
   const menuRef = useRef(null)
   const inputRef = useRef(null)
   const fileRef = useRef(null)
-  const [images, setImages] = useState([]) // { key, name, preview, id?, url?, error? }
+  const [uploads, setUploads] = useState([])
+  const images = uploads.filter((image) => image.sourceId === attachmentSourceId)
   const [ghost, setGhost] = useState('') // the predicted rest of the question
   const uploading = images.some((im) => !im.id && !im.error)
   const ready = images.filter((im) => im.id)
@@ -122,13 +124,14 @@ export default function Composer({ draft, setDraft, command = null, setCommand, 
     const pictures = [...files].filter((f) => f.type.startsWith('image/')).slice(0, MAX_IMAGES - images.length)
     for (const file of pictures) {
       const key = `${Date.now()}-${Math.random()}`
-      setImages((list) => [...list, { key, name: file.name, preview: URL.createObjectURL(file) }])
+      const preview = URL.createObjectURL(file)
+      setUploads((list) => [...list, { key, sourceId: attachmentSourceId, name: file.name, preview }])
       onUpload(file)
-        .then(({ id, url }) => setImages((list) => list.map((im) => (im.key === key ? { ...im, id, url } : im))))
-        .catch((err) => setImages((list) => list.map((im) => (im.key === key ? { ...im, error: err.message || '上传失败' } : im))))
+        .then(({ id, url }) => setUploads((list) => list.map((im) => (im.key === key ? { ...im, id, url } : im))))
+        .catch((err) => setUploads((list) => list.map((im) => (im.key === key ? { ...im, error: err.message || '上传失败' } : im))))
     }
   }
-  const removeImage = (key) => setImages((list) => list.filter((im) => im.key !== key))
+  const removeImage = (key) => setUploads((list) => list.filter((im) => im.key !== key))
   const onPaste = (e) => {
     const files = [...(e.clipboardData?.files || [])].filter((f) => f.type.startsWith('image/'))
     if (files.length && onUpload) { e.preventDefault(); addFiles(files) }
@@ -152,7 +155,7 @@ export default function Composer({ draft, setDraft, command = null, setCommand, 
     if ((!q && !clip && !selectedCommand) || running || blocked || menuOpen || uploading) return
     const accepted = onSend(q, { ...switches, ...(selectedCommand ? { command: selectedCommand.key } : {}), images: ready.map(({ id, url }) => ({ id, url })) })
     if (accepted === false) return
-    setImages([])
+    setUploads((list) => list.filter((image) => image.sourceId !== attachmentSourceId))
     setGhost('')
   }
 

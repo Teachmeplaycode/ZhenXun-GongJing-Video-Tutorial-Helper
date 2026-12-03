@@ -346,7 +346,7 @@ export default function ChatStage({
     ...(framesPanel ? { frames: React.cloneElement(framesPanel, { onClose: () => setBenchOpen(false) }) } : {}),
     chapters: <ChaptersPanel data={chapters} onSeek={onSeek} embedded active={activeChapter}
       onSelect={onChapterSelect} onHover={onChapterHover} />,
-    steps: <StepsTab video={video} onSeek={onSeek} onBusy={(b) => setBusyTabs((t) => ({ ...t, steps: b }))}
+    steps: <StepsTab key={jobId} video={video} onSeek={onSeek} onBusy={(b) => setBusyTabs((t) => ({ ...t, steps: b }))}
       onStuck={(s, kind) => {
         if (kind === 'content') { setDraft(`第 ${s.n} 步「${s.action}」这里我没看懂，能展开讲讲吗？`); return }
         setCommand('卡点'); setDraft(`我做到第 ${s.n} 步「${s.action}」卡住了，下一步该怎么做？（可以附上截图）`)
@@ -458,6 +458,7 @@ export default function ChatStage({
         suggestions={!desktop || fresh ? suggestions : []}
         stuckPill={!pictures && visionEnabled && (!desktop || fresh)}
         onSuggest={(question) => ask(question, loadSwitches())}
+        attachmentSourceId={jobId}
         onUpload={video?.jobId && visionEnabled ? (file) => uploadAttachment(video.jobId, file) : null}
         complete={video?.jobId && !pictures ? (text, signal) => completeQuestion(video.jobId, text, { signal }) : null}
         hints={hints}

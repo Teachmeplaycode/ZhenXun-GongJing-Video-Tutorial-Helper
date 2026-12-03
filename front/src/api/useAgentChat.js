@@ -274,8 +274,13 @@ export function useAgentChat({ agentSessions, conversationKey, videoId, frames, 
   // Ask the question behind an answer again, with the same attachments and switches.
   const regenerate = useCallback((answerId) => {
     const i = messages.findIndex((m) => m.id === answerId)
+    if (i < 0) return
     const question = messages.slice(0, i).reverse().find((m) => m.role === 'user')
-    if (question) send(question.text, question.attachments || [], { ...question.options, ...(question.command ? { command: question.command } : {}) }, messages[i]?.source?.id)
+    if (!question) return
+    const sourceId = messages[i].source?.id || question.options?.attachmentSourceId
+    send(question.text, question.attachments || [], {
+      ...question.options, ...(question.command ? { command: question.command } : {}),
+    }, sourceId)
   }, [messages, send])
 
   const stop = useCallback(() => agentSessions.stop(conversationKey), [agentSessions, conversationKey])
