@@ -2,6 +2,8 @@ import asyncio
 import json
 from types import SimpleNamespace
 
+import pytest
+
 from modules.frames import FrameJob
 from modules.store import SessionStore
 from modules.video_source import Part, ResolvedVideo, Stream
@@ -87,15 +89,19 @@ def test_stopping_an_active_answer_closes_the_stream_and_saves_findings(tmp_path
         response = await app.agent_run(app.AgentRequest(video_id=job.id, question="这个视频讲什么？", history=False))
         stream = response.body_iterator
         try:
-            first = json.loads((await anext(stream))[5:])
-            assert first["type"] == "assistant.observation.delta"
+            async for chunk in stream:
+                event = json.loads(chunk[5:])
+                if event["type"] == "assistant.observation.delta":
+                    break
+            else:
+                pytest.fail("active video did not emit the first finding")
         finally:
             await stream.aclose()
         assert closed
-        assert first["run_id"] not in app.answering
+        assert event["run_id"] not in app.answering
         saved = store.messages(job.id)[-1]
         assert saved["status"] == "stopped" and saved["content"] == ""
-        assert saved["events"][0]["delta"] == "已确认首段画面。"
+        assert [e["delta"] for e in saved["events"] if e["type"] == "assistant.observation.delta"] == ["已确认首段画面。"]
         assert saved["events"][-1]["code"] == "stopped"
 
     try:

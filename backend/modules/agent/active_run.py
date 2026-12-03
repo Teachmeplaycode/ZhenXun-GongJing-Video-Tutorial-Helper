@@ -27,7 +27,7 @@ from pathlib import Path
 from modules.frames import FrameJob, cuts
 from modules.frames import images as picture_sets
 from modules.llm import ChatClient, LLMError, OllamaClient, Usage, assistant_message, exact, tool_message
-from modules.settings import settings
+from modules.settings import settings, video_agent_mode
 
 from . import progressive
 from .active_tools import ACTIVE_TRACE_NAMES, ActiveVideoTools, default_step_duration
@@ -88,12 +88,12 @@ STAGE1_WRAPUP_PROMPT = """第一遍主动取证已结束。请依据实际读到
 1. 先写 `【证据摘要】` 列出支持结论的关键时间点；
 2. 再写 `【初版结论】` 给出完整正式回答（保留 `[画面 mm:ss]` / `[原声 mm:ss]` 等引用标记；若原问题要求末尾单独一行写 `答案：X`，必须在最后一行严格写出）。"""
 
-BLIND_FULL_REVIEW_SYSTEM_PROMPT = """你是帧寻的第二遍全局完整复习审阅员（Stage 2A Holistic Reviewer）。
-在第一遍逐步取证过程中，系统已经收集齐了关键细节的局部高清放大图、慢放帧与感知校准仪器读数。现在请你**把整段视频从头到尾完整复习通览一遍**：
-你手头同时拥有：
-1. **整段视频按时间顺序均匀抽取的全局关键帧序列**（保证全片无死角通览，防止第一遍局部观看或早停漏掉后文修正）；
-2. **完整的全片语音转写、画面文字时间轴与镜头切分点**；
-3. **第一遍采集的客观分段观察记录（`memory_chain`）与高精度证据池（`evidence_pool`：含慢放/定格/放大图及感知校准仪器的量化统计读数）**。
+BLIND_FULL_REVIEW_SYSTEM_PROMPT = """你是帧寻的第二遍全局复习审阅员（Stage 2A Holistic Reviewer）。
+请按时间对照本轮可用证据：
+1. **在整段视频中按时间选取的代表帧**；
+2. **可用的语音转写、画面文字与镜头切分点**，较长文本会按时间摘取；
+3. **第一遍保存的分段观察和已有的局部证据**。
+此前对话用于理解用户指代，事实以本次提供的画面和文字为准。证据缺失时说明影响。
 
 注意：为防止先入为主的锚定偏差，你不会看到第一遍的主观初版结论与印象。请你结合全局画面通览与证据池的精细校准数据，**独立做出完整的全局复习总结**：
 - 动作先后顺序严格对齐全局时间戳序列；重复次数、镜头运动方向优先采信感知校准仪器的量化换算并与画面核对；
@@ -103,7 +103,8 @@ BLIND_FULL_REVIEW_SYSTEM_PROMPT = """你是帧寻的第二遍全局完整复习�
 CONFLICT_LOCATOR_PROMPT = """你是两阶段视频推理的差异对照器（Stage 2B Diff Detector）。
 下面给出了针对同一视频问题的两次兜底总结：
 - **Stage 1（第一遍逐步观看积累的“印象”初稿）**
-- **Stage 2A（第二遍结合全局关键帧 + 完整时间轴 + 证据池的独立“完整复习”总结）**
+- **Stage 2A（第二遍用全局关键帧、可用时间轴和证据池生成的独立复习总结）**
+此前对话用于理解用户指代。
 
 请对照两份回答在**核心事实结论（如选项字母、动作先后顺序、重复次数、目标位置或关键操作步骤）**上是否一致，并只输出一个合法 JSON 对象：
 ```json
@@ -127,7 +128,7 @@ CONFLICT_LOCATOR_PROMPT = """你是两阶段视频推理的差异对照器（Sta
 ARBITRATOR_SYSTEM_PROMPT = """你是帧寻的终局裁决器（Stage 2B Final Arbitrator）。
 此前第一遍逐步观看的“印象总结”与第二遍完整证据通览的“复习总结”在局部细节上存在差异，系统已对分歧时间段强制执行了一次高精度定点复看/感知仪器复核。
 
-请以**本次最新定点复核的直接画面与校准仪器读数为最高准则**，综合两次兜底分析给出面向用户的最终总结回答（正文自然流畅，不暴露内部阶段代号）：
+请基于本次复核的可用证据整理最终回答。此前对话用于理解用户指代，事实以本轮画面和文字为准：
 - 保留准确的 `[画面 mm:ss]`、`[原声 mm:ss]`、`[画面文字 mm:ss]` 依据标记，不使用 emoji；
 - 若用户问题要求最后单独一行写 `答案：X`，必须在回答末尾单独一行严格写出 `答案：X`。"""
 
@@ -146,12 +147,7 @@ class TransientVisualTurn:
 
 def active_mode() -> str:
     """Return 'classic' | 'sequential' | 'two_stage'."""
-    raw = (settings().get("AGENT_MODE") or "classic").strip().lower()
-    if raw in ("sequential", "online", "stage1"):
-        return "sequential"
-    if raw in ("two_stage", "twostage", "active", "blind_review"):
-        return "two_stage"
-    return "classic"
+    return video_agent_mode(settings())
 
 
 def stream_cot_enabled() -> bool:
@@ -367,14 +363,16 @@ def _build_blind_full_review_messages(
     question: str,
     *,
     attachments: list[dict],
+    history: list[dict] | None = None,
 ) -> tuple[list[dict], int, int]:
     """Construct Stage 2A Holistic Review messages:
     1) Chronological full-video keyframes (`global_pairs`) so the reviewer re-watches the entire video;
-    2) Complete timed speech transcript, on-screen captions, and shot cuts;
+    2) Time-balanced speech and on-screen text, and shot cuts;
     3) Objective `memory_chain` + high-res calibrated `evidence_pool` (`detail_pairs`);
     4) Strictly ZERO `stage1_draft_answer`, `stage1_reasoning`, `open_uncertainties`, or `global_impression`.
     """
-    from .run import clock as fmt_clock, frame_no, image_message, pick_screentext, pick_transcript, speech_warning, spread
+    from .response_plan import balanced_lines, rows
+    from .run import clock as fmt_clock, frame_no, image_message, max_screen_chars, max_transcript_chars, speech_warning, spread
 
     video = job.video
     coverage = job.coverage()
@@ -395,11 +393,6 @@ def _build_blind_full_review_messages(
     if cut_rec.get("status") == "done" and cut_rec.get("cuts"):
         cut_stamps = "、".join(fine_clock(float(c)) for c in (cut_rec["cuts"] or [])[:30])
         meta.append(f"全片镜头切换时刻（共 {len(cut_rec['cuts'])} 处）：{cut_stamps}")
-
-    speech_lines, speech_note = pick_transcript(job, None, summary=False)
-    speech_text = "\n".join(speech_lines)[:STAGE2_MAX_TRANSCRIPT_CHARS]
-    screen_lines, screen_note = pick_screentext(job, None, summary=False)
-    screen_text = "\n".join(screen_lines)[:STAGE2_MAX_SCREEN_CHARS]
 
     # 1. Chronological full-video keyframes (even spread from 00:00 to end)
     ok_slots = [s for s in job.in_time_order() if s.status == "ok" and job.frame_path(s.index).is_file()]
@@ -423,14 +416,20 @@ def _build_blind_full_review_messages(
                 detail_pairs.append((f"证据池细节 [{ev.evidence_id}] {lbl}", p))
 
     content: list[dict] = [{"type": "text", "text": "\n".join(meta)}]
-    if speech_text:
-        content.append({"type": "text", "text": f"全片完整语音转写（{speech_note}）：\n{speech_text}"})
-    if screen_text:
-        content.append({"type": "text", "text": f"全片画面文字时间轴（{screen_note}）：\n{screen_text}"})
+    timelines = (
+        (job.transcript, "语音转写时间轴", min(STAGE2_MAX_TRANSCRIPT_CHARS, max_transcript_chars())),
+        (job.screentext, "全片画面文字时间轴", min(STAGE2_MAX_SCREEN_CHARS, max_screen_chars())),
+    )
+    for material, title, budget in timelines:
+        lines = [f"[{fine_clock(start)}] {text}" for start, _, text in rows(material)]
+        if lines:
+            sampled = balanced_lines(lines, budget)
+            note = f"共 {len(lines)} 条" if sampled == lines else f"共 {len(lines)} 条，按时间均匀摘取 {len(sampled)} 条"
+            content.append({"type": "text", "text": f"{title}（{note}）：\n" + "\n".join(sampled)})
     content.append({"type": "text", "text": timeline_fact_sheet})
 
     if global_pairs:
-        content.append({"type": "text", "text": f"三、整段视频按时间顺序排列的 {len(global_pairs)} 张全局通览关键帧（从头到尾完整复习）："})
+        content.append({"type": "text", "text": f"三、跨全片按时间顺序抽取的 {len(global_pairs)} 张全局通览关键帧："})
         content.extend(image_message(global_pairs)["content"])
     if detail_pairs:
         content.append({"type": "text", "text": f"四、第一遍针对重点时段采集的 {len(detail_pairs)} 张精细取证画面（慢放/定格/局部放大/运动热力图）："})
@@ -441,6 +440,7 @@ def _build_blind_full_review_messages(
 
     return [
         {"role": "system", "content": BLIND_FULL_REVIEW_SYSTEM_PROMPT},
+        *(history or []),
         {"role": "user", "content": content},
     ], len(global_pairs), len(detail_pairs)
 
@@ -449,6 +449,8 @@ async def _detect_conflict(
     client: ChatClient | OllamaClient,
     question: str,
     state: VideoAgentState,
+    *,
+    history: list[dict] | None = None,
 ) -> dict:
     """Compare Stage 1 impression draft vs Stage 2A holistic review and locate conflict window if they diverge."""
     choice1 = extract_choice(state.stage1_draft_answer)
@@ -481,6 +483,7 @@ async def _detect_conflict(
 
     messages = [
         {"role": "system", "content": CONFLICT_LOCATOR_PROMPT},
+        *(history or []),
         {"role": "user", "content": prompt},
     ]
     usage = Usage()
@@ -558,6 +561,7 @@ async def run_active_agent(
     framed: list[tuple[float, float]] | None = None,
     images: list | None = None,
     command: str | None = None,
+    routing_usage: dict | None = None,
 ) -> AsyncGenerator[dict, None]:
     """Execute Online Sequential ReAct Perception (+ Offline Holistic Full-Video Review when `mode == 'two_stage'`)."""
     from .run import (
@@ -635,6 +639,9 @@ async def run_active_agent(
         else:
             completion_tokens += completion
 
+    if routing_usage is not None:
+        add_usage(routing_usage.get("prompt_tokens"), routing_usage.get("completion_tokens"))
+
     def total_usage():
         return {
             "prompt": prompt_tokens if usage_complete["prompt"] else None,
@@ -698,7 +705,7 @@ async def run_active_agent(
         )
 
     scope_hint = (
-        "问题类型判定：全局统计/顺序/总结类问题（必须完整看至视频结尾，不可中途早停）"
+        "问题类型判定：全局统计/顺序/总结类问题。未取得可用画面的区间尚未核实，报告证据范围内的结论。"
         if is_global_q else
         "问题类型判定：局部/定位类问题（若已通过 save_evidence 保存高置信度直接证据且将 uncertainties 清零为 []，可提前结束观看）"
     )
@@ -769,6 +776,7 @@ async def run_active_agent(
     # ==================== Phase 1: Online Sequential ReAct Loop ====================
     auto_advances = 0
     stage1_raw_text = ""
+    stage1_raw_usage = None
     recent_step_notes: list[str] = []
     repeat_streak = 0
     consecutive_no_tool = 0
@@ -836,6 +844,7 @@ async def run_active_agent(
                 state.early_stop_reason = stop_reason
                 yield {"type": "progress.update", "step": "已取得局部问题所需证据", "percent": pct}
                 stage1_raw_text = round_text
+                stage1_raw_usage = usage
                 break
 
             if not state.finished_watching and auto_advances < max_auto_advances:
@@ -906,6 +915,7 @@ async def run_active_agent(
                 continue
 
             stage1_raw_text = round_text if state.finished_watching else ""
+            stage1_raw_usage = usage
             break
 
         consecutive_no_tool = 0
@@ -1090,10 +1100,13 @@ async def run_active_agent(
             online_messages.append({"role": "user", "content": parts})
             stage1_raw_text = ""
 
-    if not state.finished_watching and not state.early_stopped:
+    incomplete_visual_pass = is_global_q and vid_dur > 0 and not any(
+        start <= 0.5 and end >= vid_dur - 0.5 for start, end in state.seen_spans
+    )
+    if incomplete_visual_pass or (not state.finished_watching and not state.early_stopped):
         online_messages.append({"role": "user", "content": (
             f"可用取证轮次已结束，播放游标为 {fine_clock(state.cursor_sec)} / {fine_clock(vid_dur)}。"
-            "总结需明确哪些时间区间尚未核实。"
+            "总结需明确哪些时间区间尚未核实，避免把游标位置当作画面覆盖。"
         )})
     label = "汇总第一遍逐步观看证据" if two_stage else "根据已读视频证据生成总结"
     yield {"type": "progress.update", "step": label, "percent": 70 if two_stage else 85}
@@ -1105,7 +1118,7 @@ async def run_active_agent(
             "early_stopped": state.early_stopped,
         }})
 
-    s1_usage = None
+    s1_usage = stage1_raw_usage if stage1_raw_text else None
     s1_summary, s1_ans = split_cot_and_answer(stage1_raw_text)
     if not s1_ans or TOOL_MARKUP.search(s1_ans):
         online_messages.append({"role": "user", "content": STAGE1_WRAPUP_PROMPT})
@@ -1134,8 +1147,9 @@ async def run_active_agent(
     state.stage1_reasoning = s1_summary
     state.stage1_draft_answer = s1_ans
     if not two_stage:
-        state.final_answer = s1_ans
-        yield {"type": "assistant.message.delta", "delta": s1_ans}
+        coverage_note = "部分时段的画面尚未核实。以下回答基于已经取得的证据。\n\n" if incomplete_visual_pass else ""
+        state.final_answer = coverage_note + s1_ans
+        yield {"type": "assistant.message.delta", "delta": state.final_answer}
         previous = s1_ans
         for index in range(CONTINUATIONS):
             if s1_usage is None or s1_usage.finish_reason != "length" or not previous:
@@ -1182,7 +1196,7 @@ async def run_active_agent(
     yield {"type": "progress.update", "step": "结合全片顺序关键帧与证据池完整复习（Stage 2A）", "percent": 80}
     steps += 1
     blind_messages, global_img_n, detail_img_n = _build_blind_full_review_messages(
-        job, state, question, attachments=attachments
+        job, state, question, attachments=attachments, history=past
     )
     yield tool_ev("stage2a", "started", tool_name="review.stage2a_blind")
     yield tool_ev("stage2a", "input", input={"kind": "params", "params": {
@@ -1239,7 +1253,7 @@ async def run_active_agent(
         "phases": "顺序取证、全片复核",
     }})
     try:
-        diff = await _detect_conflict(client, question, state)
+        diff = await _detect_conflict(client, question, state, history=past)
         if diff.get("usage"):
             u_diff: Usage = diff["usage"]
             add_usage(u_diff.prompt_tokens, u_diff.completion_tokens, u_diff.cached_tokens)
@@ -1360,6 +1374,7 @@ async def run_active_agent(
 
         arb_messages = [
             {"role": "system", "content": ARBITRATOR_SYSTEM_PROMPT},
+            *past,
             {"role": "user", "content": arb_content},
         ]
         yield {"type": "progress.update", "step": "基于定点复核证据生成终局裁决", "percent": 96}

@@ -8,6 +8,8 @@ from modules.agent.run import run_agent
 from modules.llm.vision import VisionRouter
 from tests.test_agent import make_job
 
+pytestmark = pytest.mark.usefixtures("classic_video_mode")
+
 
 @pytest.mark.parametrize(("explicit_frames", "configured_limit", "expected"), [
     (None, None, 16),

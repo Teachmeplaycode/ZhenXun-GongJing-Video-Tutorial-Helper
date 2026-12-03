@@ -639,6 +639,8 @@ class ActiveVideoTools:
         hd_name = f"{int(round(t * 100)):08d}-hd.jpg"
         hd_path = extra_dir / hd_name
         public_url = f"/api/link-jobs/{self.job.id}/extra/{hd_name}"
+        frame_time = t
+        cached_frame = False
 
         got_frame = hd_path.is_file() or await self.base.sharp(t, hd_path, DETAIL_WIDTH)
         if not got_frame:
@@ -647,18 +649,21 @@ class ActiveVideoTools:
             if reg_path.is_file() or await self.base._grab_at(t, reg_path):
                 hd_path, public_url, got_frame = reg_path, f"/api/link-jobs/{self.job.id}/extra/{reg_name}", True
             else:
-                ok_slots = [s for s in self.job.in_time_order() if s.status == "ok" and self.job.frame_path(s.index).is_file()]
+                ok_slots = [s for s in self.job.in_time_order() if s.status == "ok"
+                            and self.job.frame_path(s.index).is_file()
+                            and not self._check_causal_range(s.time, s.time, "pause_at")]
                 nearest = min(ok_slots, key=lambda s: abs(s.time - t), default=None)
                 if nearest is not None and abs(nearest.time - t) <= 3.0:
                     hd_path = self.job.frame_path(nearest.index)
                     public_url = f"/api/link-jobs/{self.job.id}/frames/{nearest.index}.jpg"
-                    got_frame = True
+                    frame_time = nearest.time
+                    got_frame = cached_frame = True
 
         if not got_frame or not hd_path.is_file():
             return ToolResult(f"无法在 {fine_clock(t)} 定格读取画面。", "读取失败", error=True)
 
-        if observation and observation_in_window(str(observation), t - 1.5, t + 1.5):
-            self.state.append_memory(t, t, str(observation), confidence=0.85, source_tool="pause_at")
+        if not cached_frame and observation and observation_in_window(str(observation), t - 1.5, t + 1.5):
+            self.state.append_memory(frame_time, frame_time, str(observation), confidence=0.85, source_tool="pause_at")
 
         ocr_lines: list[str] = []
         if run_ocr and ocr.available():
@@ -670,14 +675,17 @@ class ActiveVideoTools:
                         f"bbox=[{ln.x:.2f},{ln.y:.2f},{ln.x + ln.w:.2f},{ln.y + ln.h:.2f}]）"
                     )
             if ocr_lines:
-                self.state.remember_calibration(t, t, {"start": t, "end": t, "mode": "pause_ocr", "ocr_lines": ocr_lines[:20]})
+                self.state.remember_calibration(frame_time, frame_time,
+                                                {"start": frame_time, "end": frame_time, "mode": "pause_ocr", "ocr_lines": ocr_lines[:20]})
 
-        nearby_speech = _window_text_slice(self.base, max(0.0, t - 1.5), t + 1.5, max_chars=600)
-        label = f"暂停定格高清帧 · {fine_clock(t)}"
+        nearby_speech = _window_text_slice(self.base, max(0.0, frame_time - 1.5), frame_time + 1.5, max_chars=600)
+        kind = "缓存关键帧" if cached_frame else "定格帧"
+        label = f"{kind} · {fine_clock(frame_time)}"
         self.state.budget.record_inspect("pause_at", max(0.0, t - 0.25), t + 0.25, param_key=pkey, summary=f"定格 {fine_clock(t)}")
-        self.state.remember_visuals(t, t, [(label, hd_path)], [public_url])
+        self.state.remember_visuals(frame_time, frame_time, [(label, hd_path)], [public_url])
 
-        lines = [f"【已暂停在 {fine_clock(t)}】完整高清定格帧见下一条消息。"]
+        lines = ([f"请求在 {fine_clock(t)} 定格。未取到对应帧，返回 {fine_clock(frame_time)} 的附近缓存关键帧。"]
+                 if cached_frame else [f"【已暂停在 {fine_clock(t)}】定格帧见下一条消息。"])
         if ocr_lines:
             lines.append(f"当前画面识别到 {len(ocr_lines)} 处文字（可据此直接读取或用 bbox 调 crop_and_zoom 放大）：\n" + "\n".join(ocr_lines[:18]))
         if nearby_speech:
@@ -686,10 +694,11 @@ class ActiveVideoTools:
 
         return ToolResult(
             "\n".join(lines),
-            f"定格 {fine_clock(t)}" + (f" · {len(ocr_lines)} 处字" if ocr_lines else ""),
+            f"{kind} {fine_clock(frame_time)}" + (f" · {len(ocr_lines)} 处字" if ocr_lines else ""),
             1,
             [(label, hd_path)],
-            data={"timestamp": t, "start": t, "end": t, "frames": [public_url], "ocr_lines": ocr_lines[:20]},
+            data={"timestamp": frame_time, "start": frame_time, "end": frame_time,
+                  "requested_timestamp": t, "cached_frame": cached_frame, "frames": [public_url], "ocr_lines": ocr_lines[:20]},
         )
 
     async def fast_forward(self, to_sec=None, skip_seconds=None, reason: str = "",

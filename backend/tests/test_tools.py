@@ -2,6 +2,7 @@ import asyncio
 import json
 
 import httpx
+import pytest
 
 from modules.agent.run import run_agent
 from modules.agent.tools import AgentTools, parse_time
@@ -9,6 +10,8 @@ from modules.frames import FrameJob, GrabResult
 from modules.llm import ChatClient, LLMConfig
 from modules.transcript import Segment, Transcript
 from modules.video_source import ResolveError, ResolvedVideo, Stream
+
+pytestmark = pytest.mark.usefixtures("classic_video_mode")
 
 
 def video(streams=("https://v",)):

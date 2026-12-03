@@ -528,37 +528,48 @@ async def run_agent(job: FrameJob, client: ChatClient | OllamaClient, question: 
     """Yield §9.2 events. Errors end the stream with `run.error` instead of raising."""
     from .active_run import active_mode, run_active_agent
 
+    started = time.perf_counter()
     mode = active_mode()
     text_only = isinstance(client, VisionRouter) and client.vision is None
     rounds = tool_rounds() if getattr(client.config, "tools_supported", True) else 0
+    pictures = picture_sets.is_images(job.video)
+    requested_ranges = [] if pictures else slowmo_ranges(question) or asked_ranges(question)
+    ranges = [(parse_time(a), parse_time(b)) for a, b in (requested_ranges or (framed or [])[-1:])]
+    ranges = [(min(a, b), max(a, b)) for a, b in ranges if a is not None and b is not None] or None
+    whole_video = not (frames or images or ranges or pictures)
+    needs_research = bool(RESEARCH_RE.search(question) or OUTSIDE_RE.search(question))
+    summary = whole_video and response_plan.is_summary(question) and not RESEARCH_RE.search(question)
+    route = None
     if (
         mode in ("sequential", "two_stage")
-        and not picture_sets.is_images(job.video)
-        and not frames
-        and not command
+        and whole_video
+        and command in (None, "总结", "时间线")
         and not text_only
         and rounds > 0
+        and not needs_research
+        and not recipe.WANTS.search(question)
+        and not intent.CHECK_REQUEST.search(question)
     ):
-        active_events = run_active_agent(
-            job, client, question, mode=mode, frames=frames, history=history,
-            decider=decider, web=web, papers=papers, framed=framed, images=images, command=command,
-        )
-        async with aclosing(active_events):
-            async for event in active_events:
-                yield event
-        return
+        if not summary and command is None:
+            yield {"type": "progress.update", "step": "识别当前问题"}
+            route = await intent.classify(question, decider, context=intent.context_for(
+                job.video.title, description=job.video.description, history=history or []))
+        if route is None or route.kind in ("content", "tutorial"):
+            active_events = run_active_agent(
+                job, client, question, mode=mode, frames=frames, history=history,
+                decider=decider, web=web, papers=papers, framed=framed, images=images, command=command,
+                routing_usage=route.usage if route else None,
+            )
+            async with aclosing(active_events):
+                async for event in active_events:
+                    yield event
+            return
 
-    started = time.perf_counter()
     steps = 0
 
     def tool(call_id: str, kind: str, **payload) -> dict:
         return {"type": f"tool_call.{kind}", "call_id": call_id, **payload}
 
-    requested_ranges = [] if picture_sets.is_images(job.video) else slowmo_ranges(question) or asked_ranges(question)
-    ranges = [(parse_time(a), parse_time(b)) for a, b in (requested_ranges or (framed or [])[-1:])]
-    ranges = [(min(a, b), max(a, b)) for a, b in ranges if a is not None and b is not None] or None
-    whole_video = not (frames or images or ranges or picture_sets.is_images(job.video))
-    summary = whole_video and response_plan.is_summary(question) and not RESEARCH_RE.search(question)
     reading = progressive.Reading()
     tools = AgentTools(job, decider=decider, llm=client)
 
@@ -814,11 +825,12 @@ async def run_agent(job: FrameJob, client: ChatClient | OllamaClient, question: 
     yield tool("route", "started", tool_name="decision.intent")
     yield tool("route", "input", input={"kind": "params", "params": {"question": question}})
     selected_kind = commands.FORCED_KINDS.get(command)
-    route = (intent.Intent(selected_kind, None, {}, "已选任务") if selected_kind else
-             intent.Intent("content", None, {}, "规则：内容概览") if summary else
-             await intent.classify(question, decider, context=intent.context_for(
-                 job.video.title, description=job.video.description, history=history or [],
-                 selected_times=[s.time for s in chosen] if frames else [], ranges=ranges or [])))
+    if route is None:
+        route = (intent.Intent(selected_kind, None, {}, "已选任务") if selected_kind else
+                 intent.Intent("content", None, {}, "规则：内容概览") if summary else
+                 await intent.classify(question, decider, context=intent.context_for(
+                     job.video.title, description=job.video.description, history=history or [],
+                     selected_times=[s.time for s in chosen] if frames else [], ranges=ranges or [])))
     route_usage = getattr(route, "usage", None)
     if route_usage is not None:
         # Once per route attempt, regardless of whether it classified or fell back to keywords.

@@ -18,6 +18,7 @@ import pytest
 
 from modules.agent.active_run import (
     TransientVisualTurn,
+    _build_blind_full_review_messages,
     compute_adaptive_budgets,
     evict_transient_frames,
     extract_choice,
@@ -413,6 +414,88 @@ def test_active_tools_pause_fast_forward_causal_guard_and_evidence(tmp_path: Pat
     asyncio.run(scenario())
 
 
+def test_pause_fallback_reports_the_cached_frame_timestamp(tmp_path: Path, monkeypatch):
+    job = make_video_job(tmp_path, duration=12.0, n_slots=4)
+    for slot, time in zip(job.slots, (1.0, 3.0, 6.0, 11.0)):
+        slot.time = time
+    state = VideoAgentState(video_id=job.id, video_duration=12.0, cursor_sec=9.0, watched_until_sec=9.0)
+    base = AgentTools(job)
+
+    async def no_source(*args):
+        return False
+
+    monkeypatch.setattr(base, "sharp", no_source)
+    monkeypatch.setattr(base, "_grab_at", no_source)
+    active = ActiveVideoTools(base, state)
+    result = asyncio.run(active.pause_at(timestamp=8, observation="00:08 切换后的菜单"))
+
+    assert not result.error
+    assert result.data["requested_timestamp"] == 8
+    assert result.data["timestamp"] == result.data["start"] == result.data["end"] == 6
+    assert "缓存关键帧" in result.text and "00:06" in result.images[0][0]
+    assert state.seen_spans == [(6, 6)]
+    assert not state.memory_chain
+
+
+def test_blind_review_retains_late_speech_and_screen_evidence(tmp_path: Path):
+    job = make_video_job(tmp_path, duration=110.0, n_slots=6)
+    speech = [SpeechSeg(i, i + .5, ("语音" * 142) + f" {i}") for i in range(100)]
+    screen = [ScreenSeg(i, i + .5, ("画面字" * 94) + f" {i}", "top") for i in range(100)]
+    speech.append(SpeechSeg(100, 102, "末尾语音纠正"))
+    screen.append(ScreenSeg(103, 104, "末尾画面参数", "top"))
+    job.transcript = Transcript(status="done", segments=speech)
+    job.screentext = ScreenText(status="done", segments=screen)
+    state = VideoAgentState(video_id=job.id, video_duration=110.0)
+
+    messages, _, _ = _build_blind_full_review_messages(job, state, "总结", attachments=[])
+    content = json.dumps(messages, ensure_ascii=False)
+    assert "末尾语音纠正" in content and "末尾画面参数" in content
+    assert content.count("按时间均匀摘取") >= 2
+
+
+def test_normal_sequential_exit_continues_a_truncated_answer(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("AGENT_MODE", "sequential")
+    job = make_video_job(tmp_path, duration=2, n_slots=4)
+    requests = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(json.loads(request.content))
+        if len(requests) == 1:
+            return httpx.Response(200, text=sse_body(
+                {"choices": [{"delta": {"content": "先打开修改器"}, "finish_reason": "length"}]},
+            ))
+        assert len(requests) == 2
+        return httpx.Response(200, text=text_sse("，再调整参数。"))
+
+    client = ChatClient(LLMConfig("mock://llm", "test-vlm", "sk-test"),
+                        transport=httpx.MockTransport(handler))
+    events = collect(run_agent(job, client, "视频讲了什么？", web=False, papers=False))
+    assert events[-1]["type"] == "run.completed"
+    assert "".join(e["delta"] for e in events if e["type"] == "assistant.message.delta") == "先打开修改器，再调整参数。"
+    assert "截断" in requests[-1]["messages"][-1]["content"]
+
+
+def test_sequential_global_answer_reports_skipped_coverage(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("AGENT_MODE", "sequential")
+    job = make_video_job(tmp_path, duration=30, n_slots=12)
+    requests = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(json.loads(request.content))
+        if len(requests) == 1:
+            return httpx.Response(200, text=tool_call_sse("tail", "fast_forward", {"to_sec": 30.0}))
+        assert len(requests) == 2
+        return httpx.Response(200, text=text_sse("点击了三次。"))
+
+    client = ChatClient(LLMConfig("mock://llm", "test-vlm", "sk-test"),
+                        transport=httpx.MockTransport(handler))
+    events = collect(run_agent(job, client, "整个视频中点击按钮的总次数是多少？", web=False, papers=False))
+    assert events[-1]["type"] == "run.completed"
+    answer = "".join(e["delta"] for e in events if e["type"] == "assistant.message.delta")
+    assert "尚未核实" in answer and answer.endswith("点击了三次。")
+    assert "尚未核实" in json.dumps(requests[-1], ensure_ascii=False)
+
+
 # ── 5. End-to-End Two-Stage Holistic Review, POHUR Early Stop & Conflict Tie-Breaker ─────
 
 @pytest.mark.parametrize("mode", ["sequential", "two_stage"])
@@ -584,7 +667,14 @@ def test_stop_active_parallel_vision_closes_inflight_batch(tmp_path: Path, monke
 
 
 def test_two_stage_holistic_review_live_observations_and_isolation(tmp_path: Path, monkeypatch):
-    monkeypatch.setenv("AGENT_MODE", "two_stage")
+    from modules.agent import intent
+
+    async def classify(*args, **kwargs):
+        return intent.Intent("tutorial", None, {}, "测试分类",
+                             usage={"prompt_tokens": 19, "completion_tokens": 3})
+
+    monkeypatch.setattr(intent, "classify", classify)
+    monkeypatch.delenv("AGENT_MODE", raising=False)
     monkeypatch.setenv("ACTIVE_STREAM_COT", "on")
     job = make_video_job(tmp_path, duration=9.0, n_slots=6)
     cuts.save(job.root, "done", [3.0, 6.0])
@@ -628,9 +718,16 @@ def test_two_stage_holistic_review_live_observations_and_isolation(tmp_path: Pat
 
     client = ChatClient(LLMConfig("https://api.deepseek.com", "deepseek-flash", "sk-test"),
                         transport=httpx.MockTransport(handler))
-    events = collect(with_evidence(run_agent(job, client, "细分按钮一共按了几次？\n答案：X", web=False, papers=False), job))
+    history = [
+        {"role": "user", "content": "这里说的第二步指修改器面板上的细分操作。"},
+        {"role": "assistant", "content": "了解，接下来核对的是细分按钮。"},
+    ]
+    events = collect(with_evidence(run_agent(job, client, "细分按钮一共按了几次？\n答案：X",
+                                            history=history, web=False, papers=False), job))
 
     assert events[-1]["type"] == "run.completed"
+    assert events[-1]["usage"]["prompt"] == 859
+    assert events[-1]["usage"]["completion"] == 113
     state_summary = events[-1]["agent_state"]
     assert state_summary["stages_agreed"] is True
 
@@ -645,10 +742,11 @@ def test_two_stage_holistic_review_live_observations_and_isolation(tmp_path: Pat
     blind_payload = json.dumps(s2_messages, ensure_ascii=False)
     assert "Stage 2A Holistic Reviewer" in blind_payload
     assert "全局通览关键帧" in blind_payload
-    assert "全片完整语音转写" in blind_payload
+    assert "语音转写时间轴" in blind_payload
     assert "全片画面文字时间轴" in blind_payload
     assert "全片镜头切换时刻" in blind_payload
-    s2_user_parts = s2_messages[1]["content"]
+    assert s2_messages[1:3] == history
+    s2_user_parts = s2_messages[-1]["content"]
     s2_images = [p for p in s2_user_parts if isinstance(p, dict) and p.get("type") == "image_url"]
     assert len(s2_images) >= 6
     assert "内部主观印象锚点词_不应泄露给Stage2A" not in blind_payload

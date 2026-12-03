@@ -9,6 +9,8 @@ from modules.transcript import Segment, Transcript
 from modules.screentext import Caption, ScreenText
 from tests.test_agent import make_job
 
+pytestmark = pytest.mark.usefixtures("classic_video_mode")
+
 
 class StreamingClient:
     config = SimpleNamespace(model="test", tools_supported=False)

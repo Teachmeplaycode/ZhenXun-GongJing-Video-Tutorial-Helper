@@ -60,6 +60,21 @@ def settings() -> dict[str, str]:
             **os.environ, **(overlay.get() or {})}
 
 
+DEFAULT_AGENT_MODE = "two_stage"
+
+
+def video_agent_mode(config: dict[str, str] | None = None) -> str:
+    """Resolve the same mode for settings, frame sampling and video questions."""
+    if config is None:
+        config = settings()
+    mode = config.get("AGENT_MODE", "").strip().lower() or DEFAULT_AGENT_MODE
+    if mode in ("sequential", "online", "stage1"):
+        return "sequential"
+    if mode in ("two_stage", "twostage", "active", "blind_review"):
+        return "two_stage"
+    return "classic"
+
+
 def settings_int(name: str, default: int, *, minimum: int, config: dict[str, str] | None = None) -> int:
     if config is None:
         config = settings()
@@ -201,14 +216,14 @@ SETTINGS_GROUPS: list[dict] = [
          "hint": "等第一个字的最长时间；Ollama 默认 300，云端默认 90。"},
         {"name": "LLM_TEMPERATURE", "label": "采样温度", "type": "number", "min": 0, "max": 2, "step": 0.1,
          "hint": "默认 0.3；基准测试用 0 让两次结果更接近。"},
-        {"name": "AGENT_MODE", "label": "视频推理架构", "type": "select", "default": "classic",
+        {"name": "AGENT_MODE", "label": "视频推理架构", "type": "select", "default": DEFAULT_AGENT_MODE,
          "options": [
-             {"value": "classic", "label": "渐进观看（默认）"},
+             {"value": "classic", "label": "渐进观看"},
              {"value": "sequential", "label": "顺序增量观看"},
-             {"value": "two_stage", "label": "顺序增量观看 + 独立复核"},
+             {"value": "two_stage", "label": "顺序增量观看 + 独立复核（默认）"},
          ],
          "hint": "保存后对下一次问答生效。顺序模式沿时间轴分段看，独立复核会再核对一遍全片。"
-                 "试用时请直接问整段视频，使用支持工具调用的文本模型并启用视觉。"},
+                 "顺序模式需要开启视觉，并使用支持工具调用的文本模型。"},
         {"name": "DECISION", "label": "本机决策模型", "type": "select", "default": "on",
          "options": [{"value": "on", "label": "开启"}, {"value": "off", "label": "关闭"}],
          "hint": "过滤搜索结果、拦截注入、判断是否查资料；关闭后退回简单规则。"},

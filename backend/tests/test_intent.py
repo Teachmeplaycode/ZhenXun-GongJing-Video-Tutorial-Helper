@@ -56,7 +56,7 @@ def test_the_decision_model_decides_and_an_unsure_decision_changes_nothing():
     assert asyncio.run(intent.classify("这是不是骗局", Broken())).how == "关键词"
 
 
-def test_a_tutorial_question_is_answered_step_by_step(tmp_path):
+def test_a_tutorial_question_is_answered_step_by_step(tmp_path, classic_video_mode):
     seen = []
 
     def handler(request):
