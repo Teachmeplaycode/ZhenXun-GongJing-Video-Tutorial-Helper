@@ -17,9 +17,12 @@ with httpx.Client(base_url=args.base, timeout=30) as client:
     print("HEALTH", health.json(), flush=True)
     assert client.get("/").status_code == 200
     assert client.get("/api/unknown-smoke-route").status_code == 404
+    # This smoke test verifies the optional OCR worker even when imports leave OCR off by default.
+    sampling = json.dumps({"ocr_fps": 0.5})
     with args.video.open("rb") as video:
         response = client.post("/api/videos", files={"file": (args.video.name, video, "video/mp4")},
-                               data={"task": "合成素材部署验证：红色圆形向右移动，文字 GONGJING TEST 123，测试音无口播。"})
+                               data={"task": "合成素材部署验证：红色圆形向右移动，文字 GONGJING TEST 123，测试音无口播。",
+                                     "sampling": sampling})
     response.raise_for_status()
     job_id = response.json()["job_id"]
     print("JOB", job_id, flush=True)
