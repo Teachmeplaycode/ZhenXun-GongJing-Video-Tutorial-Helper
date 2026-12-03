@@ -40,8 +40,9 @@ async def sampling_slot():
     async with _read_slots:
         yield
 
-# pending · running · done · empty (no text on screen) · unavailable (no OCR here) · failed
-FINISHED = {"done", "empty", "unavailable"}
+# pending · running · done · empty · disabled (opt-out) · unavailable (no OCR here) · failed
+FINISHED = {"done", "empty", "disabled", "unavailable"}
+DISABLED_MESSAGE = "全片画面文字识别已关闭"
 
 
 @dataclass
@@ -160,7 +161,7 @@ async def run_screentext(job: FrameJob, *, read: ReadFrames = read_frames, recog
 
     fps = float(sampling.saved(job.video).get("ocr_fps", FPS))  # the rate chosen on import (modules/frames/sampling)
     if fps <= 0:
-        return finish("unavailable", "导入时关闭了画面文字识别，只看抽样画面")
+        return finish("disabled", DISABLED_MESSAGE)
     mode = sampling.saved(job.video).get("ocr_mode", "server")
     if mode not in {"hybrid", "local", "server"}:
         mode = "server"

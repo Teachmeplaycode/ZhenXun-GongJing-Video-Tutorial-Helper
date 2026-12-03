@@ -92,6 +92,10 @@ function coverageNotice(coverage) {
 // Frames in time order: shot-fill keyframes arrive later with higher indexes (backend modules/frames/job.py).
 const byTime = (list) => [...list].sort((a, b) => a.time - b.time)
 
+const screentextActive = (screentext) => ['pending', 'running'].includes(screentext?.status)
+const visibleScreentext = (screentext, enabled = true) =>
+  enabled && screentext?.status !== 'disabled' ? screentext ?? null : null
+
 function readSettingsTab() {
   const match = /^#\/settings(?:\/(model|accounts|runtime))?\/?$/.exec(window.location.hash)
   return match ? match[1] || 'model' : null
@@ -229,7 +233,7 @@ export default function App() {
   const sourceJob = video?.jobId
   const analysisDone = analysis.index
   const ocrMode = video?.ocrMode || 'server'
-  const ocrActive = ['pending', 'running'].includes(analysis.screentext?.status)
+  const ocrActive = screentextActive(analysis.screentext)
   useEffect(() => {
     if (!sourceJob || !ocrActive || !['hybrid', 'local'].includes(ocrMode)) return undefined
     return startClientOcr(sourceJob, { mode: ocrMode })
@@ -444,9 +448,10 @@ export default function App() {
   }
 
   // Apply a link job's frame events to the timeline until the run reports `done`.
-  const followLinkJob = async (jobId, since, signal, notes = [], onEvent) => {
+  const followLinkJob = async (jobId, since, signal, notes = [], { onEvent, includeScreentext = true } = {}) => {
     await streamLinkJob(jobId, since, (ev) => {
       if (signal.aborted) return
+      if (ev.type === 'screentext' && !visibleScreentext(ev, includeScreentext)) return
       onEvent?.(ev)
       if (ev.type === 'frame' || ev.type === 'missing') {
         const ok = ev.type === 'frame'
@@ -515,13 +520,15 @@ export default function App() {
         const v = job.video
         const id = job.job_id
         const kind = v.kind || 'video'
-        const ocrMode = sampling?.ocr_fps === 0 ? 'server' : v.ocr_mode || 'server'
+        const includeScreentext = kind === 'images' || sampling?.ocr_fps !== 0
+        const screentext = visibleScreentext(job.screentext, includeScreentext)
+        const ocrMode = includeScreentext ? v.ocr_mode || 'server' : 'server'
         const title = v.title || source.title
         const ok = job.coverage?.ok ?? 0
         const missing = job.coverage?.missing ?? 0
         update(index, {
           id, title, kind, duration: v.duration, platform: v.platform, status: 'reading', framesDone: !job.running,
-          ok, missing, total: job.slots.length, transcript: job.transcript, screentext: job.screentext,
+          ok, missing, total: job.slots.length, transcript: job.transcript, screentext,
         })
 
         let framesDone = !job.running
@@ -543,16 +550,20 @@ export default function App() {
           }))))
           setCoverage(job.coverage)
           setAnalysis({ ...EMPTY_ANALYSIS, meta: true, frames: ok, missing, total: job.slots.length,
-            transcript: job.transcript, screentext: job.screentext || null, index: !job.running || kind === 'images' })
+            transcript: job.transcript, screentext, index: !job.running || kind === 'images' })
           if (v.notes?.length) setNotice(v.notes.join('；'))
           if (kind === 'images') {
             destination = 'pictures'
             if (pageSwapped) setStage(destination)
           }
-          await followLinkJob(id, since, signal, v.notes || [], onEvent)
+          await followLinkJob(id, since, signal, v.notes || [], { onEvent, includeScreentext })
         } else {
-          if (['hybrid', 'local'].includes(ocrMode)) stopOcr = startClientOcr(id, { mode: ocrMode })
-          await streamLinkJob(id, since, onEvent, signal)
+          if (screentextActive(screentext) && ['hybrid', 'local'].includes(ocrMode)) {
+            stopOcr = startClientOcr(id, { mode: ocrMode })
+          }
+          await streamLinkJob(id, since, (event) => {
+            if (event.type !== 'screentext' || visibleScreentext(event, includeScreentext)) onEvent(event)
+          }, signal)
         }
         signal.throwIfAborted()
         if (!framesDone) throw new Error('与解析服务的连接中断')
@@ -593,7 +604,9 @@ export default function App() {
           framesDone: !count, detail: count ? '补抓关键帧' : '',
           ...(transcript ? { transcript: { status: 'running' } } : {}),
           ...(screentext ? { screentext: { status: 'running' } } : {}) }))
-        await followLinkJob(video.jobId, since, signal, [], (event) => updateSource((source) => importProgressPatch(source, event)))
+        await followLinkJob(video.jobId, since, signal, [], {
+          onEvent: (event) => updateSource((source) => importProgressPatch(source, event)),
+        })
         updateSource({ status: 'done', detail: '' })
       }
     } catch (err) {
@@ -799,7 +812,7 @@ export default function App() {
       setVideo({ videoId: id, jobId: id, task: saved.task, title: v.title, description: v.description, ocrMode: v.ocr_mode || 'server' })
       setFrames(nextFrames)
       setCoverage(saved.coverage)
-      setAnalysis({ ...EMPTY_ANALYSIS, meta: true, total: saved.slots.length, frames: saved.coverage.ok, missing: saved.coverage.missing, index: true, transcript: saved.transcript, screentext: saved.screentext || null })
+      setAnalysis({ ...EMPTY_ANALYSIS, meta: true, total: saved.slots.length, frames: saved.coverage.ok, missing: saved.coverage.missing, index: true, transcript: saved.transcript, screentext: visibleScreentext(saved.screentext) })
       setNotice(saved.running ? '' : [...(v.notes || []), coverageNotice(saved.coverage)].filter(Boolean).join('；'))
       setInitialMessages(restoreMessages(saved.messages, nextFrames))
       setSelected([]); setExtraFrames([]); setHiddenExtras(new Set()); setCited([]); setClip(null); setActiveChapter(null); setHoverChapter(null); setPictureFocus(null)

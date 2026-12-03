@@ -2,6 +2,7 @@
 import asyncio
 import json
 
+import pytest
 from fastapi.testclient import TestClient
 
 from modules.frames import FrameJob, sampling
@@ -11,10 +12,10 @@ from modules.video_source import ResolvedVideo, Stream
 
 
 def test_presets():
-    assert sampling.plan({"preset": "standard"}, 300).as_dict() == {"preset": "standard", "frames": 64, "shots": True, "cap": 128, "ocr_fps": 1, "ocr_mode": "server"}
-    assert sampling.plan({"preset": "standard"}, 600).ocr_fps == 0.5  # past LONG_VIDEO: every 2 s
-    assert sampling.plan({"preset": "quick"}, 600).as_dict() == {"preset": "quick", "frames": 32, "shots": False, "cap": 32, "ocr_fps": 0.5, "ocr_mode": "server"}
-    assert sampling.plan({"preset": "fine"}, 2523).as_dict() == {"preset": "fine", "frames": 128, "shots": True, "cap": 256, "ocr_fps": 2, "ocr_mode": "server"}
+    assert sampling.plan(None, 600).as_dict() == {"preset": "auto", "frames": 48, "shots": False, "cap": 48, "ocr_fps": 0, "ocr_mode": "server"}
+    assert sampling.plan({"preset": "standard"}, 300).as_dict() == {"preset": "standard", "frames": 64, "shots": True, "cap": 128, "ocr_fps": 0, "ocr_mode": "server"}
+    assert sampling.plan({"preset": "quick"}, 600).as_dict() == {"preset": "quick", "frames": 32, "shots": False, "cap": 32, "ocr_fps": 0, "ocr_mode": "server"}
+    assert sampling.plan({"preset": "fine"}, 2523).as_dict() == {"preset": "fine", "frames": 128, "shots": True, "cap": 256, "ocr_fps": 0, "ocr_mode": "server"}
     assert sampling.plan({"preset": "fine"}, 90).frames == 90  # about one a second
 
 
@@ -22,8 +23,9 @@ def test_overrides_are_bounded_and_bad_ones_ignored():
     p = sampling.plan({"preset": "standard", "frames": 999, "shots": False, "ocr_fps": 0}, 600)
     assert (p.frames, p.shots, p.cap, p.ocr_fps) == (256, False, 256, 0)
     p = sampling.plan({"preset": "nope", "frames": "x", "shots": "yes", "ocr_fps": 3}, 600)
-    assert (p.preset, p.frames, p.shots, p.ocr_fps) == ("standard", 64, True, 0.5)
+    assert (p.preset, p.frames, p.shots, p.ocr_fps) == ("standard", 64, True, 0)
     assert sampling.plan({"frames": 200}, 600).cap == 200  # never fewer in all than asked for
+    assert sampling.plan({"ocr_fps": "0.5"}, 600).ocr_fps == 0.5
 
 
 def video(**extra):
@@ -46,10 +48,11 @@ def test_on_screen_text_follows_the_saved_rate_or_is_off(tmp_path):
     job = FrameJob("k", video(sampling={"ocr_fps": 0}), None, tmp_path / "k", count=2)
     job.screentext = ScreenText()
     asyncio.run(screen.run_screentext(job, read=read, recognize=lambda p: []))
-    assert job.screentext.status == "unavailable" and "关闭" in job.screentext.message and asked == [2.0]
+    assert job.screentext.status == "disabled" and "关闭" in job.screentext.message and asked == [2.0]
 
 
-def test_the_import_uses_and_saves_the_plan(tmp_path, monkeypatch):
+@pytest.mark.parametrize("rate", [None, 1])
+def test_the_import_uses_and_saves_the_plan(tmp_path, monkeypatch, rate):
     import app
     from modules.store import SessionStore
 
@@ -61,9 +64,78 @@ def test_the_import_uses_and_saves_the_plan(tmp_path, monkeypatch):
     started = []
     monkeypatch.setattr(app.registry, "resolve", resolve)
     monkeypatch.setattr(app, "DATA_DIR", tmp_path / "jobs")
+    monkeypatch.setattr(app, "jobs", {})
     monkeypatch.setattr(app, "store", SessionStore(tmp_path / "db.sqlite3"))
     monkeypatch.setattr(app, "spawn", lambda coro: (started.append(coro.__name__), coro.close()))
-    body = TestClient(app.app).post("/api/link-jobs", json={"url": v.canonical_url, "sampling": {"preset": "quick"}}).json()
+    monkeypatch.setattr(app.chapter_service, "start", lambda job: None)
+    monkeypatch.setattr(app, "warm_decider", lambda: None)
+    spec = {"preset": "quick"}
+    if rate is not None:
+        spec["ocr_fps"] = rate
+    client = TestClient(app.app)
+    body = client.post("/api/link-jobs", json={"url": v.canonical_url, "sampling": spec}).json()
     assert len(body["slots"]) == 32 and started[0] == "sample"  # quick: no shot fill
-    saved = json.loads(app.store.get(body["job_id"])["video"])
-    assert saved["extra"]["sampling"]["preset"] == "quick"
+    job_id = body["job_id"]
+    saved = json.loads(app.store.get(job_id)["video"])["extra"]["sampling"]
+    assert saved["preset"] == "quick" and saved["ocr_fps"] == (rate or 0)
+    assert ("read_screen" in started) == bool(rate)
+    if rate:
+        assert body["screentext"]["status"] == "pending"
+    else:
+        assert body["screentext"]["status"] == "disabled"
+        assert json.loads(app.store.get(job_id)["screentext"])["status"] == "disabled"
+        restored = app.store.restore(job_id, None, tmp_path / "jobs" / job_id)
+        assert restored.screentext.summary() == body["screentext"]
+        claim = client.post(f"/api/link-jobs/{job_id}/ocr/claim", json={"client_id": "test"})
+        assert claim.is_success and claim.json()["state"] == "done"
+        with app.store.db:
+            app.store.db.execute("UPDATE sessions SET screentext = NULL WHERE id = ?", (job_id,))
+        assert app.store.restore(job_id, None, restored.root).screentext.status == "disabled"
+        app.jobs[job_id].screentext = ScreenText("failed")  # a past opt-out interrupted before it was saved
+        started.clear()
+        response = client.post(f"/api/link-jobs/{job_id}/retry")
+        assert response.is_success and not response.json()["screentext"]
+        assert "read_screen" not in started
+
+
+@pytest.mark.parametrize("rate", [None, 0.5])
+def test_uploaded_video_only_runs_ocr_if_requested(tmp_path, monkeypatch, rate):
+    import app
+    from modules.store import SessionStore
+
+    async def resolve_file(path, name):
+        return ResolvedVideo("local", "j", "local://j", name, 6.0, [Stream(str(path), {}, "local-file")])
+
+    ran = []
+
+    async def sample_frames(job, cap):
+        ran.append("frames")
+
+    async def transcribe(job):
+        ran.append("transcript")
+
+    async def find_cuts(job):
+        ran.append("cuts")
+
+    async def read_screen(job):
+        ran.append("ocr")
+
+    work = []
+    monkeypatch.setattr(app, "resolve_file", resolve_file)
+    monkeypatch.setattr(app, "DATA_DIR", tmp_path / "jobs")
+    monkeypatch.setattr(app, "jobs", {})
+    monkeypatch.setattr(app, "store", SessionStore(tmp_path / "db.sqlite3"))
+    monkeypatch.setattr(app, "spawn", work.append)
+    monkeypatch.setattr(app, "sample_with_shots", sample_frames)
+    monkeypatch.setattr(app, "transcribe", transcribe)
+    monkeypatch.setattr(app, "find_cuts", find_cuts)
+    monkeypatch.setattr(app, "read_screen", read_screen)
+    monkeypatch.setattr(app.chapter_service, "start", lambda job: None)
+    monkeypatch.setattr(app, "warm_decider", lambda: None)
+    data = {} if rate is None else {"sampling": json.dumps({"ocr_fps": rate})}
+    response = TestClient(app.app).post("/api/videos", data=data, files={"file": ("test.mp4", b"media", "video/mp4")})
+    assert response.is_success
+    assert response.json()["screentext"]["status"] == ("pending" if rate else "disabled")
+    assert len(work) == 1
+    asyncio.run(work[0])
+    assert sorted(ran) == (["cuts", "frames", "ocr", "transcript"] if rate else ["cuts", "frames", "transcript"])
