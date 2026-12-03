@@ -41,7 +41,7 @@ tar -xzf gongjing-cloud-source.tar.gz
 # 系统 ffmpeg 需含 ffprobe；ARM openEuler 上使用官方系统仓库
 dnf install -y ffmpeg
 bash gongjing/deploy/huawei/prepare.sh
-bash gongjing/deploy/huawei/download-asr.sh   # 可传目标目录；固定 ModelScope 版本，逐文件校验 sha256（asr-model.sha256）
+bash gongjing/deploy/huawei/download-asr.sh   # 可传目标目录；从固定 ModelScope 提交直接下载文件，校验通过后安装
 # 临时调试：前台运行，退出终端即停止
 bash gongjing/deploy/huawei/start.sh
 curl --fail http://127.0.0.1:17080/api/health   # 另开一个终端检查
@@ -50,6 +50,24 @@ curl --fail http://127.0.0.1:17080/api/health   # 另开一个终端检查
 **进程守护**：不要用 `nohup … &` 长期运行，进程异常退出后不会被拉起。平台卡片使用 `platform-start.sh`，由平台负责启动与重启；普通云主机使用 `deploy/huawei/zhenxun.service`（systemd，`Restart=on-failure`，停止时给进行中的回答 45 秒收尾），用法写在文件开头。
 
 平台卡片请使用 `platform-start.sh` 的内容作为启动脚本；它同时设置本地 ASR 权重路径与沙箱持久化数据目录。普通 `start.sh` 优先采用已下载的 `/root/runtime/gongjing/models/whisper-small` 目录；可用 `ASR_LOCAL_MODEL_DIR` 指定其他预下载目录，或用 `ASR_MODEL` 显式覆盖。没有本地目录时才使用模型名 `small`（首次转写需要访问模型源）。
+
+### 本机 Qwen3-ASR 试用
+
+在独立工作区测试时，可在预下载 Qwen3-ASR 0.6B 与 Qwen3 ForcedAligner 0.6B 后，显式选择本机千问。先完成常规部署准备，再安装锁定的 CPU 推理依赖：
+
+```bash
+cd /root/workspace/gongjing/backend
+uv sync --frozen --python python3 --extra cloud --extra qwen-local-torch --no-dev --system-certs
+export ASR_BACKEND=qwen-local
+export ASR_CPU_THREADS=4
+export QWEN_LOCAL_RUNTIME=torch
+export QWEN_LOCAL_MODEL=/root/runtime/gongjing/models/qwen3-asr-0.6b
+export QWEN_LOCAL_ALIGNER=/root/runtime/gongjing/models/qwen3-forcedaligner-0.6b
+HF_HUB_OFFLINE=1 .venv/bin/python -c 'from modules.transcript.asr import available; assert available()'
+bash ../deploy/huawei/start.sh
+```
+
+两个模型路径应指向含权重、配置和 tokenizer 文件的完整模型目录。可在可访问权重源的机器上预下载，再复制到持久化模型目录。四线程用于限制推理线程数。华为启动脚本仍默认使用 faster-whisper small；本机千问的内存需求与模型、CPU 和计量环境有关。
 
 ### 依赖解析：headless Linux 上不能让 rapidocr 拉入 opencv-python（2026-10-20 实测）
 

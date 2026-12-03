@@ -53,6 +53,18 @@ def runtime_receipt(data: Path, job_id: str) -> dict:
     raise AssertionError("Transcription did not write its runtime receipt")
 
 
+def diagnose_runtime(sample: Path, env: dict[str, str]) -> None:
+    """Reveal an offline model error that the user-facing status deliberately abbreviates."""
+    source = (
+        "import asyncio, sys; from pathlib import Path; "
+        "from modules.transcript import asr; "
+        "print(asr.backend_name(), asr.model_name(), flush=True); "
+        "print(asyncio.run(asr.transcribe(Path(sys.argv[1]))))"
+    )
+    print("Repeating the public sample directly to diagnose the offline ASR failure", flush=True)
+    subprocess.run([sys.executable, "-c", source, str(sample)], cwd=ROOT / "backend", env=env, timeout=180)
+
+
 def exercise(assets: Path) -> None:
     sample = assets / "asr_zh.wav"
     assert hashlib.sha256(sample.read_bytes()).hexdigest() == AUDIO_SHA256, "Unexpected audio fixture"
@@ -111,6 +123,8 @@ def exercise(assets: Path) -> None:
                     else:
                         raise AssertionError("Upload did not finish frame sampling and speech transcription")
                     speech = client.get(f"{route}/transcript").raise_for_status().json()
+                    if speech["status"] != "done":
+                        diagnose_runtime(sample, env)
                     assert speech["status"] == "done", speech["message"]
                     assert state["coverage"]["ok"] == FRAMES and state["screentext"]["status"] == "disabled", state
                     rows = speech["segments"]
@@ -139,10 +153,10 @@ def exercise(assets: Path) -> None:
                     else:
                         process.send_signal(signal.SIGTERM)
                     process.wait(timeout=30)
-            deadline = time.monotonic() + 12
-            while not (closed(api) and closed(web)) and time.monotonic() < deadline:
-                time.sleep(.2)
-            assert closed(api) and closed(web), "Launcher left a service running"
+                deadline = time.monotonic() + 12
+                while not (closed(api) and closed(web)) and time.monotonic() < deadline:
+                    time.sleep(.2)
+                assert closed(api) and closed(web), "Launcher left a service running"
 
 
 if __name__ == "__main__":
