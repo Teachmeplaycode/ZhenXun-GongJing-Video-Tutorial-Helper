@@ -247,7 +247,17 @@
 
 @media (min-width: 1100px) {
   .app--idle .magazine-hero {
+    --home-gutter: clamp(28px, 3.8vw, 56px);
+    --home-composer-width: min(616px, 49cqi);
+    --home-composer-offset: calc(clamp(12px, 1.8vw, 30px) - clamp(8px, 1vw, 16px));
+    --home-wordmark-inset: clamp(42px, 5vw, 84px);
+    --home-wordmark-space: calc(
+      100cqi + var(--home-gutter) - var(--home-wordmark-inset)
+      - var(--home-composer-width) - var(--home-composer-offset) - var(--sp-24)
+    );
+    container-type: inline-size;
     padding-top: clamp(116px, 14.8vh, 164px);
+    padding-inline: var(--home-gutter);
   }
   .app--idle .home-intro {
     /* Leave room for the right-hand wordmark as it grows with the viewport. */
@@ -256,13 +266,14 @@
   .app--idle .magazine-hero__brand {
     position: absolute;
     top: clamp(176px, 22vh, 236px);
-    right: clamp(42px, 5vw, 84px);
+    inset-inline-end: var(--home-wordmark-inset);
     display: grid;
     grid-template: 'imprint chinese' auto 'english english' auto / minmax(0, 1fr) auto;
     gap: 0.11em 0.24em;
     width: max-content;
     margin: 0;
-    font-size: clamp(82px, 7.65vw, 126px);
+    /* The full English wordmark takes about 5.23em at the brand's font size. */
+    font-size: min(clamp(82px, 7.65vw, 126px), calc(var(--home-wordmark-space) / 5.5));
     line-height: 0.95;
     pointer-events: none;
   }
@@ -313,10 +324,9 @@
     --home-composer-depth-shadow:
       0 4px 10px -6px color-mix(in srgb, var(--text-primary) 30%, transparent),
       -4px 29px 52px -29px color-mix(in srgb, var(--text-primary) 49%, transparent);
-    width: min(616px, 49%);
+    width: var(--home-composer-width);
     margin-top: clamp(var(--sp-40), 6.4vh, var(--sp-64));
-    margin-inline-start: clamp(12px, 1.8vw, 30px);
-    inset-inline-start: calc(-1 * clamp(8px, 1vw, 16px));
+    margin-inline-start: var(--home-composer-offset);
     inset-block-start: clamp(14px, 2.2vh, 22px);
   }
 }

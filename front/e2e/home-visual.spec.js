@@ -96,6 +96,20 @@ test('the homepage opens the project demo from the top bar in a new tab', async 
   await expect(demo).toBeVisible()
 })
 
+test('the desktop wordmark clears the import box at wide and scaled viewports', async ({ page }) => {
+  await openHome(page)
+  const wordmark = page.locator('.magazine-hero__brand .wordmark__en')
+  const composer = page.locator('.home-composer__box')
+  for (const viewport of [{ width: 1100, height: 700 }, { width: 1440, height: 960 },
+    { width: 1707, height: 950 }, { width: 1920, height: 940 }]) {
+    await page.setViewportSize(viewport)
+    await page.evaluate(() => document.fonts.ready)
+    const text = await wordmark.boundingBox()
+    const box = await composer.boundingBox()
+    expect(text.x - (box.x + box.width), `${viewport.width}×${viewport.height} wordmark clearance`).toBeGreaterThanOrEqual(16)
+  }
+})
+
 test('mobile puts the import box under the intro and restores the sculpture on a wider viewport', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await openHome(page)
