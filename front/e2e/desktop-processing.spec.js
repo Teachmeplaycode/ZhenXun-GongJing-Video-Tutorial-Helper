@@ -179,11 +179,33 @@ test('a learning question keeps one turn open between the first finding, evidenc
   await expect.soft(live).toContainText('qwen3-vl-plus · 3/3 张', { timeout: 1500 })
   await expect(live).toContainText('整理答案')
   await expect(page.locator('.timeline-tray__meta')).toContainText('20 帧')
+
+  const synthesis = '核对已读证据并整理最终回答'
   await assistantEvents([
+    { type: 'assistant.observation.delta', id: 'observe-2', title: '全片复查后的阶段发现', delta: '最后一段先对照字幕，再回听没有听清的句子。' },
+    { type: 'assistant.observation.completed', id: 'observe-2', status: 'done' },
+    { type: 'progress.update', step: synthesis },
+  ])
+  await expect(page.getByRole('region', { name: '全片复查后的阶段发现' })).toContainText('对照字幕')
+  await expect.soft(live).toContainText(synthesis, { timeout: 1500 })
+
+  // Cached visual descriptions can take this path with only an internal model step.
+  await assistantEvents([
+    { type: 'tool_call.started', call_id: 'model1', tool_name: 'vision.deepseek-flash' },
+    { type: 'tool_call.input', call_id: 'model1', input: { kind: 'params', params: { model: 'deepseek-flash' } } },
+  ])
+  await expect.soft(live).toContainText(synthesis, { timeout: 1500 })
+  await expect(live).not.toContainText('vision.deepseek-flash')
+  await expect(page.locator('.bubble--assistant > .streaming-text')).toHaveCount(0)
+  if (process.env.VIDEO_READING_QA_DIR) await page.screenshot({ path: `${process.env.VIDEO_READING_QA_DIR}/synthesis-after-findings.png` })
+
+  await assistantEvents([
+    { type: 'tool_call.completed', call_id: 'model1', result_count: 3 },
     { type: 'assistant.message.delta', delta: '第一遍只记场景和主题。第二遍记人物和地点。最后对照字幕回听没听清的句子。' },
     { type: 'run.completed', elapsed_ms: 12000 },
   ], true)
   await expect(page.locator('.msg--assistant')).toHaveCount(1)
+  await expect(live).toHaveCount(0)
   await expect(page.locator('.msg--assistant .streaming-text').last()).toHaveText('第一遍只记场景和主题。第二遍记人物和地点。最后对照字幕回听没听清的句子。')
   await expect(observation).toContainText('第一遍只记下场景和主题。')
   await expect(page.locator('.msg-footer')).toBeVisible()

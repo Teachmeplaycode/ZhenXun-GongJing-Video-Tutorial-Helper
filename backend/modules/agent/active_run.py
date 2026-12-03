@@ -1057,7 +1057,7 @@ async def run_active_agent(
     if progressive.Material.from_job(job).waiting:
         reading = progressive.Reading()
         async with aclosing(progressive.read_video(
-            job, client, reading, lambda _: None, base_tools, image_message, [],
+            job, client, reading, lambda _: None, base_tools, image_message, lambda: [],
         )) as events:
             async for event in events:
                 yield event

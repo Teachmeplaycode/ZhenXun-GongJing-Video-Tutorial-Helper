@@ -198,6 +198,9 @@ export default function MessageBubble({ message, onStop, onTime = null, duration
   }
   const streaming = message.status === 'running'
   const parts = message.parts
+  const latest = parts.at(-1)
+  const showPending = !latest || (latest.kind === 'observation' && latest.status !== 'running') ||
+    (latest.kind === 'steps' && latest.calls.length > 0 && latest.calls.every((call) => !isVisibleStep(call)))
   const lastText = parts.map((p) => p.kind).lastIndexOf('text')
   const settled = message.status !== 'running'
   const [cites, setCites] = useCiteChips()
@@ -222,7 +225,7 @@ export default function MessageBubble({ message, onStop, onTime = null, duration
           <StreamingText key={`t${i}`} text={part.text} streaming={streaming && i === lastText && i === parts.length - 1}
             onTime={onTime} duration={duration} pictures={pictures} evidence={message.evidence} />
         )))}
-        {streaming && !parts.length ? (
+        {streaming && showPending ? (
           <StepGroup part={{ id: 'pending', calls: [], from: null, to: null }} working progress={message.progress?.step} />
         ) : null}
         {message.browser ? <BrowserViewport session={message.browser} onStop={onStop} /> : null}

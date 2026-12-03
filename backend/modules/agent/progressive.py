@@ -19,6 +19,7 @@ MAX_OBSERVATIONS = 4
 CHECK_TIMEOUT = 15.0
 HEARTBEAT = 5.0
 OBSERVATION_TIMEOUT = 20.0
+BATCH_OBSERVATION_TIMEOUT = 55.0
 OBSERVATION_TOKENS = 320
 OBSERVATION_CHARS = 220
 NO_UPDATE = "[[NO_UPDATE]]"
@@ -121,7 +122,7 @@ def observation_excerpt(text: str) -> str:
     return visible
 
 
-async def observe(client, messages, call_id, title, reading, agent_tools, make_images, definitions):
+async def observe(client, messages, call_id, title, reading, agent_tools, make_images, definitions, *, timeout=None):
     reading.steps += 1
     yield tool(call_id, "started", tool_name="video.observe")
     yield tool(call_id, "input", input={"kind": "params", "params": {"label": title}})
@@ -141,7 +142,7 @@ async def observe(client, messages, call_id, title, reading, agent_tools, make_i
         visual_active = False
         visual_params = {}
         try:
-            async with asyncio.timeout(OBSERVATION_TIMEOUT):
+            async with asyncio.timeout(OBSERVATION_TIMEOUT if timeout is None else timeout):
                 async with aclosing(stream_with_model_steps(client, messages, usage, call_id=pass_id,
                         max_tokens=OBSERVATION_TOKENS, tools=definitions if can_check else None)) as stream:
                     async for event in stream:
@@ -216,7 +217,7 @@ async def observe(client, messages, call_id, title, reading, agent_tools, make_i
         yield {"type": "assistant.observation.completed", "id": call_id, "status": "done" if complete else "partial"}
 
 
-async def read_video(job, client, reading, observation_messages, agent_tools, make_images, definitions):
+async def read_video(job, client, reading, observation_messages, agent_tools, make_images, observation_tools):
     loop = asyncio.get_running_loop()
     last_change = loop.time()
     current_material = Material.from_job(job)
@@ -265,7 +266,8 @@ async def read_video(job, client, reading, observation_messages, agent_tools, ma
         messages = observation_messages(reading)
         if messages is not None and Material.from_job(job).waiting:
             title = "首批素材的阶段发现" if not reading.observations else "补读后的阶段发现"
-            async for event in observe(client, messages, f"video-observe-{attempts}", title, reading,
-                                       agent_tools, make_images, definitions):
-                yield event
+            async with aclosing(observe(client, messages, f"video-observe-{attempts}", title, reading,
+                                        agent_tools, make_images, observation_tools())) as events:
+                async for event in events:
+                    yield event
         attempts += 1
