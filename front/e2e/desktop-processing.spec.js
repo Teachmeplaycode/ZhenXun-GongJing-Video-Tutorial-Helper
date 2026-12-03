@@ -38,14 +38,16 @@ test('desktop: material, missing frames and retry update inside the same chat', 
   await emit(page, [...frames(0, 19), { type: 'missing', index: 19, message: '读取超时', reason: 'timeout' }])
   await expect(activity).toContainText('画面 19/20 · 缺失 1')
   await expect(activity).toHaveAttribute('data-status', 'reading')
-  await emit(page, [done(19, 1)], 0, true)
+  await emit(page, [{ type: 'transcript', status: 'failed', count: 0, message: '千问语音转写请求受限，请稍后重试' }, done(19, 1)], 0, true)
   await expect(activity).toHaveAttribute('data-status', 'done')
+  await expect(activity.getByRole('alert')).toHaveText('千问语音转写请求受限，请稍后重试')
   await page.route('**/api/link-jobs/job1/retry', route => route.fulfill({
-    json: { retrying: 1, transcript: false, screentext: false, since: 21 },
+    json: { retrying: 1, transcript: true, screentext: false, since: 22 },
   }))
   await activity.getByRole('button', { name: '重试未完成内容' }).click()
   await emit(page, [...frames(19, 1), { type: 'transcript', status: 'done', count: 12 }, done(20)], 1, true)
   await expect(activity).toContainText('画面 20/20 · 语音 12 句')
+  await expect(activity.getByRole('alert')).toHaveCount(0)
   await expect(activity.getByRole('button', { name: '重试未完成内容' })).toHaveCount(0)
   await expect(page.locator('.composer__input')).toBeVisible()
 })

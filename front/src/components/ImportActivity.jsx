@@ -25,7 +25,9 @@ export default function ImportActivity({ sources, primaryId, onOpen, onShowAccou
           const platform = source.platform ? platformName(source.platform) : link?.name
           const account = /元宝|视频号/.test(source.error || '') ? 'yuanbao' : source.platform || link?.id
           const Icon = source.url ? IconLink : source.kind === 'images' ? IconImage : IconFilm
-          const speech = speechStep(source.transcript).value
+          const speechError = source.transcript?.status === 'failed' ? source.transcript.message : ''
+          const error = source.error || speechError
+          const speech = speechError ? '' : speechStep(source.transcript).value
           const screen = screenStep(source.screentext).value
           const stats = [
             source.total > 0 && `${source.kind === 'images' ? '图片' : '画面'} ${source.ok}/${source.total}${source.missing ? ` · 缺失 ${source.missing}` : ''}`,
@@ -39,7 +41,7 @@ export default function ImportActivity({ sources, primaryId, onOpen, onShowAccou
               <div className="import-activity__source-content">
                 <strong title={source.title}>{source.title}</strong>
                 {platform || stats ? <span className="import-activity__details">{[platform, stats].filter(Boolean).join(' · ')}</span> : null}
-                {source.error ? <span className="import-activity__error" role="alert">{source.error}</span> : null}
+                {error ? <span className="import-activity__error" role="alert">{error}</span> : null}
                 {source.error?.includes('「账号」') && onShowAccounts
                   ? <button type="button" className="link-btn" onClick={(event) => onShowAccounts(account, event.currentTarget)}>去扫码登录</button> : null}
               </div>

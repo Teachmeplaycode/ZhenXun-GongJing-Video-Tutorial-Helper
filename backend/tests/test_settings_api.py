@@ -18,7 +18,8 @@ def files(tmp_path, monkeypatch):
     monkeypatch.setattr(accounts, "ENV_FILE", env)
     monkeypatch.setattr(accounts, "ACCOUNTS_FILE", accounts_file)
     for key in ("LLM_API_KEY", "DEEPSEEK_API_KEY", "TAVILY_API_KEY", "LLM_PROVIDER", "LLM_MODEL",
-                "OLLAMA_NUM_CTX", "KEEP_UPLOADS", "PUBLIC_DEMO"):
+                "OLLAMA_NUM_CTX", "KEEP_UPLOADS", "PUBLIC_DEMO", "ASR_BACKEND", "QWEN_ASR_MODEL",
+                "QWEN_ASR_API_KEY"):
         monkeypatch.delenv(key, raising=False)
     return env, accounts_file, local
 
@@ -148,3 +149,26 @@ def test_non_llm_change_keeps_client(files, monkeypatch):
                    json={"values": {"BROWSER": "off"}, "clear": []})
     assert r.status_code == 200
     assert app.llm is sentinel
+
+
+def test_qwen_asr_selection_and_secret_are_independent_of_chat(files, monkeypatch):
+    import app
+
+    sentinel = object()
+    monkeypatch.setattr(app, "llm", sentinel)
+    client = _client()
+    headers = {"Origin": "http://localhost:5173"}
+    config = {"ASR_BACKEND": "qwen-cloud", "QWEN_ASR_MODEL": "qwen-audio-3.0-asr-flash",
+              "QWEN_ASR_API_KEY": "mock-qwen-asr-secret"}
+    response = client.put("/api/settings", headers=headers, json={"values": config})
+    assert response.status_code == 200
+    assert settings_module.read_local() == config
+    assert app.llm is sentinel
+
+    response = client.get("/api/settings", headers=headers)
+    assert config["QWEN_ASR_API_KEY"] not in response.text
+    values = response.json()["values"]
+    assert values["ASR_BACKEND"]["value"] == config["ASR_BACKEND"]
+    assert values["QWEN_ASR_MODEL"]["value"] == config["QWEN_ASR_MODEL"]
+    assert values["QWEN_ASR_API_KEY"]["configured"]
+    assert "value" not in values["QWEN_ASR_API_KEY"]

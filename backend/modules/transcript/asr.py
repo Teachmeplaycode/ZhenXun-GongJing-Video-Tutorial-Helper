@@ -1,7 +1,7 @@
-"""Speech recognition: mlx-whisper on Mac, faster-whisper CPU on Linux, or Model Studio's Paraformer.
+"""Speech recognition with local Whisper, Paraformer, or Qwen-Audio-ASR.
 
-  ASR_BACKEND   mlx (Mac default), faster-whisper (Linux default), or paraformer (the cloud API,
-                modules/transcript/paraformer.py; falls back to faster-whisper when a call fails)
+  ASR_BACKEND   auto (mlx on macOS, faster-whisper elsewhere), mlx, faster-whisper, paraformer
+                (cloud, with local faster-whisper fallback), or qwen-cloud (Qwen AI Platform)
   ASR_MODEL     mlx-community/whisper-large-v3-turbo on Mac, small on Linux
   ASR_LANGUAGE  default zh; set to `auto` to let Whisper detect the language
 """
@@ -44,7 +44,10 @@ class Segment:
 def backend_name(config: dict[str, str] | None = None) -> str:
     if config is None:
         config = settings()
-    return config.get("ASR_BACKEND", "mlx" if sys.platform == "darwin" else "faster-whisper")
+    backend = config.get("ASR_BACKEND", "").strip()
+    if backend and backend != "auto":
+        return backend
+    return "mlx" if sys.platform == "darwin" else "faster-whisper"
 
 
 def available() -> bool:
@@ -54,6 +57,10 @@ def available() -> bool:
         from . import paraformer
 
         return bool(paraformer.key(config))
+    if backend == "qwen-cloud":
+        from . import qwen_asr
+
+        return bool(qwen_asr.key(config))
     try:
         if backend == "faster-whisper":
             import faster_whisper  # noqa: F401
@@ -67,7 +74,12 @@ def available() -> bool:
 def model_name(config: dict[str, str] | None = None) -> str:
     if config is None:
         config = settings()
-    default = "small" if backend_name(config) in ("faster-whisper", "paraformer") else DEFAULT_MODEL
+    backend = backend_name(config)
+    if backend == "qwen-cloud":
+        from . import qwen_asr
+
+        return qwen_asr.model_name(config)
+    default = "small" if backend in ("faster-whisper", "paraformer") else DEFAULT_MODEL
     return config.get("ASR_MODEL", default)
 
 
@@ -134,7 +146,12 @@ def _local_whisper() -> bool:
 
 async def transcribe(path: Path) -> list[Segment]:
     config = settings()
-    if backend_name(config) == "paraformer":
+    backend = backend_name(config)
+    if backend == "qwen-cloud":
+        from . import qwen_asr
+
+        return clean(await qwen_asr.transcribe(path, config=config))
+    if backend == "paraformer":
         from . import paraformer
 
         try:  # a cloud call: no need to queue behind the lock

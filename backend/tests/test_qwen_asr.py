@@ -1,0 +1,171 @@
+import asyncio
+import base64
+import io
+import json
+import wave
+from types import SimpleNamespace
+
+import httpx
+import pytest
+
+from modules.transcript import asr, qwen_asr, task
+
+
+def write_wav(path, seconds):
+    with wave.open(str(path), "wb") as wav:
+        wav.setparams((1, 2, qwen_asr.RATE, 0, "NONE", "not compressed"))
+        wav.writeframes(b"\0\0" * (qwen_asr.RATE * seconds))
+    return path
+
+
+def sentence(index, start, end, text, *, finished=True, words=None):
+    return {"sentence_id": index, "begin_time": start, "end_time": end, "text": text,
+            "sentence_end": finished, "words": words or []}
+
+
+def output(row, usage=None):
+    return {"output": {"sentence": row, "text": row["text"]}, "usage": usage}
+
+
+def stream(*events):
+    return httpx.Response(200, headers={"Content-Type": "text/event-stream; charset=utf-8"},
+                          text="".join(f"data:{json.dumps(event)}\n\n" for event in events))
+
+
+def test_credentials_reuse_only_the_official_paygo_origin(tmp_path):
+    base = {"LLM_PROVIDER": "openai", "LLM_PRESET": "custom", "LLM_API_KEY": "chat-fixture"}
+    for host in ("https://maas.qianwenaiapi.com", "https://maas.qianwenaiapi.com:443"):
+        assert qwen_asr.key({**base, "LLM_BASE_URL": f"{host}/compatible-mode/v1"}) == "chat-fixture"
+    for host in (
+        "http://maas.qianwenaiapi.com", "https://maas.qianwenaiapi.com:8443",
+        "https://token-plan.maas.qianwenaiapi.com", "https://maas.qianwenaiapi.com.example.test",
+        "https://maas.qianwenaiapi.com@other.example.test", "https://other.example.test",
+    ):
+        assert qwen_asr.key({**base, "LLM_BASE_URL": f"{host}/compatible-mode/v1"}) == ""
+    assert qwen_asr.key({"DASHSCOPE_API_KEY": "legacy-fixture"}) == ""
+    assert qwen_asr.key({"DEEPSEEK_API_KEY": "legacy-fixture", "LLM_BASE_URL": qwen_asr.BASE_URL}) == ""
+    assert qwen_asr.key({**base, "QWEN_ASR_API_KEY": " dedicated-fixture "}) == "dedicated-fixture"
+    keyfile = tmp_path / "mock-key"
+    keyfile.write_text("LLM_API_KEY=from-file-fixture\n")
+    assert qwen_asr.key({**base, "LLM_API_KEY": "", "LLM_BASE_URL": qwen_asr.BASE_URL,
+                         "LLM_KEY_FILE": str(keyfile)}) == "from-file-fixture"
+
+
+def test_auto_and_cloud_resolution(monkeypatch):
+    monkeypatch.setattr(asr, "sys", SimpleNamespace(platform="darwin"))
+    assert asr.backend_name({"ASR_BACKEND": "auto"}) == asr.backend_name({}) == "mlx"
+    monkeypatch.setattr(asr, "sys", SimpleNamespace(platform="linux"))
+    assert asr.backend_name({"ASR_BACKEND": "auto"}) == asr.backend_name({}) == "faster-whisper"
+    config = {"ASR_BACKEND": "qwen-cloud", "ASR_MODEL": "saved-whisper-size"}
+    assert asr.model_name(config) == qwen_asr.DEFAULT_MODEL
+    monkeypatch.setattr(asr, "settings", lambda: config)
+    assert not asr.available()
+    config["QWEN_ASR_API_KEY"] = "local-test-fixture"
+    assert asr.available()
+
+
+def test_large_clip_is_bounded_offset_and_charged_once_per_request(tmp_path, monkeypatch):
+    wav = write_wav(tmp_path / "long.wav", 361)
+    charges = []
+    sent = []
+    running = peak = 0
+    monkeypatch.setattr(qwen_asr.spend, "record", lambda kind, yuan, units: charges.append((kind, yuan, units)))
+
+    async def recognize(request):
+        nonlocal running, peak
+        assert request.method == "POST"
+        assert str(request.url) == qwen_asr.BASE_URL + qwen_asr.ENDPOINT
+        assert request.headers["authorization"] == "Bearer fixture-only"
+        assert request.headers["X-DashScope-SSE"] == "enable"
+        message = json.loads(request.content)
+        assert message["model"] == qwen_asr.DEFAULT_MODEL
+        assert message["parameters"] == {"format": "wav", "sample_rate": "16000", "language_hints": ["en"]}
+        audio = message["input"]["messages"][-1]["content"][0]
+        assert audio["type"] == "input_audio"
+        mime, encoded = audio["input_audio"]["data"].split(",", 1)
+        assert mime == "data:audio/wav;base64"
+        with wave.open(io.BytesIO(base64.b64decode(encoded))) as chunk:
+            assert chunk.getframerate() == 16000 and chunk.getnchannels() == 1
+            seconds = chunk.getnframes() / chunk.getframerate()
+        sent.append(seconds)
+        running += 1
+        peak = max(peak, running)
+        await asyncio.sleep(0)
+        running -= 1
+        usage = {"duration": seconds, "input_tokens": 100, "output_tokens": 10}
+        first = output(sentence(1, 100, 300, "Hello world."), usage)
+        second = output(sentence(2, 500, 800, "Choose the window."), usage)
+        return stream(output(sentence(1, 100, None, "Hel", finished=False)), first, second, second)
+
+    segments = asyncio.run(qwen_asr.transcribe(
+        wav, config={"QWEN_ASR_API_KEY": "fixture-only", "ASR_LANGUAGE": "en"}, transport=httpx.MockTransport(recognize),
+    ))
+    assert sent == [180.0, 180.0, 1.0]
+    assert peak == 2
+    assert [s["start"] for s in segments] == pytest.approx([0.1, 0.5, 180.1, 180.5, 360.1, 360.5])
+    assert [s["end"] for s in segments] == pytest.approx([0.3, 0.8, 180.3, 180.8, 360.3, 360.8])
+    assert [s["text"] for s in segments] == ["Hello world.", "Choose the window."] * 3
+    assert [kind for kind, _, _ in charges] == ["asr"] * 3
+    assert [units for _, _, units in charges] == sent
+    assert [yuan for _, yuan, _ in charges] == pytest.approx([0.000107] * 3)
+
+
+def test_qwen_30_json_response_and_duration_billing(tmp_path, monkeypatch):
+    wav = write_wav(tmp_path / "short.wav", 6)
+    charges = []
+    monkeypatch.setattr(qwen_asr.spend, "record", lambda *args: charges.append(args))
+
+    def reply(request):
+        body = json.loads(request.content)
+        assert body["model"] == qwen_asr.DURATION_MODEL
+        assert "language_hints" not in body["parameters"]
+        return httpx.Response(200, json=output(sentence(1, 810, 4800, "保持中文标点。"), {"duration": 5}))
+
+    config = {"QWEN_ASR_API_KEY": "fixture-only", "QWEN_ASR_MODEL": qwen_asr.DURATION_MODEL}
+    segments = asyncio.run(qwen_asr.transcribe(wav, config=config, transport=httpx.MockTransport(reply)))
+    assert segments == [{"start": 0.81, "end": 4.8, "text": "保持中文标点。"}]
+    assert charges == [("asr", 0.0011, 5)]
+
+
+def test_splitting_uses_word_time_offsets_without_losing_english_spaces():
+    words = [
+        {"text": "First", "begin_time": 0, "end_time": 4000},
+        {"text": "click", "begin_time": 4000, "end_time": 8000, "punctuation": ","},
+        {"text": "then", "begin_time": 10000, "end_time": 13500},
+        {"text": "continue", "begin_time": 13500, "end_time": 16000, "punctuation": "."},
+    ]
+    row = sentence(1, 0, 16000, "First click, then continue.", words=words)
+    assert qwen_asr._split_sentence(row, 20) == [(0.0, 8.0, "First click,"), (10.0, 16.0, "then continue.")]
+    row["text"] = "First click, and then continue."
+    assert qwen_asr._split_sentence(row, 20) == [(0.0, 16.0, row["text"])]
+
+
+@pytest.mark.parametrize(("response", "message"), [
+    (lambda: httpx.Response(401, text="do not echo this body"), "鉴权失败"),
+    (lambda: httpx.Response(429, text="do not echo this body"), "请求受限"),
+    (lambda: stream(output(sentence(1, 100, None, "unfinished", finished=False))), "结果不完整"),
+    (lambda: httpx.Response(200, json={"output": {"text": "no timestamps"}}), "结果不完整"),
+])
+def test_cloud_errors_are_recoverable_and_sanitized(tmp_path, response, message):
+    wav = write_wav(tmp_path / "short.wav", 1)
+    with pytest.raises(qwen_asr.QwenASRError, match=message) as exc:
+        asyncio.run(qwen_asr.transcribe(
+            wav, config={"QWEN_ASR_API_KEY": "fixture-only"}, transport=httpx.MockTransport(lambda _: response()),
+        ))
+    assert "do not echo this body" not in str(exc.value)
+
+
+def test_no_speech_is_valid_but_missing_credentials_are_retryable(tmp_path, monkeypatch):
+    wav = write_wav(tmp_path / "short.wav", 1)
+    transport = httpx.MockTransport(lambda _: httpx.Response(200, json={"output": {"text": ""}}))
+    assert asyncio.run(qwen_asr.transcribe(wav, config={"QWEN_ASR_API_KEY": "fixture-only"},
+                                         transport=transport)) == []
+    monkeypatch.setattr(asr, "settings", lambda: {"ASR_BACKEND": "qwen-cloud"})
+    events = []
+    job = SimpleNamespace(video=SimpleNamespace(audio_streams=[]), transcript=task.Transcript(), emit=events.append)
+    asyncio.run(task.run_transcript(job))
+    assert job.transcript.status == "none"
+    job.video.audio_streams = [object()]
+    asyncio.run(task.run_transcript(job))
+    assert job.transcript.status == "failed"
+    assert events[-1]["message"] == qwen_asr.MISSING_KEY

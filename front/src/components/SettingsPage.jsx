@@ -9,10 +9,11 @@ import { IconCheck, IconClose, IconGlobe, IconRefresh, IconTerminal, IconUser } 
 const SOURCE_LABEL = { local: '设置面板', environment: '环境变量', env: 'backend/.env', accounts: '扫码登录', overlay: '本次请求' }
 const CHECK_LABELS = { connection: '连接', stream: '流式回复', usage: '用量', vision: '看图', tools: '工具调用', reasoning: '推理字段' }
 const SEARCH_LABELS = { deepseek: 'DeepSeek', searxng: 'SearXNG', tavily: 'Tavily', ddgs: 'ddgs' }
+const ASR_FIELDS = { QWEN_ASR_MODEL: 'qwen-cloud', QWEN_ASR_API_KEY: 'qwen-cloud', DASHSCOPE_API_KEY: 'paraformer' }
 const TABS = [
   { id: 'model', label: '模型与 API', icon: IconGlobe, note: '回答问题和看图用哪个模型，以及怎么连上它。' },
   { id: 'accounts', label: '平台账号', icon: IconUser, note: '登录后能解析视频号等链接，读到更多评论。' },
-  { id: 'runtime', label: '本地运行', icon: IconTerminal, note: '本机推理、搜索过滤和浏览器的运行参数。' },
+  { id: 'runtime', label: '本地运行', icon: IconTerminal, note: '语音转写、本机推理和浏览器的运行参数。' },
 ]
 
 function FieldRow({ field, value, formValue, secretInput, cleared, onField, onSecret, onClearSecret,
@@ -219,9 +220,11 @@ export default function SettingsPage({ tab, onTabChange, accountFocus, entranceO
     clearProbe()
   }
 
+  const fieldApplies = ({ name }) => !ASR_FIELDS[name] || ASR_FIELDS[name] === form.ASR_BACKEND
   const edits = () => {
     const result = { values: {}, clear: [] }
     for (const group of groups) for (const field of group.fields) {
+      if (!fieldApplies(field)) continue
       const name = field.name
       if (field.type === 'secret') {
         if (secrets[name]) result.values[name] = secrets[name]
@@ -383,7 +386,7 @@ export default function SettingsPage({ tab, onTabChange, accountFocus, entranceO
           {loading ? <p role="status">正在读取设置…</p> : null}
           {error && !groups.length ? <button type="button" onClick={() => setRetry((n) => n + 1)}>重试</button> : null}
           {error ? <p className="field-error" role="alert">{error}</p> : null}
-          {saved ? <p className="settings-saved" role="status">已保存。模型配置的改动会在下一次提问时生效，不会中断正在回答的问题。</p> : null}
+          {saved ? <p className="settings-saved" role="status">已保存。{tab === 'model' ? '模型配置的改动会在下一次提问时生效，不会中断正在回答的问题。' : null}</p> : null}
           {readonly ? <p className="mono-sm muted settings-readonly">模型由站点管理，本地启动后可以配置自己的 API</p> : null}
           {tab === 'accounts' ? (
             <>
@@ -408,7 +411,7 @@ export default function SettingsPage({ tab, onTabChange, accountFocus, entranceO
                 </details>
               ) : null}
             </>
-          ) : activeGroup ? <ul className="settings-fields settings-fields--rows">{activeGroup.fields.map((f) => drawField(f))}</ul> : null}
+          ) : activeGroup ? <ul className="settings-fields settings-fields--rows">{activeGroup.fields.filter(fieldApplies).map((f) => drawField(f))}</ul> : null}
         </div>
           {tab !== 'accounts' && activeGroup ? (
             <div className="settings-actions">

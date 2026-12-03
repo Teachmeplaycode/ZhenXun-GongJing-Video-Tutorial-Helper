@@ -13,6 +13,7 @@ from . import asr
 from .asr import Segment, hallucinated
 from . import timing
 from .audio import read_audio, wav_seconds
+from .qwen_asr import MISSING_KEY, QwenASRError
 
 # pending · running · done · empty (no speech found) · none (no audio track) · unavailable (no ASR here) · failed
 FINISHED = {"done", "empty", "none", "unavailable"}
@@ -66,6 +67,8 @@ async def run_transcript(job: FrameJob, *, read: ReadAudio = read_audio, transcr
     if transcribe is None:
         transcribe = asr.transcribe if await asyncio.to_thread(asr.available) else None
     if transcribe is None:
+        if asr.backend_name() == "qwen-cloud":
+            return finish("failed", MISSING_KEY)
         return finish("unavailable", "当前环境未安装可用的语音识别引擎，只分析画面")
 
     state.status, state.segments, state.stages = "running", [], {}
@@ -99,6 +102,8 @@ async def run_transcript(job: FrameJob, *, read: ReadAudio = read_audio, transcr
         try:
             with timing.stage("asr"):
                 state.segments = await transcribe(wav)
+        except QwenASRError as exc:
+            return finish("failed", str(exc))
         except Exception as exc:  # model load / decode failures are reported, not raised
             return finish("failed", f"语音识别失败：{type(exc).__name__}")
         partial = {"partial": f"；{result.detail}，后面没能读取", "gaps": f"；{result.detail}"}.get(result.kind, "")

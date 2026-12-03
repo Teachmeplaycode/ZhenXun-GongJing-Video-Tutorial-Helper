@@ -25,7 +25,7 @@ uv run python scripts/check_links.py # 用 ../datas 里的真实链接验证解�
 | --- | --- |
 | 问答与事实抽取 | `LLM_MAX_IMAGES`、`LLM_MAX_OUTPUT`、`LLM_TOOLS`、`LLM_MAX_TOOL_ROUNDS`、`LLM_MAX_TRANSCRIPT_CHARS`、`LLM_MAX_SCREEN_CHARS` |
 | 费用 | `LLM_PRICE`、`DAILY_BUDGET_YUAN`、`ASR_PRICE_PER_HOUR` |
-| 语音转写 | `ASR_BACKEND`、`ASR_MODEL`、`ASR_LANGUAGE`、`ASR_CPU_THREADS`、`DASHSCOPE_API_KEY`（别名 `Paraformer` / `PARAFORMER_API_KEY`）、`DASHSCOPE_BASE`、`PARAFORMER_MODEL` |
+| 语音转写 | `ASR_BACKEND`、`ASR_MODEL`、`ASR_LANGUAGE`、`ASR_CPU_THREADS`、`QWEN_ASR_MODEL`、`QWEN_ASR_API_KEY`、`DASHSCOPE_API_KEY`（别名 `Paraformer` / `PARAFORMER_API_KEY`）、`DASHSCOPE_BASE`、`PARAFORMER_MODEL` |
 
 整数格式无效时使用默认值，低于既有最小值时取最小值。计费值必须是有限的非负数，`DAILY_BUDGET_YUAN=0` 可以关闭每日额度。
 
@@ -67,7 +67,7 @@ modules/accounts/            扫码登录 B 站和腾讯元宝，凭证存 .env.
 modules/log.py               结构化日志：data/logs/日期.jsonl
 evals/cases.json             回答质量评测集（scripts/eval.py 运行，scripts/log_stats.py 看日志统计）
 modules/store/sessions.py    会话存储（SQLite）：每个链接任务一个会话，含帧状态、语音转写与对话记录
-modules/transcript/          语音转写：audio.py 读音轨 → asr.py 本地 mlx-whisper → task.py 任务与事件
+modules/transcript/          语音转写：audio.py 读音轨 → asr.py 选择转写服务 → task.py 任务与事件
 modules/screentext/          画面文字：每秒一帧 → ocr.py macOS 文字识别 → merge.py 合并成带时间的字幕、去水印 → task.py
 tests/                       解析器与抽帧任务的单元测试
 ```
@@ -249,15 +249,29 @@ tests/                       解析器与抽帧任务的单元测试
 解析链接后，转写和抽帧同时开始：
 
 1. 解析器同时取得 DASH 音频轨（`ResolvedVideo.audio_streams`，最低码率在前）；ffmpeg 只读音轨，转成 16 kHz 单声道 WAV 放在任务目录，转写完立即删除。地址全部被拒时重新获取一次。
-2. 本机用 mlx-whisper 识别（Apple Silicon；同一时间只跑一个识别任务）。过滤疑似非语音段、Whisper 在静音和音乐上常见的幻觉句和自我重复。评测集发现每个没有口播的视频都会被识别出"字幕志愿者 李宗盛"（或"作词 李宗盛"），已加入过滤；旧会话加载时也会去掉。
+2. 按配置选择转写服务。默认使用本地 Whisper，Apple Silicon 使用 mlx-whisper，Linux 使用 faster-whisper。同一时间只跑一个本机识别任务。转写会过滤疑似非语音段、Whisper 在静音和音乐上常见的幻觉句和自我重复。评测中没有口播的视频常被识别出「字幕志愿者 李宗盛」或「作词 李宗盛」。这些句子在转写和旧会话加载时都会过滤。
 3. 结果存入会话（`sessions.transcript`），重启后恢复；重启时没转完的标为失败，补抓时会重做。
-4. 进度通过任务事件流 `transcript` 推送：`running`（读取音轨 / 识别语音）→ `done` / `empty`（没有语音）/ `none`（没有音轨）/ `unavailable`（没装 mlx-whisper）/ `failed`。
+4. 进度通过任务事件流 `transcript` 推送，读取音轨或识别语音为 `running`。结束后为 `done`、`empty`（没有语音）、`none`（没有音轨）、`unavailable`（转写服务不可用）或 `failed`。
 
 B 站自带字幕匿名拿不到（字幕列表为空或要求登录），所以不用。
 
 配置见[配置来源](#配置来源)。`ASR_MODEL` 在 mlx 上默认 `mlx-community/whisper-large-v3-turbo`，在 faster-whisper 上默认 `small`。`ASR_LANGUAGE` 控制本地 Whisper，默认 `zh`，填 `auto` 自动识别语言。
 
 实测（M5 Pro）：12 分钟口播视频，读音轨约 4 秒，识别约 19 秒，共 424 句，比抽帧（41 秒）先完成。有同音错字（如「边化」识别成「编画」），提示词要求模型保留原话并说明可能识别有误。
+
+### 千问 ASR 云端转写
+
+在「设置 → 本地运行 → 语音转写」选择「千问 ASR（云端）」。默认模型为 `qwen-audio-3.1-asr-flash`，也可选择 `qwen-audio-3.0-asr-flash`。帧寻从视频提取音轨，按接口时长要求分段发送给千问 AI 平台，读取带时间戳的句子供问答引用。[识别模型与时间戳说明](https://platform.qianwenai.com/docs/developer-guides/speech/asr)
+
+也可在 `backend/.env` 配置以下变量。
+
+```dotenv
+ASR_BACKEND=qwen-cloud
+QWEN_ASR_MODEL=qwen-audio-3.1-asr-flash
+QWEN_ASR_API_KEY=填你的千问AI平台按量API密钥
+```
+
+如果问答已使用 `https://maas.qianwenaiapi.com/compatible-mode/v1`，可省略 `QWEN_ASR_API_KEY` 以复用该服务的问答密钥。转写调用同一域名的原生 DashScope 录音识别接口，请使用千问 AI 平台按量 API Key。[千问语音识别接口](https://platform.qianwenai.com/docs/api-reference/speech-recognition/qwen-audio-asr/http-api)
 
 ## 画面文字
 

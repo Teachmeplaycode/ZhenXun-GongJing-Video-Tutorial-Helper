@@ -67,6 +67,55 @@ test('模型 tab 显示字段并保存', async ({ page }) => {
   expect(put.body.values.LLM_MODEL).toBe('deepseek-chat')
 })
 
+test('本地运行可选择千问 ASR 并保留各引擎已保存的配置', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const mock = await start(page)
+  mock.settingsValues.DASHSCOPE_API_KEY = { configured: true, source: 'env' }
+  await openMore(page)
+  await page.locator(SETTINGS_BTN).click()
+  await page.getByRole('tab', { name: '本地运行' }).click()
+  const form = page.getByRole('dialog', { name: '设置', exact: true })
+  const engine = form.locator('#set-ASR_BACKEND')
+  const model = form.locator('#set-QWEN_ASR_MODEL')
+  const qwenKey = form.getByLabel('千问 ASR API Key')
+  const paraformerKey = form.getByLabel('Paraformer API Key')
+  const save = async () => {
+    await form.getByRole('button', { name: '保存', exact: true }).click()
+    await expect(form.locator('.settings-saved')).toBeVisible()
+    return mock.requests.filter((request) => request.method === 'PUT' && request.path === '/api/settings').at(-1).body
+  }
+
+  await expect(engine).toHaveValue('auto')
+  await expect(model).toHaveCount(0)
+  await expect(qwenKey).toHaveCount(0)
+  await expect(paraformerKey).toHaveCount(0)
+  await engine.selectOption({ label: '千问 ASR（云端）' })
+  await expect(model).toHaveValue('qwen-audio-3.1-asr-flash')
+  await expect(qwenKey).toHaveAttribute('type', 'password')
+  await expect(qwenKey).toHaveAccessibleDescription(/复用同一千问/)
+  await expect(paraformerKey).toHaveCount(0)
+  await model.selectOption('qwen-audio-3.0-asr-flash')
+  expect(await save()).toEqual({ values: { ASR_BACKEND: 'qwen-cloud', QWEN_ASR_MODEL: 'qwen-audio-3.0-asr-flash' }, clear: [] })
+
+  await qwenKey.fill('test-qwen-asr-key')
+  expect(await save()).toEqual({ values: { QWEN_ASR_API_KEY: 'test-qwen-asr-key' }, clear: [] })
+  await expect(qwenKey).toHaveValue('')
+  await expect(qwenKey).toHaveAttribute('placeholder', /已配置/)
+
+  await qwenKey.fill('test-hidden-draft')
+  await engine.selectOption('paraformer')
+  await expect(qwenKey).toHaveCount(0)
+  await expect(paraformerKey).toHaveAttribute('placeholder', /已配置/)
+  expect(await save()).toEqual({ values: { ASR_BACKEND: 'paraformer' }, clear: [] })
+  await page.reload()
+  await expect(engine).toHaveValue('paraformer')
+  await engine.selectOption('qwen-cloud')
+  await expect(model).toHaveValue('qwen-audio-3.0-asr-flash')
+  await expect(qwenKey).toHaveValue('')
+  await expect(qwenKey).toHaveAttribute('placeholder', /已配置/)
+  expect(await form.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true)
+})
+
 test('账号 tab 显示平台账号', async ({ page }) => {
   await start(page)
   await openMore(page)
