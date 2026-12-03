@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import gsap from 'gsap'
 import MessageBubble from '../components/MessageBubble'
 import ImportActivity from '../components/ImportActivity'
+import { hasSourceIssue } from '../lib/importProgress'
 import Composer, { loadSwitches } from '../components/Composer'
 import ChaptersPanel from '../components/ChaptersPanel'
 import StepsTab from '../components/bench/StepsTab'
@@ -46,7 +47,7 @@ const fineClock = (t) => {
 export default function ChatStage({
   active, video, frames, duration = null, onSeek = null, coverage = null, transcript = null, screentext = null,
   chapters = null, pictures = false, visionEnabled = true, activeChapter = null, onChapterSelect = null,
-  onChapterHover = null, initialMessages, importActivity = null, notice = '', onRetryImport, retryingImport,
+  onChapterHover = null, initialMessages, importActivity = null, notice = '', onRetryImport,
   onShowAccounts, selected, onClearSelection, onRemoveFrame, onPickFrames, onExtras = null, onCited = null,
   onBusy = null, replayRequest = null, clip = null, onClearClip = null, framesPanel = null, onOpenSession = null,
   desktopLayout = false, timelineTray = null, workbenchOpen = false, onWorkbenchOpenChange = null,
@@ -355,9 +356,9 @@ export default function ChatStage({
     notes: <NotesTab video={video} messages={primaryMessages} conversation={conversation} stepsToNotes={stepsToNotes} />,
   }
 
-  const activityCard = sources && (importActivity.showActivity || sources.length > 1 || sources.some((source) => source.status !== 'done')) ? (
+  const activityCard = sources && (importActivity.showActivity || sources.length > 1 || sources.some((source) => source.status !== 'done' || hasSourceIssue(source))) ? (
     <ImportActivity sources={sources} primaryId={jobId} onOpen={onOpenSession}
-      onShowAccounts={onShowAccounts} onRetry={onRetryImport} retrying={retryingImport} />
+      onShowAccounts={onShowAccounts} onRetry={onRetryImport} />
   ) : null
   const directory = <TurnNavigation conversation={conversation} activeKey={activeTurnKey} compact={desktop || compactDirectory} onJump={jumpToTurn} />
 

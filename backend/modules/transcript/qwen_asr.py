@@ -11,7 +11,7 @@ import httpx
 from .. import spend
 from ..llm.client import LLMConfig, LLMError, origin_of
 from ..llm_protocol import PRESETS, endpoint_parts, preset_name
-from . import paraformer
+from . import paraformer, timing
 from .audio import RATE
 from .cloud import Chunk, CloudASRError, recognize_wav
 
@@ -20,10 +20,37 @@ ENDPOINT = "/api/v1/services/aigc/multimodal-generation/generation"
 DEFAULT_MODEL = "qwen-audio-3.1-asr-flash"
 DURATION_MODEL = "qwen-audio-3.0-asr-flash"
 MISSING_KEY = "请在设置中填写千问语音转写 API Key，或配置同一千问平台的问答或视觉密钥"
+RETRY_DELAY = 0.5
+MAX_RETRY_DELAY = 3
+TRANSIENT_STATUS = {408, 429, 500, 502, 503, 504}
+HTTP_MESSAGES = {
+    400: "千问拒绝了音频或请求参数（HTTP 400），请检查模型和语种设置后重试",
+    401: "千问语音转写鉴权失败，请检查 API Key 或模型权限",
+    403: "千问语音转写鉴权失败，请检查 API Key 或模型权限",
+    404: "千问语音转写模型不可用（HTTP 404），请检查模型设置",
+    429: "千问语音转写请求受限，请稍后重试",
+}
 
 
 class QwenASRError(CloudASRError):
     """A safe, provider-specific transcription error."""
+
+    def __init__(self, message: str, *, retry_after: float | None = None,
+                 http_status: int | None = None, chunk_offset: float | None = None):
+        super().__init__(message)
+        self.retry_after = retry_after
+        self.http_status = http_status
+        self.chunk_offset = chunk_offset
+
+
+def _retry_delay(response: httpx.Response) -> float | None:
+    if response.status_code not in TRANSIENT_STATUS:
+        return None
+    try:
+        delay = float(response.headers.get("retry-after", RETRY_DELAY))
+    except ValueError:
+        return None  # leave longer or unrecognized provider waits to a later manual retry
+    return max(RETRY_DELAY, delay) if 0 <= delay <= MAX_RETRY_DELAY else None
 
 
 def _model_key(config: dict[str, str], prefix: str) -> str:
@@ -130,16 +157,25 @@ async def _recognize(client: httpx.AsyncClient, model: str, language: str, chunk
             {"type": "input_audio", "input_audio": {"data": f"data:audio/wav;base64,{encoded}"}},
         ]}]},
     }
+    try:
+        return await _request(client, model, chunk, body)
+    except QwenASRError as exc:
+        if exc.retry_after is None:
+            raise
+        await asyncio.sleep(exc.retry_after)
+    return await _request(client, model, chunk, body)
+
+
+async def _request(client: httpx.AsyncClient, model: str, chunk: Chunk, body: dict) -> list[dict]:
     finals, pending, usage = {}, set(), {}
     saw_output = saw_speech = False
     try:
         async with asyncio.timeout(180), client.stream("POST", ENDPOINT, json=body) as response:
-            if response.status_code in (401, 403):
-                raise QwenASRError("千问语音转写鉴权失败，请检查 API Key 或模型权限")
-            if response.status_code == 429:
-                raise QwenASRError("千问语音转写请求受限，请稍后重试")
             if not response.is_success:
-                raise QwenASRError(f"千问语音转写请求失败（HTTP {response.status_code}）")
+                status = response.status_code
+                message = HTTP_MESSAGES.get(status, f"千问语音转写请求失败（HTTP {status}）")
+                raise QwenASRError(message, retry_after=_retry_delay(response),
+                                   http_status=status, chunk_offset=chunk.offset)
             async for event in _payloads(response):
                 if not isinstance(event, dict) or event.get("code"):
                     raise QwenASRError("千问语音转写未能完成，请检查模型和 API Key")
@@ -162,6 +198,8 @@ async def _recognize(client: httpx.AsyncClient, model: str, language: str, chunk
                         finals[identity] = sentence
                     elif sentence.get("text"):
                         pending.add(identity)
+    except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
+        raise QwenASRError("无法连接千问语音转写，请重试", retry_after=RETRY_DELAY) from None
     except (TimeoutError, httpx.TimeoutException):
         raise QwenASRError("千问语音转写超时，请重试") from None
     except (httpx.HTTPError, ValueError, TypeError):
@@ -184,6 +222,25 @@ async def transcribe(path: Path, *, config: dict[str, str], transport: httpx.Asy
     if model not in {DEFAULT_MODEL, DURATION_MODEL}:
         raise QwenASRError("请选择帧寻支持的千问语音转写模型")
     language = config.get("ASR_LANGUAGE", "auto").strip()
+    silent_chunks = 0
     async with httpx.AsyncClient(base_url=BASE_URL, timeout=120, transport=transport,
                                  headers={"Authorization": f"Bearer {api_key}", "X-DashScope-SSE": "enable"}) as client:
-        return await recognize_wav(path, lambda chunk: _recognize(client, model, language, chunk))
+        async def recognize(chunk: Chunk) -> list[dict]:
+            nonlocal silent_chunks
+            # recognize_wav provides monaural 16-bit PCM with the samples at the end of the WAV.
+            # Exact digital silence can get HTTP 400 from Qwen in place of an empty transcript.
+            pcm_bytes = chunk.frames * 2
+            if chunk.wav.count(b"\0", -pcm_bytes) == pcm_bytes:
+                silent_chunks += 1
+                return []
+            return await _recognize(client, model, language, chunk)
+
+        try:
+            return await recognize_wav(path, recognize)
+        except QwenASRError as exc:
+            if exc.http_status is not None:
+                timing.note(qwen_http_status=exc.http_status, qwen_failed_chunk_offset_s=exc.chunk_offset)
+            raise
+        finally:
+            if silent_chunks:
+                timing.note(qwen_silent_chunks=silent_chunks)

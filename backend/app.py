@@ -70,6 +70,7 @@ KEEP_UPLOADS = os.environ.get("KEEP_UPLOADS", "on").lower() not in ("0", "off", 
 registry = default_registry()
 store = SessionStore(DB_PATH)
 jobs: dict[str, FrameJob] = {}  # active jobs; saved sessions are restored on demand
+media_retrying: set[str] = set()  # claims held while a retry may be refreshing addresses
 tasks: set[asyncio.Task] = set()
 llm: ChatClient | OllamaClient | None = None
 decider: Decider | None = None
@@ -180,7 +181,7 @@ async def on_unexpected(request: Request, exc: Exception):
 def prune(force: bool = False) -> None:
     """Unload idle jobs from memory; on startup also delete frame folders no session owns."""
     now = time.time()
-    for job_id in [j for j, job in jobs.items() if now - job.created > JOB_TTL and not job.running]:
+    for job_id in [j for j, job in jobs.items() if now - job.created > JOB_TTL and j not in media_retrying and not busy(job)]:
         jobs.pop(job_id)
     if force and DATA_DIR.exists():
         saved = store.ids()
@@ -411,6 +412,10 @@ def own_job(job_id: str) -> FrameJob:
     return job
 
 
+def vision_enabled() -> bool:
+    return all_settings().get("VISION_MODE", "same").strip().lower() != "off"
+
+
 def get_llm() -> ChatClient | OllamaClient | VisionRouter:
     """Created on first use so a missing key only affects questions, not link parsing."""
     global llm
@@ -479,7 +484,7 @@ async def health(request: Request, deep: int = 0):
     if visitors.enabled():
         platforms = [p for p in platforms if p in visitors.platforms()]
     return {"ok": True, "version": VERSION, "platforms": platforms, "ffmpeg": bool(shutil.which("ffmpeg")),
-            "model": model, "vision": all_settings().get("VISION_MODE", "same").strip().lower() != "off",
+            "model": model, "vision": vision_enabled(),
             "public": visitors.enabled(), **(member_service.status() if visitors.enabled() else {})}
 
 
@@ -781,9 +786,19 @@ async def job_frame(job_id: str, index: int, detail: bool = False):
 async def retry_missing(job_id: str):
     """Sample the missing frames again (trial-limited ones excluded); a failed transcript or on-screen text pass is redone too."""
     job = own_job(job_id)
-    if busy(job):
-        raise HTTPException(409, "仍在抓取中，请稍后再试")
+    if job_id in media_retrying:
+        raise HTTPException(409, "正在准备重试，请稍候")
+    media_retrying.add(job_id)
+    try:
+        return await _retry_media(job)
+    finally:
+        media_retrying.discard(job_id)
+
+
+async def _retry_media(job: FrameJob) -> dict:
     if images.is_images(job.video):  # pictures: fetch the missing ones again, then read their text
+        if busy(job):
+            raise HTTPException(409, "仍在读取图片，请稍后再试")
         since = len(job.events)
         indexes = await job.retry_missing()
 
@@ -797,6 +812,14 @@ async def retry_missing(job_id: str):
         job.screentext.status = "running"
         spawn(again())
         return {"retrying": len(indexes), "transcript": False, "screentext": True, "since": since}
+    redo_frames = not (job.running or job.filling) and any(
+        slot.status == "missing" and slot.reason != "trial" for slot in job.slots)
+    redo_transcript = job.transcript.status in {"failed", "unavailable"}
+    redo_screen = job.screentext.status == "failed" and sampling.saved(job.video).get("ocr_fps") != 0
+    if not (redo_frames or redo_transcript or redo_screen):
+        if busy(job):
+            raise HTTPException(409, "仍在抓取中，请稍后再试")
+        return {"retrying": 0, "transcript": False, "screentext": False, "since": len(job.events)}
     if job.video.platform == LOCAL:
         kept = next((path for path in job.root.glob(f"{SOURCE}.*") if path.is_file()), None)
         if kept is None:
@@ -804,22 +827,24 @@ async def retry_missing(job_id: str):
         job.video.streams = [Stream(str(kept), {}, "local-file")]
         job.video.audio_streams = [Stream(str(kept), {}, "local-file")]
         job.restored = False
-    redo_transcript = job.transcript.status == "failed"
-    redo_screen = job.screentext.status == "failed" and sampling.saved(job.video).get("ocr_fps") != 0
-    if job.restored and (redo_transcript or redo_screen or any(s.status == "missing" and s.reason != "trial" for s in job.slots)):
+    if job.restored:
         # Rebuilt after a restart without stream addresses: resolve the link again first.
         saved_sampling = dict(sampling.saved(job.video))
-        _, job.video = await registry.resolve(job.video.canonical_url, job.video.part)
+        resolver, job.video = await registry.resolve(job.video.canonical_url, job.video.part)
+        if resolver is not None:
+            job.resolver = resolver
         if saved_sampling:
             job.video.extra["sampling"] = saved_sampling
         job.restored = False
     since = len(job.events)
-    indexes = await job.retry_missing()
-    # Claimed before the tasks start, so an event stream opened right away stays open for them.
+    indexes = await job.retry_missing() if redo_frames else []
+    # Publish the replacement state immediately so an SSE reader does not display the old error.
     if redo_transcript:
-        job.transcript.status = "running"
+        job.transcript.status, job.transcript.message = "running", "正在重试语音转写"
+        job.emit({"type": "transcript", **job.transcript.summary()})
     if redo_screen:
-        job.screentext.status = "running"
+        job.screentext.status, job.screentext.message = "running", "正在重试画面文字识别"
+        job.emit({"type": "screentext", **job.screentext.summary()})
     if indexes:
         job.running = True
         spawn(sample(job, indexes))
@@ -968,7 +993,7 @@ async def build_steps(job_id: str):
 
     steps_building.add(job.id)
     try:
-        record = await steps.build(job, complete, sharp=AgentTools(job).sharp)
+        record = await steps.build(job, complete, sharp=AgentTools(job).sharp, visual=vision_enabled())
     except LLMError as err:
         raise HTTPException(502, f"整理步骤失败：{err.message}") from err
     finally:
@@ -1013,7 +1038,7 @@ async def build_steps_review(job_id: str):
 
     reviewing.add(job.id)
     try:
-        record = await steps_review.build(job, cards["steps"], complete)
+        record = await steps_review.build(job, cards["steps"], complete, visual=vision_enabled())
     except LLMError as err:
         raise HTTPException(502, f"检查步骤失败：{err.message}") from err
     finally:
@@ -1067,7 +1092,7 @@ async def start_steps_auto(job_id: str):
     async def build(j):
         steps_building.add(j.id)
         try:
-            record = await steps.build(j, complete, sharp=AgentTools(j).sharp)
+            record = await steps.build(j, complete, sharp=AgentTools(j).sharp, visual=vision_enabled())
         finally:
             steps_building.discard(j.id)
         log.event("steps", job_id=j.id, status=record["status"], count=len(record["steps"]), auto=True)
@@ -1076,7 +1101,7 @@ async def start_steps_auto(job_id: str):
     async def review(j, cards_):
         reviewing.add(j.id)
         try:
-            record = await steps_review.build(j, cards_, lambda m: complete(m, 2000))
+            record = await steps_review.build(j, cards_, lambda m: complete(m, 2000), visual=vision_enabled())
         finally:
             reviewing.discard(j.id)
         log.event("steps.review", job_id=j.id, status=record["status"], issues=len(record["issues"]), auto=True)
@@ -1237,7 +1262,7 @@ async def build_compare(body: CompareRequest):
 
     try:
         for j in missing:
-            await steps.build(j, complete, sharp=AgentTools(j).sharp)
+            await steps.build(j, complete, sharp=AgentTools(j).sharp, visual=vision_enabled())
         cards = [steps.load(j.root) or {} for j in jobs]
         empty = [j.video.title for j, c in zip(jobs, cards) if c.get("status") != "done" or c.get("kind") == "content"]
         if empty and len(jobs) - len(empty) < 2:
@@ -1653,7 +1678,7 @@ async def agent_run(body: AgentRequest):
                 return
             session_id = root_id
         answering_sessions[run_id] = session_id
-        if body.images and all_settings().get("VISION_MODE", "same").strip().lower() == "off":
+        if body.images and not vision_enabled():
             yield sse({"type": "run.error", "run_id": run_id, "code": "vision_off",
                        "message": "仅文字模式无法分析截图，请在设置中启用视觉模型"})
             return
@@ -1983,7 +2008,8 @@ async def delete_session(session_id: str):
     if store.conversation_id(session_id) != session_id:
         raise HTTPException(409, "这是会话中的视频，请从会话管理")
     source_ids = [session_id, *store.children(session_id)]
-    if any(busy(get_job(i)) for i in source_ids) or any(i in source_ids for i in answering_sessions.values()):
+    if (any(i in media_retrying or busy(get_job(i)) for i in source_ids)
+            or any(i in source_ids for i in answering_sessions.values())):
         raise HTTPException(409, "仍在抓取或回答中，请稍后再删除")
     store.delete(session_id)
     for source_id in source_ids:

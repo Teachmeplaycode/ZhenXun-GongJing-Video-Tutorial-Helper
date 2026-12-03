@@ -8,13 +8,13 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from modules.transcript import asr, qwen_asr, task
+from modules.transcript import asr, cloud, qwen_asr, task, timing
 
 
 def write_wav(path, seconds):
     with wave.open(str(path), "wb") as wav:
         wav.setparams((1, 2, qwen_asr.RATE, 0, "NONE", "not compressed"))
-        wav.writeframes(b"\0\0" * (qwen_asr.RATE * seconds))
+        wav.writeframes(b"\x01\0" * (qwen_asr.RATE * seconds))
     return path
 
 
@@ -189,3 +189,97 @@ def test_no_speech_is_valid_but_missing_credentials_are_retryable(tmp_path, monk
     asyncio.run(task.run_transcript(job))
     assert job.transcript.status == "failed"
     assert events[-1]["message"] == qwen_asr.MISSING_KEY
+
+
+def test_exact_silence_is_skipped_without_discarding_the_following_speech(tmp_path, monkeypatch):
+    wav = tmp_path / "silent-then-speech.wav"
+    with wave.open(str(wav), "wb") as audio:
+        audio.setparams((1, 2, qwen_asr.RATE, 0, "NONE", "not compressed"))
+        audio.writeframes(b"\0\0" * qwen_asr.RATE + b"\x01\0" * qwen_asr.RATE)
+    monkeypatch.setattr(cloud, "CHUNK_SECONDS", 1)
+    monkeypatch.setattr(qwen_asr.spend, "record", lambda *_: None)
+    sent = []
+    stages = {}
+
+    def reply(request):
+        audio_data = json.loads(request.content)["input"]["messages"][0]["content"][0]["input_audio"]["data"]
+        with wave.open(io.BytesIO(base64.b64decode(audio_data.split(",", 1)[1]))) as chunk:
+            silent = not any(chunk.readframes(chunk.getnframes()))
+        sent.append(silent)
+        if silent:
+            return httpx.Response(400, text="a provider rejected this all-zero PCM chunk")
+        return stream(output(sentence(1, 180, 750, "打开 Blender。")))
+
+    token = timing.STAGES.set(stages)
+    try:
+        segments = asyncio.run(qwen_asr.transcribe(
+            wav, config={"QWEN_ASR_API_KEY": "fixture-only"}, transport=httpx.MockTransport(reply),
+        ))
+    finally:
+        timing.STAGES.reset(token)
+    assert sent == [False]
+    assert segments == [{"start": 1.18, "end": 1.75, "text": "打开 Blender。"}]
+    assert stages["qwen_silent_chunks"] == 1
+
+
+@pytest.mark.parametrize("failure", [408, 429, 503, "connect"])
+def test_transient_provider_failure_retries_the_same_chunk_once(tmp_path, monkeypatch, failure):
+    wav = write_wav(tmp_path / "short.wav", 1)
+    calls, charges, delays = [], [], []
+
+    async def delay(seconds):
+        delays.append(seconds)
+
+    monkeypatch.setattr(qwen_asr.asyncio, "sleep", delay)
+    monkeypatch.setattr(qwen_asr.spend, "record", lambda *args: charges.append(args))
+
+    def reply(request):
+        calls.append(request.content)
+        if len(calls) == 1:
+            if failure == "connect":
+                raise httpx.ConnectError("connection refused", request=request)
+            return httpx.Response(failure, headers={"Retry-After": "2"}, text="do not echo this body")
+        return stream(output(sentence(1, 100, 700, "成功。"), {"input_tokens": 100, "output_tokens": 10}))
+
+    result = asyncio.run(qwen_asr.transcribe(
+        wav, config={"QWEN_ASR_API_KEY": "fixture-only"}, transport=httpx.MockTransport(reply),
+    ))
+    assert result == [{"start": 0.1, "end": 0.7, "text": "成功。"}]
+    assert len(calls) == 2 and calls[0] == calls[1]
+    assert len(charges) == len(delays) == 1
+    if failure != "connect":
+        assert delays == [2]
+
+
+@pytest.mark.parametrize(("failure", "headers", "calls_expected", "hint"), [
+    (400, {}, 1, "检查模型和语种"),
+    (401, {}, 1, "鉴权失败"),
+    (429, {"Retry-After": "60"}, 1, "请求受限"),
+    (503, {}, 2, "HTTP 503"),
+])
+def test_permanent_rejection_and_retry_budget_keep_the_chunk_failure_actionable(
+        tmp_path, monkeypatch, failure, headers, calls_expected, hint):
+    wav = write_wav(tmp_path / "short.wav", 1)
+    calls, stages = [], {}
+
+    async def no_delay(_seconds):
+        pass
+
+    monkeypatch.setattr(qwen_asr.asyncio, "sleep", no_delay)
+
+    def reply(request):
+        calls.append(request)
+        return httpx.Response(failure, headers=headers, text="private provider payload")
+
+    token = timing.STAGES.set(stages)
+    try:
+        with pytest.raises(qwen_asr.QwenASRError, match=hint) as exc:
+            asyncio.run(qwen_asr.transcribe(
+                wav, config={"QWEN_ASR_API_KEY": "fixture-only"}, transport=httpx.MockTransport(reply),
+            ))
+    finally:
+        timing.STAGES.reset(token)
+    assert "private provider payload" not in str(exc.value)
+    assert len(calls) == calls_expected
+    assert stages["qwen_http_status"] == failure
+    assert stages["qwen_failed_chunk_offset_s"] == 0

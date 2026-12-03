@@ -7,21 +7,19 @@ summary}], "message": "..."}.
 """
 from __future__ import annotations
 
-import base64
 import json
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
-from functools import lru_cache
 from pathlib import Path
 
 from . import split
+from ..frames.preview import picture_data
 
 FILE = "chapters.json"
 MAX_TITLE = 20
 MAX_SUMMARY = 60
 PICTURES_PER_CHAPTER = 2
 MAX_PICTURES = 30
-PICTURE_WIDTH = 640
 MAX_CHAPTER_TEXT = 200
 TEXT_FOR_ONE_PICTURE = 80  # enough non-whitespace text to support a summary; still keep a visual check
 # pending · running · done · empty (nothing to split) · unavailable · failed
@@ -127,30 +125,6 @@ class ChapterInputs:
         return sum(len(frames) for frames in self.pictures.values())
 
 
-@lru_cache(maxsize=128)
-def _picture_data(path: Path, size: int, modified: int) -> tuple[str, int, int] | None:
-    """Bounded encoded-preview cache; size/mtime invalidate it without decoding on each UI poll."""
-    import cv2
-    import numpy as np
-
-    try:
-        data = path.read_bytes()
-        frame = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
-        if frame is None:
-            return None
-        height, width = frame.shape[:2]
-        if width > PICTURE_WIDTH:
-            height, width = max(1, round(height * PICTURE_WIDTH / width)), PICTURE_WIDTH
-            frame = cv2.resize(frame, (width, height), interpolation=cv2.INTER_AREA)
-            ok, encoded = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
-            if not ok:
-                return None
-            data = encoded.tobytes()
-        return "data:image/jpeg;base64," + base64.b64encode(data).decode("ascii"), width, height
-    except (OSError, ValueError, cv2.error):
-        return None
-
-
 def _chapter_pictures(chunks: list[tuple[int, float, float, str]], pictures: Iterable[tuple[float, Path]]) -> tuple[dict, list]:
     """Keep a midpoint image with substantial text, otherwise two spread-out visual samples."""
     available = sorted((float(timestamp), Path(path)) for timestamp, path in pictures)
@@ -172,7 +146,7 @@ def _chapter_pictures(chunks: list[tuple[int, float, float, str]], pictures: Ite
                     stat = path.stat()
                 except OSError:
                     continue
-                picture = _picture_data(path, stat.st_size, stat.st_mtime_ns)
+                picture = picture_data(path, stat.st_size, stat.st_mtime_ns)
                 if picture is not None:
                     url, width, height = picture
                     frames.append((timestamp, url))

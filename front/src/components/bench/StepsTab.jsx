@@ -84,7 +84,7 @@ function Progress({ run }) {
       <span className="caption muted">
         {run.stage === 'queued'
           ? `${waiting.length ? `${waiting.join('、')}还在进行，` : ''}读完后自动开始，不用刷新，切到别处也会继续。`
-          : run.stage === 'steps' ? '读整段语音和画面文字，一直整理到视频结尾，再在每一步的画面上找要点的控件。'
+          : run.stage === 'steps' ? '读取关键帧及可用的语音、画面文字，一直整理到视频结尾，再在每一步的画面上找要点的控件。'
             : '对照视频检查有没有漏掉的步骤、缺的参数。'}
       </span>
     </div>
@@ -188,10 +188,11 @@ export default function StepsTab({ video, onSeek = null, onStuck = null, onBusy 
               ) : null}
             </MoreMenu>
           </header>
+          {state.material?.frames > 0 ? <p className="caption muted steps-tab__note">根据关键帧整理，仅列画面可确认的内容。</p> : null}
           {reading ? <div className="steps-tab__working"><Working label="正在读评论区和弹幕" hint="读热门评论和弹幕，对到每一步上，一般 20–40 秒。" /></div> : null}
-          {busy ? <div className="steps-tab__working"><Working label="正在重新整理步骤" hint="读整段语音和画面文字，一直整理到视频结尾，长视频要一两分钟。" /></div> : null}
+          {busy ? <div className="steps-tab__working"><Working label="正在重新整理步骤" hint="读取关键帧及可用的语音、画面文字，一直整理到视频结尾，长视频要一两分钟。" /></div> : null}
           {!busy && RUNNING.has(run?.stage) ? <Progress run={run} /> : null}
-          {run?.rebuilt && run.stage === 'done' ? <p className="caption muted steps-tab__note">视频的画面文字后来才读完，步骤已按完整材料重新整理。</p> : null}
+          {run?.rebuilt && run.stage === 'done' ? <p className="caption muted steps-tab__note">新素材就绪，步骤已重新整理。</p> : null}
           {!content && (voices?.status === 'done' || voices?.status === 'empty') ? (
             <div className="steps-tab__voices"><span className="caption muted">{voices.message}</span></div>
           ) : null}
@@ -232,7 +233,7 @@ export default function StepsTab({ video, onSeek = null, onStuck = null, onBusy 
       ) : (
         RUNNING.has(run?.stage) ? <Progress run={run} /> : busy ? (
           <div className="steps-tab__working">
-            <Working label="正在整理步骤" hint="读整段语音和画面文字，从开头到结尾按顺序列出每一步。一般 10–60 秒，视频越长越久；切到别的页也会继续。" />
+            <Working label="正在整理步骤" hint="读取关键帧及可用的语音、画面文字，从开头到结尾按顺序列出每一步。一般 10–60 秒，视频越长越久；切到别的页也会继续。" />
           </div>
         ) : <div className="bench__idle">
           <IconFilm size={28} />

@@ -112,6 +112,7 @@ async function linkRequest(path, init = {}) {
     const err = new Error(errorText(body) || (response.status >= 500 ? '解析服务未启动或暂时不可用' : `请求失败（HTTP ${response.status}）`))
     err.code = errorCode(body)
     err.status = response.status
+    err.retryable = body?.retryable ?? body?.detail?.retryable
     throw err
   }
   return body
