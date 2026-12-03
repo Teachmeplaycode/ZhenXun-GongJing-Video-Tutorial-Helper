@@ -533,7 +533,7 @@ export default function App() {
     const v = job.video
     const screentext = visibleScreentext(job.screentext, includeScreentext)
     return {
-      id: job.job_id, url: job.url || v.canonical_url, title: v.title || v.video_id, kind: v.kind || 'video',
+      id: job.job_id, video_id: v.video_id, url: job.url || v.canonical_url, title: v.title || v.video_id, kind: v.kind || 'video',
       duration: v.duration, platform: v.platform, ocrMode: v.ocr_mode,
       status: job.running || pendingEvidence(job.transcript) || pendingEvidence(screentext) ? 'reading' : 'done',
       framesDone: !job.running, ok: job.coverage?.ok ?? 0, missing: job.coverage?.missing ?? 0, total: job.slots.length,

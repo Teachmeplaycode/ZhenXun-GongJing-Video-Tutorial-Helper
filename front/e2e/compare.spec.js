@@ -1,7 +1,7 @@
 // Tutorials side by side (backend modules/compare.py): pick another session, rows of the same
 // operation; this video's time seeks here, another's opens that session.
 import { test, expect } from '@playwright/test'
-import { MockApi, openBench } from './mock-api.js'
+import { MockApi, openBench, video } from './mock-api.js'
 
 const LINK = 'https://www.bilibili.com/video/BV1TEST00001'
 
@@ -93,6 +93,28 @@ test('compare: a related Bilibili tutorial is imported in the background and tic
   await expect(tab.locator('.compare-pick', { hasText: '相关教程一' }).locator('input')).toBeChecked({ timeout: 15_000 })
   await expect(tab.locator('.related__item').getByRole('button', { name: '已导入，勾上' })).toBeVisible()
   await expect(tab.getByRole('button', { name: '对照这 2 个教程' })).toBeEnabled()
+})
+
+test('compare: a recommendation matches a source imported by Bilibili short link', async ({ page }) => {
+  const mock = new MockApi(page)
+  const canonical = 'https://www.bilibili.com/video/BV1REL000001/'
+  const title = '短链接教程'
+  mock.addSession('primary', { title: '已有会话' })
+  mock.sourceJobs.set('related', { sessionId: 'primary', order: 1, snapshot: {
+    ...mock.snapshot('related', { done: true, v: video({ title, canonical_url: canonical, video_id: 'BV1REL000001' }) }),
+    url: 'https://b23.tv/short123',
+  } })
+  mock.related = [{ url: canonical, title, imported: true, views: 0 }]
+  await mock.install()
+  await page.goto('/')
+  await page.locator('.btn--history').click()
+  await page.locator('.history .session-item__open', { hasText: '已有会话' }).click()
+  await openBench(page, '对照')
+  const tab = page.locator('.compare-tab')
+  const pick = tab.getByRole('checkbox', { name: title, exact: true })
+  await expect(pick).not.toBeChecked()
+  await tab.getByRole('button', { name: '已导入，勾上' }).click()
+  await expect(pick).toBeChecked()
 })
 
 test('home import: more than five links are refused before importing', async ({ page }) => {
