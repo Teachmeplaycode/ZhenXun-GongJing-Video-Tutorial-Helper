@@ -1,5 +1,6 @@
 import React from 'react'
 import { MathFormula } from '../components/MathText'
+import { CLOCK_STAMP, toSeconds } from './format.js'
 import { splitMath } from './math'
 
 // A small Markdown subset rendered straight to React elements (never HTML strings): paragraphs,
@@ -8,14 +9,13 @@ import { splitMath } from './math'
 // [04:34] or 06:10 become buttons that point the timeline at that moment. Partial input from a
 // stream renders fine: an unclosed marker simply shows as text until its closing half arrives.
 
-const TIME = /\[?(\d{1,2}:\d{2}(?::\d{2})?)\]?/
 const INLINE = new RegExp(
   [
     '`([^`]+)`', // 1 code
     '\\*\\*([^*]+)\\*\\*', // 2 bold
     '(?<![*\\w])\\*([^*\\s][^*]*?)\\*(?![*\\w])', // 3 italic
     '(https?://[^\\s<>()（）\\[\\]，。；、"\'“”]+)', // 4 link — before times, which URLs can contain
-    `(?<![\\d:])${TIME.source}(?![\\d:])`, // 5 time
+    `(?<![\\d:])\\[?${CLOCK_STAMP.source}\\]?(?!\\d|\\.\\d|:\\d)`, // 5 time
     '第\\s*(\\d{1,3})\\s*张', // 6 a picture of a picture set
     // 7, 8 a typed citation (backend modules/agent/evidence.py): [画面 01:19] [原声 01:13-01:24]
     // [画面文字 01:26] [资料 https://…] [知识] [推断]. It starts at its "[", before any time or link inside it.
@@ -35,8 +35,6 @@ const shortUrl = (url) => {
 }
 const LIST = /^(\s*)([-*+•]|\d+[.)])\s+(.*)$/
 const HEADING = /^(#{1,6})\s+(.*)$/
-
-export const toSeconds = (stamp) => stamp.split(':').reduce((acc, n) => acc * 60 + Number(n), 0)
 
 function inline(text, ctx, keyBase) {
   const protectedText = splitMath(text).map((part) => {
@@ -112,7 +110,7 @@ function Evidence({ kind, rest, marker, ctx }) {
     if (failed || !url) return <span className={cls} title={`该结论缺少可核对的资料：${check?.reason || '没有给出链接'}`}>资料{url ? ` · ${shortUrl(url)}` : ''}</span>
     return <a className={cls} href={url} target="_blank" rel="noreferrer" title={`外部资料（不是视频内容）：${url}`}>资料 · {shortUrl(url)}</a>
   }
-  const stamp = rest.match(TIME_IN)
+  const stamp = rest.match(CLOCK_STAMP)
   const seconds = stamp ? toSeconds(stamp[1]) : null
   const label = `${kind} ${rest}`.trim()
   if (failed || seconds == null || !ctx.onTime || seconds > (ctx.duration ?? Infinity) + 1) {
@@ -124,8 +122,6 @@ function Evidence({ kind, rest, marker, ctx }) {
     </button>
   )
 }
-const TIME_IN = /(\d{1,2}:\d{2}(?::\d{2})?)/
-
 // Lines → blocks: { kind: 'p' | 'h' | 'li' | 'code' | 'table' | 'quote' | 'hr', ... }. Consecutive plain lines form one paragraph.
 const FENCE = /^\s*```\s*([\w+-]*)\s*$/
 const ROW = /^\s*\|(.*)\|\s*$/
@@ -178,8 +174,9 @@ function blocks(text) {
       result.push({ kind: 'hr' })
     } else if (/^\s*>\s?/.test(line)) {
       const quoted = line.replace(/^\s*>\s?/, '')
+      const prevLineIsQuote = i > 0 && /^\s*>\s?/.test(lines[i - 1])
       const last = result[result.length - 1]
-      if (last?.kind === 'quote' && !para) last.lines.push(quoted)
+      if (last?.kind === 'quote' && prevLineIsQuote) last.lines.push(quoted)
       else result.push({ kind: 'quote', lines: [quoted] })
       para = null
     } else if (heading) {
@@ -217,6 +214,26 @@ export function renderMarkdown(text, { onTime = null, duration = null, tail = nu
     }
     if (b.kind === 'hr') return <hr key={key} className="md-hr" />
     if (b.kind === 'quote') {
+      const cotHead = (b.lines[0] || '').match(/^\*\*\[([^\]]*(?:边看边想|边看边记|收尾推导|第一遍印象串联|POHUR\s*置信早停|复盘对照)[^\]]*)\]\*\*\s*(.*)$/)
+      const isMetaOnlyCot = !cotHead && /^\*\*(?:当前印象|待确认盲点)\*\*[：:]/.test(b.lines[0] || '')
+      if (cotHead || isMetaOnlyCot) {
+        const badgeLabel = cotHead ? cotHead[1] : '当前状态更新'
+        const firstBody = cotHead ? cotHead[2] : ''
+        const restLines = cotHead ? b.lines.slice(1) : b.lines
+        const cotKind = /早停/.test(badgeLabel) ? 'early-stop' : /复盘对照/.test(badgeLabel) ? 'review' : 'watch'
+        return (
+          <blockquote key={key} className="md-quote md-quote--cot" data-cot-kind={cotKind}>
+            <div className="md-cot__head">
+              <span className="md-cot__badge mono-sm">{inline(badgeLabel, ctx, `${key}-badge`)}</span>
+              {firstBody ? <span className="md-cot__lead">{inline(firstBody, ctx, `${key}-lead`)}</span> : null}
+            </div>
+            {restLines.map((l, j) => (
+              <div key={j} className="md-cot__sub">{inline(l, ctx, `${key}-sub-${j}`)}</div>
+            ))}
+            {end}
+          </blockquote>
+        )
+      }
       return <blockquote key={key} className="md-quote">{b.lines.map((l, j) => <React.Fragment key={j}>{j ? <br /> : null}{inline(l, ctx, `${key}-${j}`)}</React.Fragment>)}{end}</blockquote>
     }
     if (b.kind === 'table') {

@@ -2,11 +2,13 @@ import { test, expect } from '@playwright/test'
 import { MockApi, video } from './mock-api.js'
 
 const LINK = 'https://www.bilibili.com/video/BV1TEST00001'
+const SECOND_LINK = 'https://www.bilibili.com/video/BV1TEST00002'
 
 // App wiring only: the real worker RPC is preserved; model accuracy has its own tests.
-async function setup(page, { mode = 'local', screen = 'running', resume = false } = {}) {
-  await page.addInitScript(() => {
+async function setup(page, { mode = 'local', screen = 'running', resume = false, enabled = true, multiple = false } = {}) {
+  await page.addInitScript(({ enabled, mode }) => {
     localStorage.setItem('zhenxun.guide.v1', '1')
+    if (enabled) localStorage.setItem('import.sampling', JSON.stringify({ ocr_fps: '1', ocr_mode: mode }))
     window.ocrWorkerCalls = []
     window.ocrWorkerTerminations = 0
     const NativeWorker = window.Worker
@@ -33,7 +35,7 @@ async function setup(page, { mode = 'local', screen = 'running', resume = false 
       }
       return originalFetch(input, options)
     }
-  })
+  }, { enabled, mode })
   const mock = new MockApi(page)
   const v = video(mode ? { ocr_mode: mode } : {})
   const snapshot = (job = 'job1', done = false) => ({
@@ -45,7 +47,10 @@ async function setup(page, { mode = 'local', screen = 'running', resume = false 
     mock.sessions[0].detail = { ...snapshot('resume1', true), task: '', messages: [] }
   }
   await mock.install()
-  await page.route('**/api/link-jobs', (route) => route.fulfill({ json: snapshot() }))
+  await page.route('**/api/link-jobs', (route) => {
+    const id = route.request().postDataJSON().url === SECOND_LINK ? 'job2' : 'job1'
+    return route.fulfill({ json: snapshot(id) })
+  })
   const requests = []
   await page.route('**/api/link-jobs/*/ocr/**', (route) => {
     const request = route.request()
@@ -65,7 +70,7 @@ async function setup(page, { mode = 'local', screen = 'running', resume = false 
     await page.locator('.history .session-item', { hasText: '继续识别的会话' }).locator('.session-item__open').click()
     await expect(page.locator('.composer__input')).toBeVisible()
   } else {
-    await page.locator('.import-control__link').fill(LINK)
+    await page.locator('.import-control__link').fill(multiple ? `${LINK}\n${SECOND_LINK}` : LINK)
     await page.locator('.import-control__submit').click()
   }
   return { mock, requests }
@@ -95,20 +100,48 @@ for (const mode of ['local', 'hybrid']) {
     expect(requests.find((item) => item.path.endsWith('/claim')).body.client_id).toBeTruthy()
   })
 }
-for (const entry of [{ mode: 'server', screen: 'running', label: 'server' }, { mode: null, screen: 'running', label: 'legacy' }, { mode: 'local', screen: 'done', label: 'completed' }]) {
+for (const entry of [
+  { mode: 'hybrid', enabled: false, label: 'default off even with an older hybrid response' },
+  { mode: 'hybrid', enabled: false, screen: 'disabled', label: 'disabled' },
+  { mode: 'server', screen: 'running', label: 'server' },
+  { mode: null, screen: 'running', label: 'legacy' },
+  { mode: 'local', screen: 'done', label: 'completed' },
+]) {
   test(`OCR lifecycle: ${entry.label} does not initialise a browser model`, async ({ page }) => {
     const { requests } = await setup(page, entry)
-    await emit(page, readyEvents())
+    const events = readyEvents()
+    if (entry.enabled === false) events.push({ type: 'screentext', status: 'running', message: '识别画面文字', count: 0 })
+    await emit(page, events, 0, true)
     await expect(page.locator('.composer__input')).toBeVisible()
+    if (entry.enabled === false) {
+      await expect(page.locator('.import-activity__source[data-status="done"]')).toBeVisible()
+      await expect(page.locator('.import-activity__source')).not.toContainText('画面文字')
+      await expect(page.locator('.composer__scope')).not.toHaveAttribute('title', /字幕/)
+    }
     await page.waitForTimeout(250)
     expect(await calls(page, 'construct')).toBe(0)
     expect(requests).toEqual([])
   })
 }
+test('OCR lifecycle: unavailable OCR does not launch a worker for either imported source', async ({ page }) => {
+  const { requests } = await setup(page, { mode: 'hybrid', screen: 'unavailable', multiple: true })
+  await emit(page, readyEvents(), 0, true)
+  await emit(page, readyEvents(), 1, true)
+  await expect(page.locator('.composer__input')).toBeVisible()
+  expect(await calls(page, 'construct')).toBe(0)
+  expect(requests).toEqual([])
+})
+
 test('OCR lifecycle: reopening an unfinished saved local session resumes the browser worker', async ({ page }) => {
   const { requests } = await setup(page, { mode: 'local', resume: true })
   await expect.poll(() => calls(page, 'detect')).toBe(1)
   expect(requests.find((item) => item.path.endsWith('/claim')).path).toContain('/resume1/')
+})
+test('OCR lifecycle: reopening a saved video with OCR disabled hides the screen-text stage', async ({ page }) => {
+  const { requests } = await setup(page, { mode: 'local', screen: 'disabled', resume: true })
+  await expect(page.locator('.composer__scope')).not.toHaveAttribute('title', /字幕/)
+  expect(await calls(page, 'construct')).toBe(0)
+  expect(requests).toEqual([])
 })
 test('OCR lifecycle: retrying failed text reactivates browser processing', async ({ page }) => {
   const { requests } = await setup(page, { mode: 'local', screen: 'failed' })

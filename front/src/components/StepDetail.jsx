@@ -228,12 +228,14 @@ function Motion({ d, onSeek }) {
   return (
     <div className="viz-motion">
       <p data-row><span className="mono-sm muted">镜头</span> {d.camera}</p>
+      {d.camera_calibration ? <p className="mono-sm muted" data-row>运镜校准：{d.camera_calibration}</p> : null}
       {(d.camera_detail || []).map((line) => <p key={line} className="mono-sm muted" data-row>{line}</p>)}
       <p data-row>
         <span className="mono-sm muted">运动强度</span>{' '}
         <span className="viz-motion__bars mono-sm" aria-label="运动强度随时间变化">{(d.energy || []).map((v) => BARS[Math.min(7, Math.floor(v * 7.999))]).join('')}</span>
         {d.period ? <span className="mono-sm muted"> · 周期约 {d.period} 秒</span> : null}
       </p>
+      {d.count_calibration ? <p className="mono-sm" data-row>校准次数估计：{d.count_calibration}</p> : null}
       {d.peaks?.length ? (
         <div className="viz-times" data-row>
           <span className="mono-sm muted">峰值：</span>
@@ -358,19 +360,19 @@ function Browse({ d }) {
   )
 }
 
-// A closer look (补看): the frames read on demand, each one enlargeable.
-function ViewFrames({ d, onSeek }) {
+// A closer look (补看 / 顺序观看 / 定格 / 局部放大): the frames read on demand, each one enlargeable.
+function ViewFrames({ d, onSeek, tag = '补看' }) {
   const [zoom, setZoom] = useState(null)
-  const secs = d.secs || []
+  const secs = d.secs?.length ? d.secs : (d.timestamp != null ? [d.timestamp] : [])
   return (
     <div className="viz-view" data-row>
       <ol className="viz-replay__strip viz-view__strip">
         {d.frames.map((src, i) => (
           <li key={src}>
             <button type="button" onClick={(event) => setZoom({ at: i, entranceOrigin: captureWindowOrigin(event.currentTarget) })}
-              aria-label={`放大 ${fine(secs[i] ?? 0)}`}>
+              aria-label={`放大 ${fine(secs[i] ?? d.start ?? 0)}`}>
               <img src={apiUrl(src)} alt="" loading="lazy" />
-              <span className="mono-sm">{fine(secs[i] ?? 0)}</span>
+              <span className="mono-sm">{fine(secs[i] ?? d.start ?? 0)}</span>
             </button>
           </li>
         ))}
@@ -378,7 +380,7 @@ function ViewFrames({ d, onSeek }) {
       {zoom ? (
         <FrameLightbox
           entranceOrigin={zoom.entranceOrigin}
-          items={d.frames.map((src, i) => ({ src: apiUrl(src), time: secs[i] ?? 0, tag: '补看', kind: 'view' }))}
+          items={d.frames.map((src, i) => ({ src: apiUrl(src), time: secs[i] ?? d.start ?? 0, tag, kind: 'view' }))}
           at={zoom.at} onAt={(at) => setZoom((current) => ({ ...current, at }))} onClose={() => setZoom(null)} onSeek={onSeek}
         />
       ) : null}
@@ -386,13 +388,63 @@ function ViewFrames({ d, onSeek }) {
   )
 }
 
+function ScoutCandidates({ d, onSeek }) {
+  const candidates = d.candidates || []
+  if (!candidates.length) return <p className="mono-sm muted" data-row>未检索到匹配的时间锚点（消耗 0 帧）</p>
+  return (
+    <div className="viz-scout">
+      <ol className="viz-hits">
+        {candidates.map((c, i) => (
+          <li key={i} data-row>
+            <button type="button" className="ts-chip" onClick={() => onSeek?.(c.start)}>
+              {c.end && c.end > c.start ? `${clock(c.start)}–${clock(c.end)}` : clock(c.start)}
+            </button>
+            <div className="viz-scout__body">
+              <div className="viz-scout__meta mono-sm muted">
+                {c.score != null ? <span>相关度 {c.score}</span> : null}
+                {c.chapter ? <span> · 章节：{c.chapter}</span> : null}
+                {c.near_cuts ? <span> · 邻近切镜 {c.near_cuts} 处</span> : null}
+                {c.label ? <span>{c.label}</span> : null}
+              </div>
+              {(c.snippets || []).map((s, j) => <p key={j} className="viz-scout__snippet">{s}</p>)}
+            </div>
+          </li>
+        ))}
+      </ol>
+    </div>
+  )
+}
+
+function PlayerInspect({ d, tag, onSeek }) {
+  return (
+    <div className="viz-player-inspect">
+      {d.reason ? <p className="mono-sm muted" data-row>原因：{d.reason}</p> : null}
+      {d.committed_observation ? <p className="mono-sm" data-row>归档观察：{d.committed_observation}</p> : null}
+      {d.impression ? <p className="mono-sm muted" data-row>当前印象：{d.impression}</p> : null}
+      {d.open_uncertainties?.length ? (
+        <p className="mono-sm muted" data-row>待确认盲点：{d.open_uncertainties.join('；')}</p>
+      ) : null}
+      {Array.isArray(d.bbox) && d.bbox.length === 4 ? (
+        <p className="mono-sm muted" data-row>裁剪框：[{d.bbox.map((v) => Number(v).toFixed(2)).join(', ')}]</p>
+      ) : null}
+      {d.frames?.length ? <ViewFrames d={d} onSeek={onSeek} tag={tag} /> : null}
+      {d.ocr_lines?.length ? (
+        <ul className="viz-ocr-list mono-sm">
+          {d.ocr_lines.slice(0, 10).map((line, i) => <li key={i} data-row>{line}</li>)}
+        </ul>
+      ) : null}
+    </div>
+  )
+}
+
 function Raw({ call }) {
   const params = call.input?.params
+  const fmtParam = (v) => (v == null ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v))
   return (
     <div className="viz-raw">
       {params ? (
         <dl className="tool-card__params">
-          {Object.entries(params).map(([k, v]) => <React.Fragment key={k}><dt>{k}</dt><dd>{String(v)}</dd></React.Fragment>)}
+          {Object.entries(params).map(([k, v]) => <React.Fragment key={k}><dt>{k}</dt><dd>{fmtParam(v)}</dd></React.Fragment>)}
         </dl>
       ) : null}
       {call.stdout ? <pre className="tool-card__stdout">{call.stdout}</pre> : null}
@@ -405,6 +457,8 @@ function Raw({ call }) {
 export default function StepDetail({ call, onSeek }) {
   const ref = useRef(null)
   const d = call.data || {}
+  const rewind = call.tool === 'player.rewind_slowmo'
+  const stillFrames = call.tool === 'frames.view' || (rewind && !d.fps)
   useEntrance(ref, [call.status])
   let body
   if (call.tool === 'decision.intent' && d.probabilities && Object.keys(d.probabilities).length) {
@@ -423,10 +477,20 @@ export default function StepDetail({ call, onSeek }) {
     body = <Results results={d.results} />
   } else if (call.tool === 'web.fetch' && d.url) {
     body = <PageScan d={d} />
-  } else if (call.tool === 'frames.motion' && d.camera) {
+  } else if ((call.tool === 'frames.motion' || call.tool === 'perception.calibrate') && d.camera) {
     body = <Motion d={d} onSeek={onSeek} />
-  } else if (call.tool === 'frames.replay' && d.frames) {
+  } else if (call.tool === 'perception.calibrate' && d.ocr_lines?.length) {
+    body = <PlayerInspect d={d} tag="OCR校准" onSeek={onSeek} />
+  } else if ((call.tool === 'frames.replay' || (rewind && d.fps)) && d.frames?.length) {
     body = <Replay d={d} onSeek={onSeek} />
+  } else if (call.tool === 'timeline.scout' && d.candidates) {
+    body = <ScoutCandidates d={d} onSeek={onSeek} />
+  } else if (call.tool === 'player.pause_at' && (d.frames?.length || d.ocr_lines?.length)) {
+    body = <PlayerInspect d={d} tag="暂停定格" onSeek={onSeek} />
+  } else if (call.tool === 'player.crop_zoom' && d.frames?.length) {
+    body = <PlayerInspect d={d} tag="局部放大" onSeek={onSeek} />
+  } else if ((call.tool === 'player.step_forward' || call.tool === 'player.fast_forward') && (d.frames?.length || d.committed_observation || d.reason)) {
+    body = <PlayerInspect d={d} tag={call.tool === 'player.fast_forward' ? '快进落地' : '顺序观看'} onSeek={onSeek} />
   } else if (call.tool === 'audience.comments' && d.comments) {
     body = <Comments d={d} />
   } else if (call.tool === 'audience.danmaku' && d.hits) {
@@ -437,9 +501,9 @@ export default function StepDetail({ call, onSeek }) {
     body = <Papers papers={d.papers} />
   } else if (call.tool === 'transcript.search' && d.hits) {
     body = <Hits hits={d.hits} onSeek={onSeek} />
-  } else if (call.tool === 'frames.view' && d.frames?.length) {
+  } else if (stillFrames && d.frames?.length) {
     body = <ViewFrames d={d} onSeek={onSeek} />
-  } else if (call.tool === 'frames.view' && d.times) {
+  } else if (stillFrames && d.times) {
     body = (
       <div className="viz-times" data-row>
         {d.fallback ? <span className="mono-sm muted">原视频已不可读，用的是已有关键帧：</span> : null}

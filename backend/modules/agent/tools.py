@@ -184,6 +184,10 @@ ARGS = {
     "read_chapters": (),
 }
 TRACE_NAMES = {"search_transcript": "transcript.search", "read_transcript": "transcript.read_range", "view_frames": "frames.view", "replay": "frames.replay", "measure_motion": "frames.motion",
+               "step_forward": "player.step_forward", "pause_at": "player.pause_at", "fast_forward": "player.fast_forward",
+               "scout_timeline": "timeline.scout", "rewind_and_slowmo": "player.rewind_slowmo",
+               "crop_and_zoom": "player.crop_zoom", "run_perception_calibration": "perception.calibrate",
+               "save_evidence": "evidence.save",
                "web_search": "web.search", "fetch_page": "web.fetch", "search_papers": "papers.search",
                "browse": "browser.use", "read_comments": "audience.comments", "read_danmaku": "audience.danmaku",
                "read_chapters": "chapters.read", "lookup_software": "knowledge.lookup", **skills.TRACE}

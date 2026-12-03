@@ -39,7 +39,6 @@ import sys
 import cv2
 import faster_whisper
 import httpx
-import rapidocr_onnxruntime
 
 print("Native cloud dependencies imported")
 with httpx.Client(base_url="http://127.0.0.1:8000") as client:
@@ -57,8 +56,7 @@ PY
 
 docker exec "$container" ffmpeg -nostdin -v error -y -f lavfi \
     -i 'color=c=black:s=640x360:r=12:d=5' \
-    -vf 'drawtext=font=DejaVu Sans:text=GONGJING TEST 123:fontsize=48:fontcolor=white:x=(w-tw)/2:y=(h-th)/2' \
     -c:v libx264 -pix_fmt yuv420p /tmp/ci-video.mp4
 
 docker exec -i "$container" .venv/bin/python - /tmp/ci-video.mp4 \
-    --base http://127.0.0.1:8000 --expect-text 'GONGJING TEST 123' < "$deploy_dir/../huawei/smoke.py"
+    --base http://127.0.0.1:8000 < "$deploy_dir/../huawei/smoke.py"

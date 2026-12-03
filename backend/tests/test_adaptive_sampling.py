@@ -10,12 +10,12 @@ from modules.video_source import ResolvedVideo, Stream
 def test_new_imports_default_to_a_bounded_automatic_plan():
     short = sampling.plan(None, 180)
     assert (short.preset, short.frames, short.shots) == ("auto", 48, True)
-    for seconds in (600, 1123, 3732, 7200, 36000):
+    assert short.ocr_fps == 0
+    for seconds in (600, 1123, 3732, 7200, 36000, 86400):
         plan = sampling.plan(None, seconds)
         assert plan.preset == "auto" and plan.frames == 48
         assert plan.shots is False and plan.cap == 48
-        assert 0 < plan.ocr_fps * seconds <= 300.01
-    assert sampling.plan(None, 86400).ocr_fps >= 1 / 120
+        assert plan.ocr_fps == 0
 
 
 def test_auto_custom_overrides_still_win():

@@ -1,3 +1,7 @@
+import asyncio
+import json
+from types import SimpleNamespace
+
 from modules.frames import FrameJob
 from modules.store import SessionStore
 from modules.video_source import Part, ResolvedVideo, Stream
@@ -51,3 +55,50 @@ def test_messages_and_history(tmp_path):
 
     store.delete("s1")
     assert store.messages("s1") == [] and store.list() == []
+
+
+def test_stopping_an_active_answer_closes_the_stream_and_saves_findings(tmp_path, monkeypatch):
+    import app
+    from modules.agent import active_run
+
+    job = make_job(tmp_path / "s1", ["ok"])
+    store = SessionStore(tmp_path / "db.sqlite3")
+    store.create(job, "fixture")
+    closed = False
+
+    async def fake_active(*args, **kwargs):
+        nonlocal closed
+        try:
+            yield {"type": "assistant.observation.delta", "id": "first", "delta": "已确认首段画面。"}
+        finally:
+            closed = True
+
+    monkeypatch.setenv("AGENT_MODE", "sequential")
+    monkeypatch.setenv("LLM_TOOLS", "on")
+    monkeypatch.setattr(active_run, "run_active_agent", fake_active)
+    monkeypatch.setattr(app, "find_job", lambda _: job)
+    monkeypatch.setattr(app, "mine", lambda _: True)
+    monkeypatch.setattr(app, "get_llm", lambda: SimpleNamespace(config=SimpleNamespace(tools_supported=True)))
+    monkeypatch.setattr(app, "get_decider", lambda: None)
+    monkeypatch.setattr(app, "store", store)
+    monkeypatch.setattr(app.member_service, "charge", lambda _: None)
+
+    async def stop_after_first_finding():
+        response = await app.agent_run(app.AgentRequest(video_id=job.id, question="这个视频讲什么？", history=False))
+        stream = response.body_iterator
+        try:
+            first = json.loads((await anext(stream))[5:])
+            assert first["type"] == "assistant.observation.delta"
+        finally:
+            await stream.aclose()
+        assert closed
+        assert first["run_id"] not in app.answering
+        saved = store.messages(job.id)[-1]
+        assert saved["status"] == "stopped" and saved["content"] == ""
+        assert saved["events"][0]["delta"] == "已确认首段画面。"
+        assert saved["events"][-1]["code"] == "stopped"
+
+    try:
+        asyncio.run(stop_after_first_finding())
+    finally:
+        store.close()

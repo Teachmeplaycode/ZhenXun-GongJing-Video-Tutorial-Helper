@@ -9,9 +9,10 @@ import re
 import shutil
 import time
 import uuid
-from urllib.parse import quote
-from contextlib import asynccontextmanager
+from collections.abc import Awaitable
+from contextlib import aclosing, asynccontextmanager
 from pathlib import Path
+from urllib.parse import quote
 
 import httpx
 from fastapi.exception_handlers import request_validation_exception_handler
@@ -43,7 +44,7 @@ from modules import cv_compat as cv_io, local_config
 from modules.local_config import SettingsUpdate
 from modules.llm.vision import VisionRouter, answer_client
 from modules.llm import probe as llm_probe
-from modules.screentext import ScreenText, run_screentext
+from modules.screentext import DISABLED_MESSAGE, ScreenText, run_screentext
 from modules.screentext.hybrid import ClientOCRService
 from modules.factcheck.api import create_router as create_factcheck_router
 from modules.transcript import Transcript, run_transcript
@@ -337,11 +338,11 @@ async def find_cuts(job: FrameJob) -> None:
     log.event("cuts", job_id=job.id, status=record["status"], count=len(record["cuts"]), ms=timer.ms)
 
 
-def start_sampling(job: FrameJob, spec: dict | None) -> tuple:
-    """The import's sampling plan, saved with the video; returns the frame-sampling coroutine to run."""
-    p = sampling.plan(spec, job.video.duration or 0)
-    job.video.extra["sampling"] = p.as_dict()
-    return sample_with_shots(job, p.cap) if p.shots else sample(job)
+def start_sampling(job: FrameJob, plan: sampling.Plan) -> Awaitable[None]:
+    """Save the import's plan and initialize screen-text status before exposing the job."""
+    job.video.extra["sampling"] = plan.as_dict()
+    job.screentext = ScreenText() if plan.ocr_fps else ScreenText("disabled", DISABLED_MESSAGE)
+    return sample_with_shots(job, plan.cap) if plan.shots else sample(job)
 
 
 def busy(job: FrameJob) -> bool:
@@ -544,15 +545,16 @@ async def create_link_job(body: LinkRequest):
         store.create(job, body.url, body.task, visitors.owner())
         spawn(process_images(job))
         return snapshot(job)
-    job = FrameJob(job_id, video, resolver, DATA_DIR / job_id, count=sampling.plan(body.sampling, video.duration or 0).frames)
+    plan = sampling.plan(body.sampling, video.duration or 0)
+    job = FrameJob(job_id, video, resolver, DATA_DIR / job_id, count=plan.frames)
     job.transcript = Transcript()
-    job.screentext = ScreenText()
-    frames_run = start_sampling(job, body.sampling)
+    frames_run = start_sampling(job, plan)
     jobs[job_id] = job
     store.create(job, body.url, body.task, visitors.owner())
     spawn(frames_run)
     spawn(transcribe(job))
-    spawn(read_screen(job))
+    if plan.ocr_fps:
+        spawn(read_screen(job))
     spawn(find_cuts(job))
     chapter_service.start(job)
     warm_decider()
@@ -659,16 +661,19 @@ async def upload_video(file: UploadFile = File(...), task: str = Form(""), sampl
         spec = json.loads(sampling_spec) if sampling_spec else None
     except ValueError:
         spec = None
-    job = FrameJob(job_id, video, resolver, root, count=sampling.plan(spec, video.duration or 0).frames)
+    plan = sampling.plan(spec, video.duration or 0)
+    job = FrameJob(job_id, video, resolver, root, count=plan.frames)
     job.transcript = Transcript()
-    job.screentext = ScreenText()
-    frames_run = start_sampling(job, spec)
+    frames_run = start_sampling(job, plan)
     jobs[job_id] = job
     store.create(job, f"上传：{name}", task, visitors.owner())
 
     async def process() -> None:
         try:
-            await asyncio.gather(frames_run, transcribe(job), read_screen(job), find_cuts(job))
+            work = [frames_run, transcribe(job), find_cuts(job)]
+            if plan.ocr_fps:
+                work.append(read_screen(job))
+            await asyncio.gather(*work)
             chapter_service.start(job)
         finally:
             if not KEEP_UPLOADS:
@@ -780,7 +785,7 @@ async def retry_missing(job_id: str):
         job.video.audio_streams = [Stream(str(kept), {}, "local-file")]
         job.restored = False
     redo_transcript = job.transcript.status == "failed"
-    redo_screen = job.screentext.status == "failed"
+    redo_screen = job.screentext.status == "failed" and sampling.saved(job.video).get("ocr_fps") != 0
     if job.restored and (redo_transcript or redo_screen or any(s.status == "missing" and s.reason != "trial" for s in job.slots)):
         # Rebuilt after a restart without stream addresses: resolve the link again first.
         saved_sampling = dict(sampling.saved(job.video))
@@ -874,6 +879,18 @@ async def extra_frame(job_id: str, name: str):
     path = DATA_DIR / job_id / "extra" / name
     if not path.is_file() or DATA_DIR.resolve() not in path.resolve().parents:
         raise HTTPException(404, "没有这张画面")
+    return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "max-age=86400"})
+
+
+@app.get("/api/link-jobs/{job_id}/crops/{name}")
+async def crop_frame(job_id: str, name: str):
+    """A cropped and zoomed region produced by crop_and_zoom, for the chat trace and evidence cards."""
+    get_job(job_id)
+    if not re.fullmatch(r"\d{8}-[0-9a-f]{10}\.jpg", name):
+        raise HTTPException(404, "没有这张局部放大图")
+    path = DATA_DIR / job_id / "crops" / name
+    if not path.is_file() or DATA_DIR.resolve() not in path.resolve().parents:
+        raise HTTPException(404, "没有这张局部放大图")
     return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "max-age=86400"})
 
 
@@ -1584,13 +1601,12 @@ async def agent_run(body: AgentRequest):
 
     async def stream():
         answering.add(run_id)
-        inner = answer()
         try:
-            async for chunk in inner:
-                yield chunk
+            async with aclosing(answer()) as inner:
+                async for chunk in inner:
+                    yield chunk
         finally:
             answering.discard(run_id)
-            await inner.aclose()  # a stop closes it now, so what arrived is saved (answer()'s finally)
 
     async def answer():
         job = find_job(body.video_id)
@@ -1628,29 +1644,31 @@ async def agent_run(body: AgentRequest):
         calls: dict[str, dict] = {}  # call_id → {name, start, ok, count, ms}
         final: dict = {}
         try:
-            async for event in with_evidence(run_agent(job, client, question, frames=frames, history=history, decider=get_decider(),
-                                         web=body.web, papers=body.papers, framed=framed,
-                                         images=[DATA_DIR / job.id / "attachments" / f"{i}.jpg" for i in attached],
-                                         **({"command": body.command} if body.command else {})), job, question):
-                event = {**event, "t": round(time.perf_counter() - started, 2)}
-                if event["type"] in ("assistant.message.delta", "assistant.observation.delta"):
-                    if event["type"] == "assistant.message.delta":
-                        text.append(event["delta"])
-                    if events and events[-1]["type"] == event["type"] and events[-1].get("id") == event.get("id"):
-                        events[-1] = {**events[-1], "delta": events[-1]["delta"] + event["delta"]}
+            agent_events = run_agent(job, client, question, frames=frames, history=history, decider=get_decider(),
+                                     web=body.web, papers=body.papers, framed=framed,
+                                     images=[DATA_DIR / job.id / "attachments" / f"{i}.jpg" for i in attached],
+                                     **({"command": body.command} if body.command else {}))
+            async with aclosing(with_evidence(agent_events, job, question)) as checked:
+                async for event in checked:
+                    event = {**event, "t": round(time.perf_counter() - started, 2)}
+                    if event["type"] in ("assistant.message.delta", "assistant.observation.delta"):
+                        if event["type"] == "assistant.message.delta":
+                            text.append(event["delta"])
+                        if events and events[-1]["type"] == event["type"] and events[-1].get("id") == event.get("id"):
+                            events[-1] = {**events[-1], "delta": events[-1]["delta"] + event["delta"]}
+                        else:
+                            events.append(event)
+                    elif event["type"] == "browser.frame":
+                        # Screenshots are large: a saved answer keeps only each browse's latest one.
+                        events = [e for e in events if not (e["type"] == "browser.frame" and e.get("call_id") == event.get("call_id"))]
+                        events.append(event)
                     else:
                         events.append(event)
-                elif event["type"] == "browser.frame":
-                    # Screenshots are large: a saved answer keeps only each browse's latest one.
-                    events = [e for e in events if not (e["type"] == "browser.frame" and e.get("call_id") == event.get("call_id"))]
-                    events.append(event)
-                else:
-                    events.append(event)
-                    if event["type"] in ("run.completed", "run.error"):
-                        status = "done" if event["type"] == "run.completed" else "error"
-                        final = event
-                    track(calls, event)
-                yield sse({"run_id": run_id, **event})
+                        if event["type"] in ("run.completed", "run.error"):
+                            status = "done" if event["type"] == "run.completed" else "error"
+                            final = event
+                        track(calls, event)
+                    yield sse({"run_id": run_id, **event})
         except Exception as exc:
             log.error("answer", exc, run_id=run_id, job_id=job.id)
             status, final = "error", {"code": "internal", "message": str(exc)[:200]}
@@ -1669,10 +1687,10 @@ async def agent_run(body: AgentRequest):
                       known_prompt_tokens=usage.get("known_prompt", usage.get("prompt")),
                       known_completion_tokens=usage.get("known_completion", usage.get("completion")),
                       usage_complete=usage.get("complete", usage.get("prompt") is not None and usage.get("completion") is not None),
-                      rounds=sum(1 for c in calls.values() if c["name"].startswith("vision.")),
+                      rounds=sum(1 for c in calls.values() if c["name"].startswith("vision.") and c["name"] != "vision.describe"),
                       web=body.web, papers=body.papers, scope="frames" if frames else "all",
                       tools=[{k: c[k] for k in ("name", "ms", "ok", "count")} for c in calls.values()
-                             if not c["name"].startswith("vision.") and "ms" in c])
+                             if "ms" in c and (c["name"] == "vision.describe" or not c["name"].startswith("vision."))])
 
     return StreamingResponse(stream(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
 

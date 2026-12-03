@@ -115,7 +115,7 @@ def save(root, record: dict) -> dict:
 
 
 def ready(job) -> bool:
-    """Speech and on-screen text have both settled (done, empty, unavailable or failed)."""
+    """Speech and on-screen text are no longer pending or running."""
     return all(getattr(getattr(job, name, None), "status", "done") not in ("pending", "running")
                for name in ("transcript", "screentext"))
 

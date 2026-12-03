@@ -181,6 +181,13 @@ SETTINGS_GROUPS: list[dict] = [
          "hint": "等第一个字的最长时间；Ollama 默认 300，云端默认 90。"},
         {"name": "LLM_TEMPERATURE", "label": "采样温度", "type": "number", "min": 0, "max": 2, "step": 0.1,
          "hint": "默认 0.3；基准测试用 0 让两次结果更接近。"},
+        {"name": "AGENT_MODE", "label": "视频推理架构", "type": "select", "default": "classic",
+         "options": [
+             {"value": "classic", "label": "经典全局抽帧（默认）"},
+             {"value": "sequential", "label": "顺序增量观看（Online Pass）"},
+             {"value": "two_stage", "label": "顺序增量 + 两阶段盲审裁决"},
+         ],
+         "hint": "切换单轮全局抽帧、按时间轴增量记忆观看，或带防锚定盲审与冲突复核的两阶段模式。"},
         {"name": "DECISION", "label": "本机决策模型", "type": "select", "default": "on",
          "options": [{"value": "on", "label": "开启"}, {"value": "off", "label": "关闭"}],
          "hint": "过滤搜索结果、拦截注入、判断是否查资料；关闭后退回简单规则。"},

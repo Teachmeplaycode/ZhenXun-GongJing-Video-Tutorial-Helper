@@ -11,7 +11,8 @@ from pathlib import Path
 import os
 import re
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
+from contextlib import aclosing
 
 from modules.frames import FrameJob
 from modules.llm import ChatClient, LLMError, OllamaClient, ToolCall, Usage, assistant_message, tool_message
@@ -266,6 +267,8 @@ def pick_screentext(job: FrameJob, frames: list | None, *, summary: bool = False
     pictures = picture_sets.is_images(job.video)
     if screen is None or not screen.segments:
         status = screen.status if screen else "none"
+        if status == "disabled":
+            return [], ""
         reasons = {"running": "画面文字仍在识别中", "pending": "画面文字尚未开始识别"}
         return [], reasons.get(status) or (screen.message if screen and screen.message else "")
     captions = screen.segments
@@ -329,7 +332,7 @@ def speech_warning(job: FrameJob) -> str:
     return "语音转写不可靠（" + "；".join(reasons) + "）：不要把它当作台词，说了什么以画面字幕为准"
 
 
-MATERIAL_READ = "我已经看过这个视频的资料（标题、语音转写、画面文字和关键帧），请提问。"
+MATERIAL_READ = "我已经看过这个视频提供的资料，请提问。"
 
 
 ATTACHED_NOTE = ("用户随问题附上了 {n} 张自己的图片——不是视频里的画面，常见的是用户跟着教程操作时自己屏幕的截图。"
@@ -515,10 +518,32 @@ async def wait_for_material(job: FrameJob, sleep=None, *, requested=None, images
 async def run_agent(job: FrameJob, client: ChatClient | OllamaClient, question: str, *,
                     frames: list[int] | None = None, history: list[dict] | None = None, decider=None,
                     web: bool = True, papers: bool = True, framed: list[tuple[float, float]] | None = None,
-                    images: list | None = None, command: str | None = None) -> AsyncIterator[dict]:
+                    images: list | None = None, command: str | None = None) -> AsyncGenerator[dict, None]:
     """`web` / `papers`: the composer's switches for this question (both still subject to LLM_WEB).
     `framed`: stretches the user replayed by hand on the timeline right before asking (oldest first)."""
     """Yield §9.2 events. Errors end the stream with `run.error` instead of raising."""
+    from .active_run import active_mode, run_active_agent
+
+    mode = active_mode()
+    text_only = isinstance(client, VisionRouter) and client.vision is None
+    rounds = tool_rounds() if getattr(client.config, "tools_supported", True) else 0
+    if (
+        mode in ("sequential", "two_stage")
+        and not picture_sets.is_images(job.video)
+        and not frames
+        and not command
+        and not text_only
+        and rounds > 0
+    ):
+        active_events = run_active_agent(
+            job, client, question, mode=mode, frames=frames, history=history,
+            decider=decider, web=web, papers=papers, framed=framed, images=images, command=command,
+        )
+        async with aclosing(active_events):
+            async for event in active_events:
+                yield event
+        return
+
     started = time.perf_counter()
     steps = 0
 
@@ -532,8 +557,6 @@ async def run_agent(job: FrameJob, client: ChatClient | OllamaClient, question: 
                and not (frames or images or ranges or picture_sets.is_images(job.video)))
     reading = progressive.Reading()
     tools = AgentTools(job, decider=decider, llm=client)
-    text_only = isinstance(client, VisionRouter) and client.vision is None
-    rounds = tool_rounds() if getattr(client.config, "tools_supported", True) else 0
 
     def checked_material():
         parts = []
@@ -607,7 +630,7 @@ async def run_agent(job: FrameJob, client: ChatClient | OllamaClient, question: 
     yield tool("speech", "completed", result_count=len(lines))
 
     screen = pick_screentext(job, selected, summary=summary)
-    if job.screentext is not None and (screen[0] or job.screentext.status not in ("unavailable", "empty")):
+    if job.screentext is not None and (screen[0] or job.screentext.status not in ("disabled", "unavailable", "empty")):
         steps += 1
         yield tool("screen", "started", tool_name="screentext.read")
         yield tool("screen", "input", input={"kind": "params", "params": {
@@ -639,7 +662,7 @@ async def run_agent(job: FrameJob, client: ChatClient | OllamaClient, question: 
 
     model = client.config.model
     if text_only:
-        yield {"type": "assistant.message.delta", "delta": "当前使用仅文字模式，以下内容依据语音转写和画面文字。\n\n"}
+        yield {"type": "assistant.message.delta", "delta": "当前使用仅文字模式，以下内容依据视频的文字资料。\n\n"}
     audience = tools.audience()
 
     # A question naming a time range gets a closer look at it up front: a small local model

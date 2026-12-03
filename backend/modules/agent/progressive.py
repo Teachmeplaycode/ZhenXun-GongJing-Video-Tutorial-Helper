@@ -3,12 +3,14 @@ from __future__ import annotations
 
 import asyncio
 import math
+import re
 from contextlib import aclosing
 from dataclasses import dataclass, field
 
 from modules.frames import FrameJob
 from modules.llm import LLMError, ToolCall, Usage, assistant_message, tool_message
 
+from .model_steps import stream_with_model_steps
 from .response_plan import SummaryText
 from .tools import DEFINITIONS, TRACE_NAMES, ToolResult, parse_time
 
@@ -18,9 +20,14 @@ CHECK_TIMEOUT = 15.0
 HEARTBEAT = 5.0
 OBSERVATION_TIMEOUT = 20.0
 OBSERVATION_TOKENS = 320
+OBSERVATION_CHARS = 220
 NO_UPDATE = "[[NO_UPDATE]]"
 CHECK_NAMES = {"search_transcript", "read_transcript", "view_frames"}
 CHECK_TOOLS = [tool for tool in DEFINITIONS if tool["function"]["name"] in CHECK_NAMES]
+FINDING_END = re.compile(
+    r"(?:[。！？]+|[.!?](?=\s|$|[”’\"']))[”’\"'」』）)]*"
+    r"(?:\s*\[(?:画面文字|画面|原声|知识|推断|资料)(?:[ \t][^\]\r\n]+)?\])*"
+)
 
 
 @dataclass(frozen=True)
@@ -32,6 +39,7 @@ class Material:
     waiting: tuple[str, ...]
     settled_frames: int
     ocr_frames: int
+    show_screen: bool
 
     @classmethod
     def from_job(cls, job: FrameJob) -> Material:
@@ -46,7 +54,8 @@ class Material:
                    len(job.transcript.segments) if job.transcript else 0,
                    len(job.screentext.segments) if job.screentext else 0, tuple(waiting),
                    sum(slot.status != "pending" for slot in job.slots),
-                   (getattr(job.screentext, "processing", None) or {}).get("done", 0))
+                   (getattr(job.screentext, "processing", None) or {}).get("done", 0),
+                   job.screentext is not None and job.screentext.status != "disabled")
 
     def gained(self, previous: Material | None) -> bool:
         if previous is None:
@@ -56,7 +65,8 @@ class Material:
                 or self.screen - previous.screen >= (1 if not previous.screen else 5))
 
     def describe(self) -> str:
-        return f"画面 {self.frames}/{self.total} · 语音 {self.speech} 句 · 画面文字 {self.screen} 段"
+        material = f"画面 {self.frames}/{self.total} · 语音 {self.speech} 句"
+        return material + f" · 画面文字 {self.screen} 段" if self.show_screen else material
 
 
 @dataclass
@@ -95,6 +105,22 @@ def checked_call(calls, definitions):
     return None
 
 
+def observation_excerpt(text: str) -> str:
+    """Keep up to two complete findings and any citations immediately after the sentence."""
+    draft = " ".join(line for line in map(str.strip, text.splitlines())
+                     if line and not line.startswith(("#", "```", "~~~", ">")))
+    end = 0
+    for index, match in enumerate(FINDING_END.finditer(draft)):
+        if index == 2 or match.end() > OBSERVATION_CHARS:
+            break
+        end = match.end()
+    visible = draft[:end].strip()
+    for marker in ("**", "~~", "`"):
+        if visible.count(marker) % 2:
+            visible = visible.replace(marker, "")
+    return visible
+
+
 async def observe(client, messages, call_id, title, reading, agent_tools, make_images, definitions):
     reading.steps += 1
     yield tool(call_id, "started", tool_name="video.observe")
@@ -102,20 +128,34 @@ async def observe(client, messages, call_id, title, reading, agent_tools, make_i
     planning = bool(definitions and (reading.observations or reading.checks))
     text = ""
     error = ""
-    complete = False
     for pass_no in range(2 if planning else 1):
         can_check = planning and pass_no == 0
+        yield {"type": "progress.update", "step": "选择要核对的证据" if can_check else "生成阶段发现"}
         guard = SummaryText()
         usage = Usage()
         reading.usage.append(usage)
         text = ""
         prefix = ""
+        pass_id = call_id if pass_no == 0 else f"{call_id}-recheck"
+        visual_id = f"{pass_id}-vision"
+        visual_active = False
+        visual_params = {}
         try:
             async with asyncio.timeout(OBSERVATION_TIMEOUT):
-                async with aclosing(client.stream(messages, usage, max_tokens=OBSERVATION_TOKENS,
-                                                  tools=definitions if can_check else None)) as stream:
-                    async for delta in stream:
-                        piece = guard.feed(delta)
+                async with aclosing(stream_with_model_steps(client, messages, usage, call_id=pass_id,
+                        max_tokens=OBSERVATION_TOKENS, tools=definitions if can_check else None)) as stream:
+                    async for event in stream:
+                        if not isinstance(event, str):
+                            if event.get("call_id") == visual_id:
+                                if event["type"] == "tool_call.started":
+                                    visual_active = True
+                                elif event["type"] == "tool_call.input":
+                                    visual_params = event["input"]["params"]
+                                elif event["type"] == "tool_call.completed":
+                                    visual_active = False
+                            yield event
+                            continue
+                        piece = guard.feed(event)
                         if guard.blocked and not piece:
                             break
                         if not text:
@@ -125,17 +165,16 @@ async def observe(client, messages, call_id, title, reading, agent_tools, make_i
                             piece, prefix = prefix, ""
                         if piece:
                             text += piece
-                            if not can_check:
-                                yield {"type": "assistant.observation.delta", "id": call_id, "title": title, "delta": piece}
                         if guard.blocked:
                             break
                 tail = guard.finish()
                 if text and tail:
                     text += tail
-                    if not can_check:
-                        yield {"type": "assistant.observation.delta", "id": call_id, "title": title, "delta": tail}
         except (TimeoutError, LLMError):
             error = "阶段解读暂未完成，继续读取视频素材"
+            if visual_active:
+                yield tool(visual_id, "output", stderr="本阶段的画面识读未完成", exit_code=1, data=visual_params)
+                yield tool(visual_id, "completed", result_count=visual_params.get("done", 0))
 
         call = checked_call(usage.tool_calls, definitions) if can_check and not error and not guard.blocked else None
         if call:
@@ -144,6 +183,7 @@ async def observe(client, messages, call_id, title, reading, agent_tools, make_i
             reading.tool_calls += 1
             yield tool(check_id, "started", tool_name=TRACE_NAMES[call.name])
             yield tool(check_id, "input", input={"kind": "params", "params": call.arguments})
+            yield {"type": "progress.update", "step": "补查视频证据"}
             try:
                 async with asyncio.timeout(CHECK_TIMEOUT):
                     result = await agent_tools.run(call.name, call.arguments)
@@ -159,21 +199,20 @@ async def observe(client, messages, call_id, title, reading, agent_tools, make_i
             messages.append({"role": "user", "content": "根据刚补查的证据，补充或修正阶段发现。没有新发现时只返回 " + NO_UPDATE})
             continue
 
-        if can_check:
-            # Tool-planning text is only published if the provider returned an observation without tool calls.
-            if usage.tool_calls or error or guard.blocked:
-                text = ""
-            if text.strip():
-                yield {"type": "assistant.observation.delta", "id": call_id, "title": title, "delta": text}
-        complete = bool(text.strip()) and not error and not guard.blocked and usage.finish_reason != "length"
+        # Interrupted planning might have been leading to a tool call. Its text is never a finding.
+        if usage.tool_calls or guard.blocked or (can_check and error):
+            text = ""
         break
 
-    if complete:
-        reading.observations.append(text)
-    yield tool(call_id, "output", stdout="已根据当前证据生成阶段观察" if complete else error or "继续读入素材后统一核对",
+    visible = observation_excerpt(text)
+    if visible:
+        reading.observations.append(visible)
+        yield {"type": "assistant.observation.delta", "id": call_id, "title": title, "delta": visible}
+    yield tool(call_id, "output", stdout=error or ("已根据当前证据生成阶段观察" if visible else "继续读入素材后统一核对"),
                exit_code=1 if error else 0)
-    yield tool(call_id, "completed", result_count=int(complete))
-    if text.strip():
+    yield tool(call_id, "completed", result_count=int(bool(visible)))
+    if visible:
+        complete = not error and usage.finish_reason != "length"
         yield {"type": "assistant.observation.completed", "id": call_id, "status": "done" if complete else "partial"}
 
 
@@ -188,7 +227,7 @@ async def read_video(job, client, reading, observation_messages, agent_tools, ma
         reading.steps += 1
         yield tool(call_id, "started", tool_name="video.read")
         next_report = 0.0
-        last_waiting = ()
+        last_waiting = None
         while True:
             cursor = len(job.events)
             material = Material.from_job(job)
@@ -197,20 +236,24 @@ async def read_video(job, client, reading, observation_messages, agent_tools, ma
                 current_material = material
                 last_change = now
             if now >= next_report or material.waiting != last_waiting:
+                waiting = "、".join(material.waiting)
                 yield tool(call_id, "input", input={"kind": "params", "params": {
-                    "material": material.describe(), "waiting": "、".join(material.waiting),
+                    "material": material.describe(), "waiting": waiting,
                 }})
+                if material.waiting != last_waiting:
+                    yield {"type": "progress.update", "step": f"等待{waiting}" if waiting else "整理已读取素材"}
                 next_report, last_waiting = now + HEARTBEAT, material.waiting
             stalled = bool(material.waiting) and now - last_change >= STALL_TIMEOUT
             if not material.waiting or stalled or (attempts < MAX_OBSERVATIONS and material.gained(previous)):
                 break
             await job.wait_events(cursor, timeout=min(STALL_TIMEOUT - (now - last_change), max(.01, next_report - now)))
 
-        stdout = material.describe()
+        description = material.describe()
+        stdout = description
         if stalled:
             stdout += f"。{'、'.join(material.waiting)}长时间未更新，本轮暂停等待。"
         yield tool(call_id, "output", stdout=stdout, exit_code=int(stalled),
-                   data={"remaining": list(material.waiting), "timed_out": stalled})
+                   data={"material": description, "remaining": list(material.waiting), "timed_out": stalled})
         yield tool(call_id, "completed", result_count=material.frames)
         if stalled:
             reading.remaining = material.waiting

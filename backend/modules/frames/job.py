@@ -76,6 +76,26 @@ def coarse_first(n: int, first: int = 16) -> list[int]:
     return order
 
 
+def sequential_first(slots: list["Slot"]) -> list[int]:
+    """Strict chronological slot order (00:00 → end) so incremental ReAct playback can consume from t=0 immediately."""
+    return [s.index for s in sorted(slots, key=lambda s: (s.time, s.index))]
+
+
+def use_sequential_sampling(explicit: bool | None = None) -> bool:
+    if explicit is not None:
+        return explicit
+    from ..settings import settings
+
+    env = settings()
+    order_pref = env.get("FRAME_SAMPLING_ORDER", "").strip().lower()
+    if order_pref in ("sequential", "time", "asc", "chronological"):
+        return True
+    if order_pref in ("coarse", "coarse_first", "binary"):
+        return False
+    mode = env.get("AGENT_MODE", "classic").strip().lower()
+    return mode in ("sequential", "online", "stage1", "two_stage", "twostage", "active", "blind_review")
+
+
 @dataclass
 class Slot:
     index: int
@@ -187,11 +207,12 @@ class FrameJob:
         }
 
     # ---- sampling -----------------------------------------------------------------------
-    async def run(self, indexes: list[int] | None = None) -> None:
+    async def run(self, indexes: list[int] | None = None, *, sequential: bool | None = None) -> None:
         targets = set(indexes) if indexes is not None else {s.index for s in self.slots}
-        order = [i for i in coarse_first(len(self.slots)) if i in targets]
+        base_order = sequential_first(self.slots) if use_sequential_sampling(sequential) else coarse_first(len(self.slots))
+        order = [i for i in base_order if i in targets]
         self.running = True
-        self.emit({"type": "started", "indexes": order})
+        self.emit({"type": "started", "indexes": order, "order": "sequential" if use_sequential_sampling(sequential) else "coarse_first"})
         sem = asyncio.Semaphore(self.concurrency)
 
         async def one(i: int) -> None:
