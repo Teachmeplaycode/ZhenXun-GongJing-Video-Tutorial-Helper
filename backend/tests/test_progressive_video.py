@@ -1,6 +1,8 @@
 import asyncio
 from types import SimpleNamespace
 
+import pytest
+
 from modules.agent import evidence, progressive, run
 from modules.llm import ToolCall
 from modules.transcript import Segment, Transcript
@@ -30,6 +32,57 @@ def add_frames(job, stop):
             job.frame_path(slot.index).write_bytes(b"test frame")
             slot.status = "ok"
             job.emit({"type": "frame", "index": slot.index, "time": slot.time})
+
+
+@pytest.mark.parametrize("interruption", ["length", "timeout"])
+def test_interrupted_observation_keeps_the_complete_finding_and_its_citation(monkeypatch, interruption):
+    monkeypatch.setattr(progressive, "OBSERVATION_TIMEOUT", .03)
+    finding = "首帧显示导入入口。 [画面 00:04]"
+
+    class InterruptedClient:
+        async def stream(self, messages, usage, **options):
+            yield "首帧显示导入入口。"
+            yield " [画面 00:04]"
+            yield "\n## 后面的段落没有写完"
+            if interruption == "timeout":
+                await asyncio.sleep(1)
+            usage.finish_reason = "length"
+
+    reading = progressive.Reading()
+
+    async def go():
+        return [event async for event in progressive.observe(
+            InterruptedClient(), [], "observe", "阶段发现", reading, None, None, [])]
+
+    events = asyncio.run(go())
+    shown = "".join(event["delta"] for event in events if event["type"] == "assistant.observation.delta")
+    assert shown == finding
+    assert reading.observations == [finding]
+    assert events[-1] == {"type": "assistant.observation.completed", "id": "observe", "status": "partial"}
+
+
+def test_observation_timeout_closes_the_running_visual_step(monkeypatch):
+    monkeypatch.setattr(progressive, "OBSERVATION_TIMEOUT", .03)
+
+    async def incomplete_vision(*args, **kwargs):
+        call_id = kwargs["call_id"] + "-vision"
+        yield {"type": "tool_call.started", "call_id": call_id, "tool_name": "vision.describe"}
+        yield {"type": "tool_call.input", "call_id": call_id, "input": {"kind": "params", "params": {
+            "done": 1, "total": 2, "model": "test-vision",
+        }}}
+        await asyncio.sleep(1)
+
+    monkeypatch.setattr(progressive, "stream_with_model_steps", incomplete_vision)
+
+    async def go():
+        return [event async for event in progressive.observe(
+            None, [], "observe", "阶段发现", progressive.Reading(), None, None, [])]
+
+    events = asyncio.run(go())
+    visual = [event for event in events if event.get("call_id") == "observe-vision"]
+    assert visual[-2]["type"] == "tool_call.output" and visual[-2]["exit_code"] == 1
+    assert visual[-1] == {"type": "tool_call.completed", "call_id": "observe-vision", "result_count": 1}
+    assert not any(event["type"].startswith("assistant.observation.") for event in events)
 
 
 def test_workflow_streams_two_observations_and_rereads_late_evidence(tmp_path, monkeypatch):
@@ -65,7 +118,7 @@ def test_workflow_streams_two_observations_and_rereads_late_evidence(tmp_path, m
     assert "只补充或修正" in str(client.calls[1][0][-1])
     assert "阶段观察（仅用于核对）" in str(client.calls[2][0])
     assert [ev["delta"] for ev in events if ev["type"] == "assistant.observation.delta"] == [
-        "已找到素材入口", " [画面 00:04]。", "已找到素材入口", " [画面 00:04]。",
+        "已找到素材入口 [画面 00:04]。", "已找到素材入口 [画面 00:04]。",
     ]
     assert [ev["delta"] for ev in events if ev["type"] == "assistant.message.delta"] == ["先建立项目，再导出并复查。"]
     assert events[-1]["type"] == "run.completed"
@@ -77,6 +130,7 @@ def test_no_material_progress_stops_without_a_final_answer(tmp_path, monkeypatch
     monkeypatch.setenv("INTENT_LLM_FALLBACK", "off")
     job = make_job(tmp_path, ["ok", "ok", "pending"])
     job.transcript = Transcript("running")
+    job.screentext = ScreenText("disabled")
     client = StreamingClient()
 
     async def go():
@@ -85,6 +139,8 @@ def test_no_material_progress_stops_without_a_final_answer(tmp_path, monkeypatch
     events = asyncio.run(go())
     deadline = next(event for event in events if event.get("data", {}).get("timed_out"))
     assert deadline["data"]["remaining"] == ["关键帧", "语音转写"]
+    assert deadline["data"]["material"] == "画面 2/3 · 语音 0 句"
+    assert any(event.get("step") == "等待关键帧、语音转写" for event in events)
     assert not any(event["type"] == "assistant.message.delta" for event in events)
     assert events[-1]["type"] == "run.error" and events[-1]["code"] == "material_stalled"
 

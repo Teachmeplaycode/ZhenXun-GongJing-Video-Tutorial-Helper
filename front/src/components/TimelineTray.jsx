@@ -15,9 +15,11 @@ export default function TimelineTray({ open, onOpenChange, onSeek, time = 0, pro
   const position = Math.min(span, Math.max(0, time))
   const fill = span ? (position / span) * 100 : 0
   const status = processing ? '正在读取画面' : busy ? '正在回答' : undefined
+  const ready = frames.filter((frame) => frame.src && (!frame.status || frame.status === 'ok')).length
+  const frameCount = ready === frames.length ? `${ready} 帧` : `${ready}/${frames.length} 帧`
   const meta = processing && !frames.length
     ? '正在读取画面…'
-    : `${frames.length} 帧 · ${fmtTime(position)} / ${fmtTime(span)}${selected.length ? ` · 已选 ${selected.length}` : ''}`
+    : `${frameCount} · ${fmtTime(position)} / ${fmtTime(span)}${selected.length ? ` · 已选 ${selected.length}` : ''}`
 
   const onPointerDown = (event) => {
     if (event.button !== 0 || !event.isPrimary) return

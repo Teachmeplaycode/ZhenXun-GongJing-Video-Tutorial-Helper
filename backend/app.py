@@ -1674,10 +1674,10 @@ async def agent_run(body: AgentRequest):
                       known_prompt_tokens=usage.get("known_prompt", usage.get("prompt")),
                       known_completion_tokens=usage.get("known_completion", usage.get("completion")),
                       usage_complete=usage.get("complete", usage.get("prompt") is not None and usage.get("completion") is not None),
-                      rounds=sum(1 for c in calls.values() if c["name"].startswith("vision.")),
+                      rounds=sum(1 for c in calls.values() if c["name"].startswith("vision.") and c["name"] != "vision.describe"),
                       web=body.web, papers=body.papers, scope="frames" if frames else "all",
                       tools=[{k: c[k] for k in ("name", "ms", "ok", "count")} for c in calls.values()
-                             if not c["name"].startswith("vision.") and "ms" in c])
+                             if "ms" in c and (c["name"] == "vision.describe" or not c["name"].startswith("vision."))])
 
     return StreamingResponse(stream(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
 

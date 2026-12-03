@@ -16,8 +16,8 @@ const host = (url) => {
   }
 }
 
-// Model rounds are the thinking between steps, not steps (as in Claude / Codex): kept out of the list.
-export const isVisibleStep = (call) => !call.tool?.startsWith('vision.')
+// Hide internal model rounds. Independent visual reading has its own observable batches.
+export const isVisibleStep = (call) => call.tool === 'vision.describe' || !call.tool?.startsWith('vision.')
 
 const RISK = { high: '高', medium: '中', low: '低' }
 
@@ -30,7 +30,7 @@ export function stepKind(call) {
   if (t.startsWith('audience.')) return 'audience'
   if (t.startsWith('transcript.')) return 'speech'
   if (t.startsWith('screentext.') || t === 'knowledge.lookup') return 'text'
-  if (t.startsWith('frames.') || t.startsWith('video.') || t === 'screenshot.locate') return 'look'
+  if (t.startsWith('frames.') || t.startsWith('video.') || t === 'screenshot.locate' || t === 'vision.describe') return 'look'
   if (t === 'data.wait') return 'wait'
   return 'think'
 }
@@ -46,8 +46,18 @@ export function describeStep(call) {
   const n = call.resultCount
   const done = call.status === 'done'
   switch (call.tool) {
-    case 'video.read':
-      return { verb: '读取视频素材', target: p.material || '', meta: d.timed_out ? '素材暂未更新' : '' }
+    case 'video.read': {
+      const legacy = firstLine(call.stdout).split('。', 1)[0]
+      const material = d.material || (legacy.startsWith('画面 ') ? legacy : p.material) || ''
+      const waiting = call.status === 'running' && p.waiting ? `等待${p.waiting}` : ''
+      return { verb: '读取视频素材', target: material, meta: d.timed_out ? '素材暂未更新' : waiting }
+    }
+    case 'vision.describe': {
+      const described = d.done ?? p.done
+      const total = d.total ?? p.total
+      const count = Number.isInteger(described) && Number.isInteger(total) && total > 0 ? `${described}/${total} 张` : ''
+      return { verb: '识读画面', target: [d.model || p.model, count].filter(Boolean).join(' · ') }
+    }
     case 'video.observe':
       return { verb: '理解已读素材', target: p.label || '' }
     case 'data.wait': // backend modules/agent/run.py wait_for_material: asked while the import was still reading

@@ -112,6 +112,7 @@ test('a learning question keeps one turn open between the first finding, evidenc
   await expect(observation).toContainText('先听大意')
   await expect(observation.locator('.streaming-text__cursor')).toBeVisible()
   await expect(page.locator('.import-activity__source')).toContainText('画面 4/20')
+  await expect.soft(page.locator('.timeline-tray__meta')).toContainText('4/20 帧', { timeout: 1500 })
   await expect(page.getByRole('button', { name: '停止', exact: true })).toBeVisible()
   await expect(page.locator('.msg-footer')).toHaveCount(0)
 
@@ -119,20 +120,23 @@ test('a learning question keeps one turn open between the first finding, evidenc
     { type: 'assistant.observation.delta', id: 'observe-0', title: '首批素材的阶段发现', delta: ' 第一遍只记下场景和主题。' },
     { type: 'assistant.observation.completed', id: 'observe-0', status: 'done' },
     { type: 'tool_call.started', call_id: 'read-1', tool_name: 'video.read' },
-    { type: 'tool_call.input', call_id: 'read-1', input: { kind: 'params', params: { material: '画面 4/20' } } },
+    { type: 'tool_call.input', call_id: 'read-1', input: { kind: 'params', params: { material: '画面 4/20', waiting: '关键帧、语音转写' } } },
   ])
   await expect(observation).toContainText('第一遍只记下场景和主题。')
   await expect(page.locator('.step-group[data-working]')).toContainText('读取视频素材')
+  await expect.soft(page.locator('.step-group[data-working]')).toContainText('等待关键帧、语音转写', { timeout: 1500 })
   await expect(page.locator('.msg-footer')).toHaveCount(0)
   if (process.env.VIDEO_READING_QA_DIR) await page.screenshot({ path: `${process.env.VIDEO_READING_QA_DIR}/observation-while-reading.png` })
 
   await emit(page, [...frames(4, 5), { type: 'transcript', status: 'running', count: 8 }])
   await assistantEvents([
+    { type: 'tool_call.output', call_id: 'read-1', stdout: '画面 9/20 · 语音 8 句 · 画面文字 0 段', exit_code: 0 },
     { type: 'tool_call.completed', call_id: 'read-1', result_count: 9 },
     { type: 'tool_call.started', call_id: 'check', tool_name: 'transcript.read_range' },
     { type: 'tool_call.input', call_id: 'check', input: { kind: 'params', params: { start: 28, end: 42 } } },
   ])
   await expect(page.locator('.step-group[data-working]')).toContainText('读取转写')
+  await expect.soft(page.locator('.step-group[data-working] .step[data-status="done"]')).toContainText('画面 9/20 · 语音 8 句', { timeout: 1500 })
   if (process.env.VIDEO_READING_QA_DIR) await page.screenshot({ path: `${process.env.VIDEO_READING_QA_DIR}/checking-transcript.png` })
 
   await assistantEvents([
@@ -151,7 +155,31 @@ test('a learning question keeps one turn open between the first finding, evidenc
 
   await emit(page, [...frames(9, 11), { type: 'transcript', status: 'done', count: 12 }, done(20)], 0, true)
   await assistantEvents([
+    { type: 'tool_call.output', call_id: 'read-2', stdout: '全部素材就绪', data: { material: '画面 20/20 · 语音 12 句' }, exit_code: 0 },
     { type: 'tool_call.completed', call_id: 'read-2', result_count: 20 },
+    { type: 'tool_call.started', call_id: 'model0', tool_name: 'vision.deepseek-flash' },
+    { type: 'tool_call.started', call_id: 'describe-0', tool_name: 'vision.describe' },
+    { type: 'tool_call.input', call_id: 'describe-0', input: { kind: 'params', params: { model: 'qwen3-vl-plus', done: 0, total: 3 } } },
+  ])
+  const live = page.locator('.step-group[data-working]')
+  await expect.soft(live).toContainText('画面 20/20 · 语音 12 句', { timeout: 1500 })
+  await expect.soft(live).toContainText('识读画面', { timeout: 1500 })
+  await expect.soft(live).toContainText('qwen3-vl-plus · 0/3 张', { timeout: 1500 })
+  await expect(live).not.toContainText('vision.deepseek-flash')
+  await assistantEvents([
+    { type: 'tool_call.input', call_id: 'describe-0', input: { kind: 'params', params: { model: 'qwen3-vl-plus', done: 2, total: 3 } } },
+  ])
+  await expect.soft(live).toContainText('qwen3-vl-plus · 2/3 张', { timeout: 1500 })
+  if (process.env.VIDEO_READING_QA_DIR) await page.screenshot({ path: `${process.env.VIDEO_READING_QA_DIR}/vision-batch-progress.png` })
+  await assistantEvents([
+    { type: 'tool_call.output', call_id: 'describe-0', data: { model: 'qwen3-vl-plus', done: 3, total: 3 }, exit_code: 0 },
+    { type: 'tool_call.completed', call_id: 'describe-0', result_count: 3 },
+    { type: 'progress.update', step: '整理答案', percent: 65 },
+  ])
+  await expect.soft(live).toContainText('qwen3-vl-plus · 3/3 张', { timeout: 1500 })
+  await expect(live).toContainText('整理答案')
+  await expect(page.locator('.timeline-tray__meta')).toContainText('20 帧')
+  await assistantEvents([
     { type: 'assistant.message.delta', delta: '第一遍只记场景和主题。第二遍记人物和地点。最后对照字幕回听没听清的句子。' },
     { type: 'run.completed', elapsed_ms: 12000 },
   ], true)

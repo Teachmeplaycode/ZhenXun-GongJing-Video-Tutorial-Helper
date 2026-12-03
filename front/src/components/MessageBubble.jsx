@@ -207,7 +207,7 @@ export default function MessageBubble({ message, onStop, onTime = null, duration
       <div className={`bubble bubble--assistant${cites ? '' : ' bubble--cites-off'}`}>
         {parts.map((part, i) => (part.kind === 'observation' ? (
           <section key={part.id} className="answer-observation" aria-label={part.title}>
-            <p className="answer-observation__title">{part.title}{part.status === 'partial' ? ' · 未写完' : ''}</p>
+            <p className="answer-observation__title">{part.title}{part.status === 'partial' ? ' · 部分发现' : ''}</p>
             <StreamingText text={part.text} streaming={streaming && part.status === 'running'}
               onTime={part.evidence ? onTime : null} duration={duration} pictures={pictures} evidence={part.evidence} />
           </section>
