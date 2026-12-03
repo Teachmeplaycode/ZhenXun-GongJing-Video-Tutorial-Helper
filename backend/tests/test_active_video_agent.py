@@ -719,3 +719,151 @@ def test_revise_summary_sufficiency_probe_and_metrics():
     assert tbl["sufficiency_acc"] == 0.5
     assert tbl["sufficiency_retention"] == 0.5
     assert tbl["choice_consistency"] == 0.5
+
+
+# ── 7. Anti-Stall Keyframe Reuse, Anti-Repetition Circuit Breaker & Fractional Timestamps ──
+
+def test_step_forward_reuses_local_keyframes_and_caches_unreachable_stream(tmp_path: Path):
+    """On a 196.8s video with 56 pre-sampled keyframes (~3.51s gap), coarse `step_forward`
+    must reuse local `ok_slots` with ZERO remote `grab_frame` calls, and latch `_stream_unreachable`
+    if remote seeking fails once when no local keyframes exist."""
+    job = make_video_job(tmp_path / "full", duration=196.8, n_slots=56)
+    grab_calls: list[float] = []
+
+    async def counting_grab(stream, t, out, timeout=40, width=640):
+        grab_calls.append(t)
+        return GrabResult(False, kind="timeout", detail="simulated stall")
+
+    state = VideoAgentState(video_id=job.id, video_duration=196.8)
+    active = ActiveVideoTools(AgentTools(job, grab=counting_grab), state, allow_unwatched=False)
+
+    async def run_reuse_check():
+        r1 = await active.step_forward()  # [0.0, 16.4]
+        r2 = await active.step_forward(observation="片头展示近期新闻概览")  # [16.4, 32.8]
+        assert not r1.error and not r2.error
+        assert len(r1.images) >= 2 and len(r2.images) >= 2
+        assert all("/frames/" in u for u in r1.data["frames"])
+        assert grab_calls == []
+
+    asyncio.run(run_reuse_check())
+
+    empty_video = ResolvedVideo("douyin", "v_dead", "local://v_dead", "无预抽帧测试", 60.0,
+                                [Stream(str(tmp_path / "missing.mp4"), {}, "h264")])
+    dead_grabs: list[float] = []
+
+    async def dead_grab(stream, t, out, timeout=40, width=640):
+        dead_grabs.append(t)
+        return GrabResult(False, kind="timeout", detail="timed out")
+
+    async def run_dead_stream_check():
+        empty_job = FrameJob("job_dead", empty_video, None, tmp_path / "dead", count=4)
+        st_dead = VideoAgentState(video_id="job_dead", video_duration=60.0)
+        act_dead = ActiveVideoTools(AgentTools(empty_job, grab=dead_grab), st_dead, allow_unwatched=False)
+        await act_dead.step_forward(duration=15.0)
+        first_call_count = len(dead_grabs)
+        assert first_call_count >= 1
+        assert act_dead._stream_unreachable is True
+        await act_dead.step_forward(duration=15.0)
+        assert len(dead_grabs) == first_call_count
+
+    asyncio.run(run_dead_stream_check())
+
+
+def test_fractional_timestamp_parsing_backend_and_frontend():
+    from modules.agent import evidence
+    import re as _re
+
+    parsed = evidence.parse("关键信息出现在 [画面 01:05.6] 与 [原声 00:00.5-00:02.5]，以及 [00:02.25]。")
+    assert len(parsed) == 3
+    assert parsed[0]["kind"] == "frame" and abs(parsed[0]["start"] - 65.6) < 1e-6
+    assert parsed[1]["kind"] == "speech" and abs(parsed[1]["start"] - 0.5) < 1e-6 and abs(parsed[1]["end"] - 2.5) < 1e-6
+    assert parsed[2]["kind"] == "moment" and abs(parsed[2]["start"] - 2.25) < 1e-6
+
+    md_jsx = (Path(__file__).resolve().parents[2] / "front" / "src" / "lib" / "markdown.jsx").read_text(encoding="utf-8")
+    assert r"(?:\.\d{1,3})?" in md_jsx
+    assert r"(?!\\d|\\.\\d|:\\d)" in md_jsx
+    js_time_re = _re.compile(r"(?<![\d:])\[?(\d{1,2}:\d{2}(?::\d{2})?(?:\.\d{1,3})?)\]?(?!\d|\.\d|:\d)")
+    sample = "01:05.6-01:22.0: 视频进入“融资”部分."
+    hits = [m.group(1) for m in js_time_re.finditer(sample)]
+    assert hits == ["01:05.6", "01:22.0"]
+    assert [m.group(1) for m in js_time_re.finditer("12:34:56:78")] == []
+
+
+def test_online_repetition_loop_suppression_and_circuit_breaker(tmp_path: Path, monkeypatch):
+    """Reproduces the live Douyin repetition loop where the model copies the identical observation
+    with incremented timestamps (`01:05.6-01:22.0:` -> `01:22.0-01:38.4:` -> `01:38.4-01:54.8:`):
+    verifies duplicate CoT suppression, memory_chain coalescing, warning injection, and loop breaker."""
+    from modules.agent.state import observation_similarity
+
+    monkeypatch.setenv("AGENT_MODE", "two_stage")
+    monkeypatch.setenv("ACTIVE_STREAM_COT", "on")
+
+    t1 = "01:05.6-01:22.0: 视频进入“融资”部分，画面显示红色大字“融资”，并伴有字幕“产品 技术 融资 人才”"
+    t2 = "01:22.0-01:38.4: 视频进入“融资”部分，画面显示红色大字“融资”，并伴有字幕“产品 技术 融资 人才”"
+    t3 = "01:38.4-01:54.8: 视频进入“融资”部分，画面显示红色大字“融资”，并伴有字幕“产品 技术 融资 人才”"
+    assert observation_similarity(t1, t2) == 1.0
+
+    # Verify `append_memory` coalesces contiguous repeated step_forward observations
+    st_mem = VideoAgentState(video_id="v_rep", video_duration=196.8)
+    st_mem.append_memory(65.6, 82.0, t1, source_tool="step_forward")
+    st_mem.append_memory(82.0, 98.4, t2, source_tool="step_forward")
+    assert len(st_mem.memory_chain) == 1
+    assert st_mem.memory_chain[0].start_sec == 65.6 and st_mem.memory_chain[0].end_sec == 98.4
+
+    job = make_video_job(tmp_path, duration=196.8, n_slots=56)
+    seen_requests: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        seen_requests.append(body)
+        n = len(seen_requests)
+        if n == 1:
+            return httpx.Response(200, text=tool_call_sse(
+                "r1", "step_forward", {"observation": t1}, content=t1,
+            ))
+        if n == 2:
+            # 1st repeat: suppressed from chat stream, warning injected into tool output
+            return httpx.Response(200, text=tool_call_sse(
+                "r2", "step_forward", {"observation": t2}, content=t2,
+            ))
+        if n == 3:
+            # 2nd consecutive repeat: triggers fast_forward circuit breaker straight to 196.8s!
+            return httpx.Response(200, text=tool_call_sse(
+                "r3", "step_forward", {"observation": t3}, content=t3,
+            ))
+        if n == 4:
+            # Stage 1 Wrapup
+            return httpx.Response(200, text=text_sse(
+                "【思考过程】综合前段观察与全片快进速览完成梳理。\n"
+                "【初版结论】视频围绕产品、技术、融资与人才四个维度展开分析 [画面 00:02] [原声 00:01]。"
+            ))
+        if n == 5:
+            # Stage 2A Holistic Review
+            return httpx.Response(200, text=text_sse(
+                "【思考过程】通览全片关键帧与完整时间轴，确认四部分结构。\n"
+                "【初版结论】视频从产品、技术、融资与人才四方面剖析近期风波 [画面 00:02] [原声 00:01]。"
+            ))
+        if n == 6:
+            # Stage 2B Diff Detector (open-ended summary -> JSON agree=true)
+            return httpx.Response(200, text=text_sse('{"agree": true, "start_sec": 0, "end_sec": 0, "reason": "核心结构完全一致"}'))
+        raise AssertionError(f"Unexpected extra LLM call #{n}: loop breaker failed to stop repetition!")
+
+    client = ChatClient(LLMConfig("mock://llm", "test-vlm", "sk-test"),
+                        transport=httpx.MockTransport(handler))
+    events = collect(with_evidence(run_agent(job, client, "总结这个视频的核心内容", web=False, papers=False), job))
+
+    assert events[-1]["type"] == "run.completed"
+    # Verify anti-repetition warning was delivered in request #3's tool message
+    req3_blob = json.dumps(seen_requests[2]["messages"], ensure_ascii=False)
+    assert "防复读提醒" in req3_blob
+
+    # Verify circuit-breaker fast-forwarded to the end instead of looping 12+ steps
+    ff_tools = [e for e in events if e.get("type") == "tool_call.started" and e.get("tool_name") == "player.fast_forward"]
+    assert len(ff_tools) == 1
+    assert events[-1]["agent_state"]["cursor_sec"] == 196.8
+
+    # Verify parroted sentence appeared AT MOST ONCE in live streamed CoT!
+    full_streamed = "".join(e["delta"] for e in events if e["type"] == "assistant.message.delta")
+    cot_part, _, final_part = full_streamed.partition("## 最终结论")
+    assert cot_part.count("视频进入“融资”部分") == 1
+    assert "产品、技术、融资与人才" in final_part

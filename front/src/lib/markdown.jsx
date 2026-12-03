@@ -8,14 +8,14 @@ import { splitMath } from './math'
 // [04:34] or 06:10 become buttons that point the timeline at that moment. Partial input from a
 // stream renders fine: an unclosed marker simply shows as text until its closing half arrives.
 
-const TIME = /\[?(\d{1,2}:\d{2}(?::\d{2})?)\]?/
+const TIME = /\[?(\d{1,2}:\d{2}(?::\d{2})?(?:\.\d{1,3})?)\]?/
 const INLINE = new RegExp(
   [
     '`([^`]+)`', // 1 code
     '\\*\\*([^*]+)\\*\\*', // 2 bold
     '(?<![*\\w])\\*([^*\\s][^*]*?)\\*(?![*\\w])', // 3 italic
     '(https?://[^\\s<>()（）\\[\\]，。；、"\'“”]+)', // 4 link — before times, which URLs can contain
-    `(?<![\\d:])${TIME.source}(?![\\d:])`, // 5 time
+    `(?<![\\d:])${TIME.source}(?!\\d|\\.\\d|:\\d)`, // 5 time
     '第\\s*(\\d{1,3})\\s*张', // 6 a picture of a picture set
     // 7, 8 a typed citation (backend modules/agent/evidence.py): [画面 01:19] [原声 01:13-01:24]
     // [画面文字 01:26] [资料 https://…] [知识] [推断]. It starts at its "[", before any time or link inside it.
@@ -124,7 +124,7 @@ function Evidence({ kind, rest, marker, ctx }) {
     </button>
   )
 }
-const TIME_IN = /(\d{1,2}:\d{2}(?::\d{2})?)/
+const TIME_IN = /(\d{1,2}:\d{2}(?::\d{2})?(?:\.\d{1,3})?)/
 
 // Lines → blocks: { kind: 'p' | 'h' | 'li' | 'code' | 'table' | 'quote' | 'hr', ... }. Consecutive plain lines form one paragraph.
 const FENCE = /^\s*```\s*([\w+-]*)\s*$/

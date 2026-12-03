@@ -34,6 +34,8 @@ from .state import (
     VideoAgentState,
     clock,
     fine_clock,
+    normalize_observation_fingerprint,
+    observation_similarity,
     requires_full_video_pass,
     sanitize_objective_text,
 )
@@ -55,12 +57,15 @@ BASE_DISCOVERY_TURNS = 5
 MAX_DYNAMIC_ROUNDS_CAP = 32
 DEFAULT_FIXED_ROUNDS = 12
 DEFAULT_MAX_UNCOMMITTED_VISUALS = 3
+REPETITION_SIMILARITY_THRESHOLD = 0.75
+MAX_CONSECUTIVE_REPEATS = 2
+MAX_CONSECUTIVE_NO_TOOL = 2
 
 ONLINE_SYSTEM_PROMPT = """你是帧寻的主动视频感知智能体。你正在通过交互式视频播放器**从 00:00 开始按时间轴逐步观看视频**，像真人学教程、看动作片一样随时推进、暂停定格、快进跳过、回溯慢放、局部放大或调用感知校准仪器。
 
 核心工作纪律：
 1. **维护 POHUR 五元组增量状态（Summary-as-State）与先蒸馏后释放**：
-   - 在每一轮调用工具前，先用一两句简短文字写出你对刚看到画面的阶段性思考（实时展示给用户，切勿在中间过程写“答案：X”）；
+   - 在每一轮调用工具前，先用一两句简短文字写出**当前最新画面与字幕相对于上一段的新变化**（实时展示给用户，切勿在中间过程写“答案：X”，严禁套用固定句式复读上一段相同的描述；若连续处于同一静态标题/过场，请直接调用 `fast_forward` 跳至下一切镜点或调用 `scout_timeline` 探路）；
    - 每次调用 `step_forward` 或 `fast_forward` 时，必须把刚看过的画面事实蒸馏进 `observation`（O），更新滚动全局印象 `impression`（H），用 `uncertainties`（U）明确列出**当前仍未看清或待验证的具体盲点**，并用 `next_reason`（R）说明下一步意图；只有完成蒸馏的旧画面才会从上下文安全释放。
 2. **围绕待确认盲点 U 精准调用播放器与感知校准工具**：
    - `step_forward`：按时间顺序向后看下一段；
@@ -73,7 +78,7 @@ ONLINE_SYSTEM_PROMPT = """你是帧寻的主动视频感知智能体。你正在
    - `save_evidence`：一旦确认关键证据，立即存入 `evidence_pool`，并通过 `resolved_uncertainty` / `remaining_uncertainties` 消解已确认的盲点 U（对于非全局统计类的局部问题，当高置信度证据已入池且 `remaining_uncertainties` 清零为 `[]` 时，可直接停止工具调用进入总结）。
 3. **证据引用与输出规范**：
    - 给出结构清晰的简体中文回答，不使用 emoji；
-   - 每个关键结论后必须标明依据：`[画面 mm:ss]`、`[画面 mm:ss-mm:ss]`、`[原声 mm:ss]`、`[画面文字 mm:ss]`、`[知识]` 或 `[推断]`；
+   - 每个关键结论后必须标明依据：`[画面 mm:ss]`、`[画面 mm:ss-mm:ss]`、`[原声 mm:ss]`、`[画面文字 mm:ss]`、`[知识]` 或 `[推断]`；时间戳统一写整秒 `mm:ss`，不要写带小数的裸时间前缀（如 `01:05.6-01:22.0:`）；
    - 若题目要求在末尾给出单选格式（如“答案：X”），仅在最终正式结论的最后一行严格写出。"""
 
 STAGE1_WRAPUP_PROMPT = """你已经完成了视频的第一遍主动感知取证，并积累了分段记忆链与全局“印象”。
@@ -539,6 +544,17 @@ async def _detect_conflict(
     }
 
 
+def _is_repetitive_step_note(candidate: str, recent_notes: list[str]) -> bool:
+    """Detect parroted step observations (e.g. identical sentence with only leading timestamps changed)."""
+    fp = normalize_observation_fingerprint(candidate)
+    if len(fp) < 6 or not recent_notes:
+        return False
+    return any(
+        observation_similarity(candidate, prev) >= REPETITION_SIMILARITY_THRESHOLD
+        for prev in recent_notes[-3:]
+    )
+
+
 def _format_live_step_cot(
     prev_window: tuple[float, float] | None,
     round_prose: str,
@@ -548,14 +564,14 @@ def _format_live_step_cot(
 ) -> str:
     """Format a scannable live CoT note streamed into chat as the agent watches step-by-step."""
     span_tag = f"{clock(prev_window[0])}–{clock(prev_window[1])} " if prev_window else ""
-    body = round_prose.strip()
-    if not body and committed_obs:
-        body = sanitize_objective_text(committed_obs, limit=180)
+    prose = round_prose.strip().replace("\n", " ")
+    body = prose or (sanitize_objective_text(committed_obs, limit=180) if committed_obs else "")
+    tag_kind = "边看边想" if prose else "边看边记"
     if not body and not impression and not uncertainties:
         return ""
     parts = []
     if body:
-        parts.append(f"> **[{span_tag}边看边记]** {body}")
+        parts.append(f"> **[{span_tag}{tag_kind}]** {body}")
     if impression:
         parts.append(f"> **当前印象**：{impression}")
     if uncertainties:
@@ -756,6 +772,9 @@ async def run_active_agent(
     # ==================== Phase 1: Online Sequential ReAct Loop ====================
     auto_advances = 0
     stage1_raw_text = ""
+    recent_step_notes: list[str] = []
+    repeat_streak = 0
+    consecutive_no_tool = 0
 
     for round_idx in range(max_rounds):
         evict_transient_frames(online_messages, transient_visual_turns, state=state, keep_recent=1)
@@ -774,48 +793,13 @@ async def run_active_agent(
             "open_uncertainties": len(state.open_uncertainties),
         }})
 
-        # Stream interim step-by-step CoT live ONLY while still actively exploring (not yet at final wrapup)
-        early_ready, _ = state.can_early_stop(question, min_duration=min_early_dur)
-        can_live_stream_tokens = live_cot and not state.finished_watching and not early_ready
         streamed_this_round = False
-        live_prefix_emitted = False
-
         usage = Usage()
         round_chunks: list[str] = []
-        pending_buf = ""
         prev_window_snapshot = state.last_step_window
         try:
             async for delta in client.stream(online_messages, usage, max_tokens=output_limit, tools=tool_defs):
                 round_chunks.append(delta)
-                if can_live_stream_tokens:
-                    pending_buf += delta
-                    if TOOL_MARKUP.search(pending_buf):
-                        can_live_stream_tokens = False
-                        continue
-                    if "\n" in pending_buf or len(pending_buf) >= 36:
-                        safe_piece = sanitize_live_cot(pending_buf, TOOL_MARKUP)
-                        pending_buf = ""
-                        if safe_piece:
-                            if not live_prefix_emitted:
-                                span_lbl = f"{clock(prev_window_snapshot[0])}–{clock(prev_window_snapshot[1])} " if prev_window_snapshot else ""
-                                yield {"type": "assistant.message.delta", "delta": f"> **[{span_lbl}边看边想]** "}
-                                live_prefix_emitted = True
-                            yield {"type": "assistant.message.delta", "delta": safe_piece.replace("\n", " ")}
-                            streamed_this_round = True
-                            streamed_any_cot = True
-            if can_live_stream_tokens and pending_buf.strip():
-                safe_tail = sanitize_live_cot(pending_buf, TOOL_MARKUP)
-                if safe_tail:
-                    if not live_prefix_emitted:
-                        span_lbl = f"{clock(prev_window_snapshot[0])}–{clock(prev_window_snapshot[1])} " if prev_window_snapshot else ""
-                        yield {"type": "assistant.message.delta", "delta": f"> **[{span_lbl}边看边想]** "}
-                        live_prefix_emitted = True
-                    yield {"type": "assistant.message.delta", "delta": safe_tail.replace("\n", " ")}
-                    streamed_this_round = True
-                    streamed_any_cot = True
-            if live_prefix_emitted:
-                yield {"type": "assistant.message.delta", "delta": "\n\n"}
-
             if not round_chunks and not usage.tool_calls and usage.finish_reason is None:
                 raise LLMError("empty", "模型没有返回任何内容，请稍后重试", True)
         except LLMError as err:
@@ -857,8 +841,43 @@ async def run_active_agent(
                 break
 
             if not state.finished_watching and auto_advances < max_auto_advances:
+                consecutive_no_tool += 1
+                safe_no_tool = sanitize_live_cot(round_text, TOOL_MARKUP)
+                is_rep_nt = _is_repetitive_step_note(safe_no_tool, recent_step_notes)
+                if is_rep_nt:
+                    repeat_streak += 1
+                elif safe_no_tool:
+                    repeat_streak = 0
+                    recent_step_notes.append(safe_no_tool)
+                    if live_cot and "【初版结论】" not in round_text:
+                        note = _format_live_step_cot(prev_window_snapshot, safe_no_tool, "", "")
+                        if note:
+                            yield {"type": "assistant.message.delta", "delta": note}
+                            streamed_any_cot = True
+
+                # Circuit breaker: stop baby-stepping if model repeats observations or refuses tool calls twice
+                if repeat_streak >= MAX_CONSECUTIVE_REPEATS or consecutive_no_tool >= MAX_CONSECUTIVE_NO_TOOL:
+                    a_tail = state.cursor_sec
+                    tool_calls += 1
+                    steps += 1
+                    ff_cid = f"tool{tool_calls}"
+                    ff_reason = "检测到连续重复观察或未调用工具，自动快进通览剩余时间轴转入全局复盘"
+                    yield tool_ev(ff_cid, "started", tool_name=ALL_TRACE_NAMES["fast_forward"])
+                    yield tool_ev(ff_cid, "input", input={"kind": "params", "params": {
+                        "start_sec": a_tail, "to_sec": vid_dur, "reason": ff_reason,
+                    }})
+                    ff_res = await active_tools.fast_forward(to_sec=vid_dur, reason=ff_reason)
+                    yield tool_ev(ff_cid, "output", stdout=ff_res.text, data=ff_res.data, exit_code=1 if ff_res.error else 0)
+                    yield tool_ev(ff_cid, "completed", result_count=ff_res.count)
+                    online_messages.append({"role": "user", "content": f"【循环熔断自动通览】\n{ff_res.text}"})
+                    stage1_raw_text = ""
+                    break
+
                 auto_advances += 1
-                online_messages.append({"role": "assistant", "content": round_text})
+                online_messages.append({
+                    "role": "assistant",
+                    "content": "（继续向后顺序观看）" if is_rep_nt else round_text,
+                })
                 step_d = default_step_duration(vid_dur)
                 a_next = state.cursor_sec
                 b_next = min(vid_dur, a_next + step_d) if vid_dur > 0 else a_next + step_d
@@ -873,7 +892,7 @@ async def run_active_agent(
                 yield tool_ev(f_cid, "input", input={"kind": "params", "params": f_params})
                 f_res = await active_tools.step_forward(
                     duration=step_d,
-                    observation=round_text[:200] if round_text.strip() else "继续向后顺序观看",
+                    observation=(round_text[:200] if (round_text.strip() and not is_rep_nt) else "继续向后顺序观看"),
                 )
                 yield tool_ev(f_cid, "output", stdout=f_res.text, data=f_res.data, exit_code=1 if f_res.error else 0)
                 yield tool_ev(f_cid, "completed", result_count=f_res.count)
@@ -881,7 +900,7 @@ async def run_active_agent(
                     "role": "user",
                     "content": (
                         f"你尚未看完视频（刚才仅看到 {fine_clock(a_next)}，且未满足早停条件：{stop_reason}），"
-                        f"系统已自动向前推进一段：\n{f_res.text}"
+                        f"系统已自动向前推进一段。下一轮请显式调用播放器工具，且只描述当前新片段的新变化，禁止复读上一段文字：\n{f_res.text}"
                     ),
                 })
                 if f_res.images:
@@ -903,17 +922,29 @@ async def run_active_agent(
             stage1_raw_text = round_text
             break
 
-        # Flush buffered prose safely when model chose to call an inspection tool after finishing/early-ready
-        if live_cot and not streamed_this_round and round_text.strip():
-            safe_prose = sanitize_live_cot(round_text, TOOL_MARKUP)
-            if safe_prose:
+        consecutive_no_tool = 0
+        safe_prose = sanitize_live_cot(round_text, TOOL_MARKUP) if round_text.strip() else ""
+        raw_obs_arg = next(
+            (str((c.arguments or {}).get("observation") or "")
+             for c in asked if c.name in ("step_forward", "fast_forward") and (c.arguments or {}).get("observation")),
+            "",
+        )
+        candidate_note = safe_prose or raw_obs_arg
+        is_rep_turn = _is_repetitive_step_note(candidate_note, recent_step_notes)
+        if is_rep_turn:
+            repeat_streak += 1
+        else:
+            repeat_streak = 0
+            if normalize_observation_fingerprint(candidate_note):
+                recent_step_notes.append(candidate_note)
+            if live_cot and safe_prose:
                 note = _format_live_step_cot(prev_window_snapshot, safe_prose, "", "")
                 if note:
                     yield {"type": "assistant.message.delta", "delta": note}
                     streamed_this_round = True
                     streamed_any_cot = True
 
-        online_messages.append(assistant_message(round_text, asked, usage.reasoning))
+        online_messages.append(assistant_message("" if is_rep_turn else round_text, asked, usage.reasoning))
         batch_images: list[tuple[str, Path]] = []
         batch_labels: list[str] = []
         batch_spans: list[tuple[float, float, str]] = []
@@ -926,6 +957,9 @@ async def run_active_agent(
             steps += 1
             tid = f"tool{tool_calls}"
             t_args = dict(call.arguments or {})
+            exec_args = dict(call.arguments or {})
+            if is_rep_turn and call.name in ("step_forward", "fast_forward"):
+                exec_args.pop("observation", None)
             if call.name == "step_forward":
                 t_args.setdefault("start_sec", round(state.cursor_sec, 2))
                 est_end = min(vid_dur, state.cursor_sec + float(t_args.get("duration") or default_step_duration(vid_dur)))
@@ -934,13 +968,18 @@ async def run_active_agent(
                 t_args.setdefault("start_sec", round(state.cursor_sec, 2))
             yield tool_ev(tid, "started", tool_name=ALL_TRACE_NAMES.get(call.name, call.name))
             yield tool_ev(tid, "input", input={"kind": "params", "params": t_args})
-            res = await active_tools.run(call.name, call.arguments or {})
+            res = await active_tools.run(call.name, exec_args)
 
             # If POHUR early-stop just became satisfied after `save_evidence` / `step_forward`, inform the agent
             post_can_stop, post_stop_why = state.can_early_stop(question, min_duration=min_early_dur)
             tool_reply_text = res.text
             if post_can_stop:
                 tool_reply_text += f"\n【POHUR 早停就绪】{post_stop_why}。下一轮无需继续推进，可直接输出初版总结回答。"
+            elif is_rep_turn and not state.finished_watching:
+                tool_reply_text += (
+                    "\n【防复读提醒】检测到你刚才提交的观察与上一段高度重复。下一轮严禁复读相同句式："
+                    "请只记录当前新片段中新出现的画面/字幕信息；若该章节画面静止未变，请直接调用 fast_forward 跳至下一章节/切镜点，或调用 scout_timeline 探路。"
+                )
 
             yield tool_ev(tid, "output", stdout=tool_reply_text, data=res.data, exit_code=1 if res.error else 0)
             yield tool_ev(tid, "completed", result_count=res.count)
@@ -952,14 +991,14 @@ async def run_active_agent(
                 d_end = float((res.data or {}).get("end", d_start))
                 t_kind = "step" if call.name in ("step_forward", "fast_forward") else "inspect"
                 batch_spans.append((d_start, max(d_start, d_end), t_kind))
-            if call.name in ("step_forward", "fast_forward"):
+            if call.name in ("step_forward", "fast_forward") and not is_rep_turn:
                 committed_obs_this_turn = str((res.data or {}).get("committed_observation") or "")
                 if t_args.get("impression"):
                     impression_updated_this_turn = state.global_impression
             if "uncertainties" in t_args or "remaining_uncertainties" in t_args or "resolved_uncertainty" in t_args:
                 uncertainties_updated_this_turn = list(state.open_uncertainties)
 
-        if live_cot and not streamed_this_round and (
+        if live_cot and not is_rep_turn and not streamed_this_round and (
             committed_obs_this_turn or impression_updated_this_turn or uncertainties_updated_this_turn
         ):
             fallback_cot = _format_live_step_cot(
@@ -968,7 +1007,7 @@ async def run_active_agent(
             if fallback_cot:
                 yield {"type": "assistant.message.delta", "delta": fallback_cot}
                 streamed_any_cot = True
-        elif live_cot and streamed_this_round and (impression_updated_this_turn or uncertainties_updated_this_turn):
+        elif live_cot and not is_rep_turn and streamed_this_round and (impression_updated_this_turn or uncertainties_updated_this_turn):
             extra_lines = []
             if impression_updated_this_turn:
                 extra_lines.append(f"> **当前印象**：{impression_updated_this_turn}")
@@ -989,6 +1028,25 @@ async def run_active_agent(
                 kind=dom_kind,
                 distilled=state.has_distilled_record_for(span_a, span_b, kind=dom_kind),
             ))
+
+        # Repetition circuit breaker: break out if the model repeats the same observation despite warning
+        if repeat_streak >= MAX_CONSECUTIVE_REPEATS:
+            if not state.finished_watching and vid_dur > 0:
+                a_tail = state.cursor_sec
+                tool_calls += 1
+                steps += 1
+                ff_cid = f"tool{tool_calls}"
+                ff_reason = "检测到连续重复观察，自动快进通览剩余时间轴转入全局复盘"
+                yield tool_ev(ff_cid, "started", tool_name=ALL_TRACE_NAMES["fast_forward"])
+                yield tool_ev(ff_cid, "input", input={"kind": "params", "params": {
+                    "start_sec": a_tail, "to_sec": vid_dur, "reason": ff_reason,
+                }})
+                ff_res = await active_tools.fast_forward(to_sec=vid_dur, reason=ff_reason)
+                yield tool_ev(ff_cid, "output", stdout=ff_res.text, data=ff_res.data, exit_code=1 if ff_res.error else 0)
+                yield tool_ev(ff_cid, "completed", result_count=ff_res.count)
+                online_messages.append({"role": "user", "content": f"【循环熔断自动通览】\n{ff_res.text}"})
+            stage1_raw_text = ""
+            break
 
         # Stagnation circuit breaker (skipped if POHUR early-stop is already ready!)
         can_stop_now, _ = state.can_early_stop(question, min_duration=min_early_dur)

@@ -38,7 +38,7 @@ __all__ = [
     "with_evidence",
 ]
 
-STAMP = r"\d{1,2}:\d{2}(?::\d{2})?"
+STAMP = r"\d{1,2}:\d{2}(?::\d{2})?(?:\.\d{1,3})?"
 MARKER = re.compile(rf"\[(?:(画面文字|画面|原声|资料|知识|推断)(?:\s*([^\[\]]*))?|({STAMP}))\]")
 SPAN = re.compile(rf"({STAMP})(?:\s*[-–—~至到]\s*({STAMP}))?")
 URL = re.compile(r"https?://[^\s<>()（）\[\]，。；、\"'“”]+")
@@ -63,7 +63,7 @@ MIN_FRAME_SLACK = 2.0
 def seconds(stamp: str) -> float:
     total = 0.0
     for part in stamp.split(":"):
-        total = total * 60 + int(part)
+        total = total * 60 + float(part)
     return total
 
 

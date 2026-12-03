@@ -71,6 +71,40 @@ def sanitize_objective_text(text: str, limit: int = MAX_OBSERVATION_CHARS) -> st
     return cleaned
 
 
+OBSERVATION_TS_NOISE_RE = re.compile(
+    r"\[?(?:画面文字|画面|原声|顺序观看发现|边看边想|边看边记)?\s*"
+    r"\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:\s*[-–—~～至到]\s*\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?)?\]?",
+)
+OBSERVATION_META_NOISE_RE = re.compile(r"(?:顺序观看发现|边看边想|边看边记|当前印象|待确认盲点)")
+OBSERVATION_PUNCT_RE = re.compile(r"[\s,，。：:；;！!？?\-–—~～“”\"'‘’（）()\[\]【】·>]+")
+
+
+def normalize_observation_fingerprint(text: str) -> str:
+    """Strip timestamps, CoT headers, and punctuation to compare semantic content across steps."""
+    s = OBSERVATION_TS_NOISE_RE.sub(" ", text or "")
+    s = OBSERVATION_META_NOISE_RE.sub(" ", s)
+    return OBSERVATION_PUNCT_RE.sub("", s).lower()
+
+
+def observation_similarity(text_a: str, text_b: str) -> float:
+    """Character 2-gram Dice similarity on timestamp-stripped observations (0.0 to 1.0)."""
+    fa = normalize_observation_fingerprint(text_a)
+    fb = normalize_observation_fingerprint(text_b)
+    if not fa or not fb:
+        return 0.0
+    if fa == fb:
+        return 1.0
+    if len(fa) < 4 or len(fb) < 4:
+        return 1.0 if fa == fb else 0.0
+    from collections import Counter
+
+    ca = Counter(fa[i:i + 2] for i in range(len(fa) - 1))
+    cb = Counter(fb[i:i + 2] for i in range(len(fb) - 1))
+    inter = sum((ca & cb).values())
+    total = sum(ca.values()) + sum(cb.values())
+    return (2.0 * inter / total) if total > 0 else 0.0
+
+
 def span_iou(a_start: float, a_end: float, b_start: float, b_end: float) -> float:
     """1D temporal Intersection-over-Union for duplicate tool window detection."""
     inter = max(0.0, min(a_end, b_end) - max(a_start, b_start))
@@ -411,6 +445,17 @@ class VideoAgentState:
                 raise ValueError(
                     f"{source_tool} timestamp must be monotonic: {start_sec:.2f} < {forward_nodes[-1].end_sec:.2f}"
                 )
+            if (
+                source_tool == "step_forward"
+                and forward_nodes
+                and forward_nodes[-1].source_tool == "step_forward"
+                and start_sec <= forward_nodes[-1].end_sec + 0.5
+                and observation_similarity(cleaned, forward_nodes[-1].observation) >= 0.80
+            ):
+                self.record_seen_span(start_sec, end_sec)
+                forward_nodes[-1].end_sec = round(max(forward_nodes[-1].end_sec, end_sec), 2)
+                forward_nodes[-1].confidence = round(max(forward_nodes[-1].confidence, conf), 2)
+                return forward_nodes[-1]
 
         if source_tool != "fast_forward":
             self.record_seen_span(start_sec, end_sec)

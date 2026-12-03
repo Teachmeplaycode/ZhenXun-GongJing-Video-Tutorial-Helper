@@ -325,6 +325,7 @@ class ActiveVideoTools:
         self.job = base.job
         self.state = state
         self.allow_unwatched = allow_unwatched
+        self._stream_unreachable = False
 
     def definitions(self, *, include_transcript_search: bool = False, include_web: bool = False,
                     papers: bool = False, audience: tuple[str, ...] = ()) -> list[dict]:
@@ -412,39 +413,85 @@ class ActiveVideoTools:
             self.state.update_next_reason(str(next_reason))
         return committed_note
 
-    async def _fetch_moments(self, times: list[float], label_prefix: str = "顺序画面") -> tuple[list[tuple[str, Path]], list[str], list[float], str]:
+    async def _fetch_moments(
+        self,
+        times: list[float],
+        label_prefix: str = "顺序画面",
+        *,
+        prefer_keyframes: bool = False,
+        window: tuple[float, float] | None = None,
+    ) -> tuple[list[tuple[str, Path]], list[str], list[float], str]:
         ok_slots = [s for s in self.job.in_time_order() if s.status == "ok" and self.job.frame_path(s.index).is_file()]
+        if prefer_keyframes and ok_slots and times:
+            if window is not None:
+                w_a, w_b = window
+                in_span = [s for s in ok_slots if w_a - 0.35 <= s.time <= w_b + 0.35]
+                min_needed = 1 if (len(times) == 1 or (w_b - w_a) <= 5.0) else min(2, len(times))
+                if len(in_span) >= min_needed:
+                    k = min(len(times), len(in_span), MAX_STEP_FRAMES)
+                    picked = (
+                        in_span if len(in_span) <= k
+                        else [in_span[round(i * (len(in_span) - 1) / max(1, k - 1))] for i in range(k)]
+                    )
+                    return (
+                        [(f"{label_prefix} · {clock(s.time)}", self.job.frame_path(s.index)) for s in picked],
+                        [f"/api/link-jobs/{self.job.id}/frames/{s.index}.jpg" for s in picked],
+                        [round(s.time, 2) for s in picked],
+                        "",
+                    )
+
+        slot_stride = (
+            (ok_slots[-1].time - ok_slots[0].time) / max(1, len(ok_slots) - 1)
+            if len(ok_slots) >= 2 else 2.5
+        )
+        reuse_tol = max(1.2, slot_stride * 0.70) if prefer_keyframes else 0.35
+
         extra_dir = self.job.root / "extra"
         extra_dir.mkdir(parents=True, exist_ok=True)
 
+        async def _safe_grab(t: float, out_path: Path) -> bool:
+            if self._stream_unreachable:
+                return False
+            try:
+                return bool(await asyncio.wait_for(self.base._grab_at(t, out_path), timeout=10.0))
+            except asyncio.TimeoutError:
+                return False
+
         async def resolve_one(t: float) -> tuple[float, Path | None, str]:
             nearest = min(ok_slots, key=lambda s: abs(s.time - t), default=None)
-            if nearest is not None and abs(nearest.time - t) <= 0.35:
+            if nearest is not None and abs(nearest.time - t) <= reuse_tol:
                 return round(nearest.time, 2), self.job.frame_path(nearest.index), f"/api/link-jobs/{self.job.id}/frames/{nearest.index}.jpg"
             out_path = extra_dir / f"{int(round(t * 100)):08d}.jpg"
-            if out_path.is_file() or await self.base._grab_at(t, out_path):
+            if out_path.is_file() or await _safe_grab(t, out_path):
                 return t, out_path, f"/api/link-jobs/{self.job.id}/extra/{out_path.name}"
             return t, None, ""
 
         fetched = await asyncio.gather(*(resolve_one(t) for t in times))
-        if not all(p is not None for _, p, _ in fetched) and await self.base._refresh():
-            fetched = await asyncio.gather(*(resolve_one(t) for t in times))
+        if not all(p is not None for _, p, _ in fetched) and not self._stream_unreachable:
+            if await self.base._refresh():
+                fetched = await asyncio.gather(*(resolve_one(t) for t in times))
+            if not any(p is not None for _, p, _ in fetched):
+                self._stream_unreachable = True
 
         chosen_images: list[tuple[str, Path]] = []
         chosen_urls: list[str] = []
         chosen_secs: list[float] = []
+        seen_paths: set[Path] = set()
         for t_actual, path, url in fetched:
-            if path is not None and path.is_file():
-                chosen_images.append((f"{label_prefix} · {fine_clock(t_actual)}", path))
+            if path is not None and path.is_file() and path not in seen_paths:
+                seen_paths.add(path)
+                stamp_lbl = clock(t_actual) if prefer_keyframes else fine_clock(t_actual)
+                chosen_images.append((f"{label_prefix} · {stamp_lbl}", path))
                 chosen_urls.append(url)
                 chosen_secs.append(t_actual)
 
         fallback_note = ""
         if not chosen_images and times:
-            a, b = min(times), max(times)
-            in_window = [s for s in ok_slots if a - 1.5 <= s.time <= b + 1.5][:MAX_STEP_FRAMES]
+            a, b = window if window is not None else (min(times), max(times))
+            pad = max(1.5, slot_stride)
+            in_window = [s for s in ok_slots if a - pad <= s.time <= b + pad][:MAX_STEP_FRAMES]
             for s in in_window:
-                chosen_images.append((f"{label_prefix} · {fine_clock(s.time)}", self.job.frame_path(s.index)))
+                chosen_images.append((f"{label_prefix} · {clock(s.time)}", self.job.frame_path(s.index)))
                 chosen_urls.append(f"/api/link-jobs/{self.job.id}/frames/{s.index}.jpg")
                 chosen_secs.append(round(s.time, 2))
             if chosen_images:
@@ -492,7 +539,9 @@ class ActiveVideoTools:
         n_frames = max(1, min(MAX_STEP_FRAMES, round(span * rate)))
         times = [round(a + span * (i + 0.5) / n_frames, 2) for i in range(n_frames)]
 
-        chosen_images, chosen_urls, chosen_secs, fallback_note = await self._fetch_moments(times, "顺序画面")
+        chosen_images, chosen_urls, chosen_secs, fallback_note = await self._fetch_moments(
+            times, "顺序画面", prefer_keyframes=(rate <= 1.05), window=(a, b)
+        )
 
         self.state.cursor_sec = b
         self.state.watched_until_sec = max(self.state.watched_until_sec, b)
@@ -676,7 +725,9 @@ class ActiveVideoTools:
         ]
 
         landing_t = capped_target if vid_dur <= 0 or capped_target < vid_dur else max(cur, round(vid_dur - 0.5, 2))
-        landing_imgs, landing_urls, landing_secs, fb_note = await self._fetch_moments([landing_t], "快进落地画面")
+        landing_imgs, landing_urls, landing_secs, fb_note = await self._fetch_moments(
+            [landing_t], "快进落地画面", prefer_keyframes=True
+        )
 
         why = reason.strip() or "快进略过中间过渡段"
         skim_brief = f"快进略过（{why}）；期间经过 {len(crossed_cuts)} 处切镜"
