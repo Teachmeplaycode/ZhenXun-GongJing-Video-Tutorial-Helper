@@ -25,7 +25,9 @@ export default function ImportActivity({ sources, primaryId, onOpen, onShowAccou
           const platform = source.platform ? platformName(source.platform) : link?.name
           const account = /元宝|视频号/.test(source.error || '') ? 'yuanbao' : source.platform || link?.id
           const Icon = source.url ? IconLink : source.kind === 'images' ? IconImage : IconFilm
-          const speechError = source.transcript?.status === 'failed' ? source.transcript.message : ''
+          const speechFailed = ['failed', 'unavailable'].includes(source.transcript?.status)
+          const speechError = speechFailed ? source.transcript.message : ''
+          const speechNotice = !speechFailed && /已跳过|已回退/.test(source.transcript?.message || '') ? source.transcript.message : ''
           const error = source.error || speechError
           const speech = speechError ? '' : speechStep(source.transcript).value
           const screen = screenStep(source.screentext).value
@@ -34,7 +36,7 @@ export default function ImportActivity({ sources, primaryId, onOpen, onShowAccou
             source.kind !== 'images' && speech && `语音 ${speech}`,
             screen && `画面文字 ${screen}`,
           ].filter(Boolean).join(' · ')
-          const hasGaps = source.missing > 0 || [source.transcript, source.screentext].some(item => item?.status === 'failed')
+          const hasGaps = source.missing > 0 || speechFailed || source.screentext?.status === 'failed'
           return (
             <li key={source.url || 'local'} className="import-activity__source" data-status={source.status}>
               <Icon size={16} />
@@ -42,6 +44,7 @@ export default function ImportActivity({ sources, primaryId, onOpen, onShowAccou
                 <strong title={source.title}>{source.title}</strong>
                 {platform || stats ? <span className="import-activity__details">{[platform, stats].filter(Boolean).join(' · ')}</span> : null}
                 {error ? <span className="import-activity__error" role="alert">{error}</span> : null}
+                {speechNotice ? <span className="import-activity__details">{speechNotice}</span> : null}
                 {source.error?.includes('「账号」') && onShowAccounts
                   ? <button type="button" className="link-btn" onClick={(event) => onShowAccounts(account, event.currentTarget)}>去扫码登录</button> : null}
               </div>

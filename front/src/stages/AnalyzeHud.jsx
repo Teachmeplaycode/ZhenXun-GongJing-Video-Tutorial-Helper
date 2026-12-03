@@ -97,7 +97,7 @@ export default function AnalyzeHud({ meta, analysis, frames, ready, notice, onNe
     ...(meta.backend ? [{ key: 'speech', label: '语音转写', ...speechStep(analysis.transcript) }] : []),
     ...(meta.backend && analysis.screentext ? [{ key: 'screen', label: '画面文字', ...screenStep(analysis.screentext) }] : []),
   ]
-  const transcriptFailed = analysis.transcript?.status === 'failed'
+  const transcriptFailed = ['failed', 'unavailable'].includes(analysis.transcript?.status)
   const screenFailed = analysis.screentext?.status === 'failed'
   const retryLabel = [analysis.missing ? `缺失的 ${analysis.missing} 帧` : '', transcriptFailed ? '语音转写' : '', screenFailed ? '画面文字' : '']
     .filter(Boolean).join('和')

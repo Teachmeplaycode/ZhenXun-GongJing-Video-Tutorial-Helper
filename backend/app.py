@@ -759,7 +759,7 @@ async def job_frame(job_id: str, index: int, detail: bool = False):
 
 @app.post("/api/link-jobs/{job_id}/retry")
 async def retry_missing(job_id: str):
-    """Sample the missing frames again (trial-limited ones excluded); a failed transcript or on-screen text pass is redone too."""
+    """Retry missing frames, unfinished transcription and failed on-screen text."""
     job = own_job(job_id)
     if busy(job):
         raise HTTPException(409, "仍在抓取中，请稍后再试")
@@ -784,7 +784,7 @@ async def retry_missing(job_id: str):
         job.video.streams = [Stream(str(kept), {}, "local-file")]
         job.video.audio_streams = [Stream(str(kept), {}, "local-file")]
         job.restored = False
-    redo_transcript = job.transcript.status == "failed"
+    redo_transcript = job.transcript.status in {"failed", "unavailable"}
     redo_screen = job.screentext.status == "failed" and sampling.saved(job.video).get("ocr_fps") != 0
     if job.restored and (redo_transcript or redo_screen or any(s.status == "missing" and s.reason != "trial" for s in job.slots)):
         # Rebuilt after a restart without stream addresses: resolve the link again first.

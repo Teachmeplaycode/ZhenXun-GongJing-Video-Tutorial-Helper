@@ -8,13 +8,14 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from modules.transcript import asr, qwen_asr, task
+from modules.transcript import asr, cloud, qwen_asr, task, timing
 
 
-def write_wav(path, seconds):
+def write_wav(path, seconds, *, silent=False):
     with wave.open(str(path), "wb") as wav:
         wav.setparams((1, 2, qwen_asr.RATE, 0, "NONE", "not compressed"))
-        wav.writeframes(b"\0\0" * (qwen_asr.RATE * seconds))
+        sample = b"\0\0" if silent else b"\x01\0"
+        wav.writeframes(sample * (qwen_asr.RATE * seconds))
     return path
 
 
@@ -68,6 +69,9 @@ def test_qwen_can_reuse_a_separate_qwen_vision_key_and_never_a_foreign_key(tmp_p
 
 
 def test_auto_and_cloud_resolution(monkeypatch):
+    from modules.transcript import qwen_local
+
+    monkeypatch.setattr(qwen_local, "available", lambda _: False)
     monkeypatch.setattr(asr, "sys", SimpleNamespace(platform="darwin"))
     assert asr.backend_name({"ASR_BACKEND": "auto"}) == asr.backend_name({}) == "mlx"
     monkeypatch.setattr(asr, "sys", SimpleNamespace(platform="linux"))
@@ -160,6 +164,95 @@ def test_splitting_uses_word_time_offsets_without_losing_english_spaces():
     assert qwen_asr._split_sentence(row, 20) == [(0.0, 16.0, row["text"])]
 
 
+def test_invalid_sentence_bounds_recover_from_complete_word_alignment():
+    words = [
+        {"text": "打开", "begin_time": 240.0, "end_time": 510},
+        {"text": "Blender", "begin_time": 530, "end_time": 980, "punctuation": "。"},
+    ]
+    row = sentence(1, 500, 500, "打开 Blender。", words=words)
+    assert qwen_asr._split_sentence(row, 2) == [(0.24, 0.98, "打开 Blender。")]
+    row["text"] = "现在打开 Blender。"
+    with pytest.raises(qwen_asr.QwenASRError, match="无效的时间戳"):
+        qwen_asr._split_sentence(row, 2)
+
+
+def test_a_bad_timestamp_chunk_keeps_verified_neighbors_and_reports_the_gap(tmp_path, monkeypatch):
+    wav = write_wav(tmp_path / "long.wav", 3)
+    monkeypatch.setattr(cloud, "CHUNK_SECONDS", 1)
+    timings = {}
+    responses = iter([
+        stream(output(sentence(1, 100.0, 600.0, "第一步。"))),
+        stream(output(sentence(1, 200, 200, "没有可用时间区间。"))),
+        stream(output(sentence(1, 100, 700, "第三步。"))),
+    ])
+    token = timing.STAGES.set(timings)
+    try:
+        segments = asyncio.run(qwen_asr.transcribe(
+            wav, config={"QWEN_ASR_API_KEY": "fixture-only"}, transport=httpx.MockTransport(lambda _: next(responses)),
+        ))
+    finally:
+        timing.STAGES.reset(token)
+    assert segments == [
+        {"start": 0.1, "end": 0.6, "text": "第一步。"},
+        {"start": 2.1, "end": 2.7, "text": "第三步。"},
+    ]
+    assert timings["qwen_invalid_rows"] == 1
+
+
+def test_job_with_no_valid_speech_timestamps_remains_retryable(tmp_path):
+    wav = write_wav(tmp_path / "short.wav", 1)
+    response = stream(output(sentence(1, 100, 100, "有文字但没有时间区间。")))
+    with pytest.raises(qwen_asr.QwenASRError, match="无效的时间戳"):
+        asyncio.run(qwen_asr.transcribe(
+            wav, config={"QWEN_ASR_API_KEY": "fixture-only"}, transport=httpx.MockTransport(lambda _: response),
+        ))
+
+
+def test_cumulative_final_discards_only_the_already_timed_prefix(tmp_path):
+    wav = write_wav(tmp_path / "speech-on-both-sides-of-pause.wav", 30)
+    prefix = {"text": "打开", "begin_time": 180, "end_time": 720, "punctuation": "。", "fixed": True}
+    tail = {"text": "关闭", "begin_time": 26900, "end_time": 28000, "punctuation": "。", "fixed": True}
+    earlier = sentence(1, 180, 720, "打开。", words=[prefix])
+    cumulative = sentence(2, 180, 28000, "打开。关闭。", words=[prefix, tail])
+    same_response = stream(output(earlier), output(cumulative))
+    segments = asyncio.run(qwen_asr.transcribe(
+        wav, config={"QWEN_ASR_API_KEY": "fixture-only"}, transport=httpx.MockTransport(lambda _: same_response),
+    ))
+    assert segments == [
+        {"start": 0.18, "end": 0.72, "text": "打开。"},
+        {"start": 26.9, "end": 28.0, "text": "关闭。"},
+    ]
+
+    shifted_prefix = {**prefix, "end_time": 810}
+    changed = sentence(2, 180, 28000, "打开。关闭。", words=[shifted_prefix, tail])
+    changed_response = stream(output(earlier), output(changed))
+    segments = asyncio.run(qwen_asr.transcribe(
+        wav, config={"QWEN_ASR_API_KEY": "fixture-only"}, transport=httpx.MockTransport(lambda _: changed_response),
+    ))
+    assert segments == [
+        {"start": 0.18, "end": 0.72, "text": "打开。"},
+        {"start": 0.18, "end": 0.81, "text": "打开。"},
+        {"start": 26.9, "end": 28.0, "text": "关闭。"},
+    ]
+
+
+def test_fixed_cumulative_final_replaces_the_provisional_prefix(tmp_path):
+    wav = write_wav(tmp_path / "provisional-then-fixed.wav", 30)
+    prefix = {"text": "打开", "begin_time": 180, "end_time": 720, "punctuation": "。", "fixed": False}
+    revised = {**prefix, "end_time": 650, "fixed": True}
+    tail = {"text": "关闭", "begin_time": 26900, "end_time": 28000, "punctuation": "。", "fixed": True}
+    earlier = sentence(1, 180, 720, "打开。", words=[prefix])
+    cumulative = sentence(2, 180, 28000, "打开。关闭。", words=[revised, tail])
+    response = stream(output(earlier), output(cumulative))
+    segments = asyncio.run(qwen_asr.transcribe(
+        wav, config={"QWEN_ASR_API_KEY": "fixture-only"}, transport=httpx.MockTransport(lambda _: response),
+    ))
+    assert segments == [
+        {"start": 0.18, "end": 0.65, "text": "打开。"},
+        {"start": 26.9, "end": 28.0, "text": "关闭。"},
+    ]
+
+
 @pytest.mark.parametrize(("response", "message"), [
     (lambda: httpx.Response(401, text="do not echo this body"), "鉴权失败"),
     (lambda: httpx.Response(429, text="do not echo this body"), "请求受限"),
@@ -175,7 +268,7 @@ def test_cloud_errors_are_recoverable_and_sanitized(tmp_path, response, message)
     assert "do not echo this body" not in str(exc.value)
 
 
-def test_no_speech_is_valid_but_missing_credentials_are_retryable(tmp_path, monkeypatch):
+def test_no_speech_is_valid_but_cloud_without_credentials_is_unavailable(tmp_path, monkeypatch):
     wav = write_wav(tmp_path / "short.wav", 1)
     transport = httpx.MockTransport(lambda _: httpx.Response(200, json={"output": {"text": ""}}))
     assert asyncio.run(qwen_asr.transcribe(wav, config={"QWEN_ASR_API_KEY": "fixture-only"},
@@ -187,5 +280,16 @@ def test_no_speech_is_valid_but_missing_credentials_are_retryable(tmp_path, monk
     assert job.transcript.status == "none"
     job.video.audio_streams = [object()]
     asyncio.run(task.run_transcript(job))
-    assert job.transcript.status == "failed"
+    assert job.transcript.status == "unavailable"
     assert events[-1]["message"] == qwen_asr.MISSING_KEY
+
+
+def test_silent_pcm_is_not_sent_to_the_provider(tmp_path):
+    wav = write_wav(tmp_path / "silent.wav", 1, silent=True)
+
+    def unexpected_upload(_):
+        pytest.fail("exact digital silence should not reach the cloud")
+
+    assert asyncio.run(qwen_asr.transcribe(
+        wav, config={"QWEN_ASR_API_KEY": "fixture-only"}, transport=httpx.MockTransport(unexpected_upload),
+    )) == []

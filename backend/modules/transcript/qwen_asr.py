@@ -11,7 +11,7 @@ import httpx
 from .. import spend
 from ..llm.client import LLMConfig, LLMError, origin_of
 from ..llm_protocol import PRESETS, endpoint_parts, preset_name
-from . import paraformer
+from . import paraformer, timing
 from .audio import RATE
 from .cloud import Chunk, CloudASRError, recognize_wav
 
@@ -20,6 +20,7 @@ ENDPOINT = "/api/v1/services/aigc/multimodal-generation/generation"
 DEFAULT_MODEL = "qwen-audio-3.1-asr-flash"
 DURATION_MODEL = "qwen-audio-3.0-asr-flash"
 MISSING_KEY = "请在设置中填写千问语音转写 API Key，或配置同一千问平台的问答或视觉密钥"
+PAUSE_MS = 2000
 
 
 class QwenASRError(CloudASRError):
@@ -54,36 +55,128 @@ def model_name(config: dict[str, str]) -> str:
     return config.get("QWEN_ASR_MODEL", "").strip() or DEFAULT_MODEL
 
 
+def _valid_bounds(start, end, duration_ms: float) -> bool:
+    # Bound numeric millisecond values while allowing the existing tolerance for audio padding.
+    return (type(start) in (int, float) and type(end) in (int, float)
+            and 0 <= start < end <= duration_ms + 1000 and start < duration_ms)
+
+
+def _timed_words(text: str, rows, duration_ms: float) -> list[dict]:
+    """Accept word timings only if they account for all the sentence text, including punctuation."""
+    if not isinstance(rows, list):
+        return []
+    cursor, words = 0, []
+    for word in rows:
+        if not isinstance(word, dict):
+            return []
+        word_text, punctuation = word.get("text"), word.get("punctuation") or ""
+        if not isinstance(word_text, str) or not isinstance(punctuation, str):
+            return []
+        token = word_text + punctuation
+        index = text.find(token, cursor)
+        first, last = word.get("begin_time"), word.get("end_time")
+        if (not word_text or index < 0 or text[cursor:index].strip() or word.get("fixed") is False
+                or not _valid_bounds(first, last, duration_ms)):
+            return []
+        if words and (first < words[-1]["begin_time"] or last < words[-1]["end_time"]):
+            return []
+        next_cursor = index + len(token)
+        words.append({"begin_time": first, "end_time": last, "text": text[cursor:next_cursor]})
+        cursor = next_cursor
+    return [] if text[cursor:].strip() else words
+
+
+def _word_identity(word: dict) -> tuple:
+    return word["begin_time"], word["end_time"], word["text"].strip()
+
+
+def _uncovered_suffix(sentence: dict, completed: list[dict], duration: float) -> dict | None:
+    """Trim exact timed prefixes already finalized at this same start."""
+    text = sentence.get("text")
+    if not completed or not isinstance(text, str):
+        return sentence
+    duration_ms = duration * 1000
+    words = _timed_words(text, sentence.get("words"), duration_ms)
+    identities = [_word_identity(word) for word in words]
+    covered = 0
+    for earlier in completed:
+        prefix = _timed_words(earlier["text"], earlier.get("words"), duration_ms)
+        count = len(prefix)
+        if not covered < count <= len(words):
+            continue
+        if identities[:count] == [_word_identity(word) for word in prefix]:
+            if count == len(words) or words[count]["begin_time"] >= prefix[-1]["end_time"]:
+                covered = count
+    if not covered:
+        return sentence
+    if covered == len(words):
+        return None
+    tail = words[covered:]
+    return {"begin_time": tail[0]["begin_time"], "end_time": tail[-1]["end_time"],
+            "text": "".join(word["text"] for word in tail), "words": tail}
+
+
+def _complete_text(text: str) -> str:
+    return "".join(text.split()).rstrip("，。！？；,.!?;")
+
+
+def _prefer_fixed_finals(rows: list[dict], duration: float) -> list[dict]:
+    """Use a later fixed word sequence when it fully covers an earlier provisional sentence."""
+    fixed_by_start, chosen = {}, []
+    for row in reversed(rows):
+        text, start = row.get("text"), row.get("begin_time")
+        if isinstance(text, str) and type(start) in (int, float):
+            words = row.get("words")
+            unstable = isinstance(words, list) and any(
+                isinstance(word, dict) and word.get("fixed") is False for word in words
+            )
+            if unstable:
+                spoken = _complete_text(text)
+                if spoken and spoken in fixed_by_start.get(start, ()):
+                    continue
+            elif fixed := _timed_words(text, words, duration * 1000):
+                if fixed[0]["begin_time"] == start:
+                    covered = fixed_by_start.setdefault(start, set())
+                    prefix = ""
+                    for word in fixed:
+                        prefix += word["text"]
+                        covered.add(_complete_text(prefix))
+        chosen.append(row)
+    return chosen[::-1]
+
+
+def _split_at_word_pauses(words: list[dict]) -> list[dict]:
+    pieces, start = [], 0
+    for index in range(1, len(words) + 1):
+        if index < len(words) and words[index]["begin_time"] - words[index - 1]["end_time"] < PAUSE_MS:
+            continue
+        group = words[start:index]
+        pieces.append({
+            "begin_time": group[0]["begin_time"], "end_time": group[-1]["end_time"],
+            "text": "".join(word["text"] for word in group), "words": group,
+        })
+        start = index
+    return pieces
+
+
 def _split_sentence(sentence: dict, duration: float) -> list[tuple[float, float, str]]:
     text = sentence.get("text")
     if not isinstance(text, str) or not text.strip():
         return []
     start, end = sentence.get("begin_time"), sentence.get("end_time")
-    if not (type(start) is int and type(end) is int and 0 <= start < end
-            and start / 1000 < duration and end / 1000 <= duration + 1):
-        raise QwenASRError("千问语音转写返回了无效的时间戳")
-    whole = [(start / 1000, min(end / 1000, duration), text.strip())]
-    if end - start <= paraformer.MAX_SECONDS * 1000:
-        return whole
-
-    # Map word timings back to the sentence itself before splitting. This preserves spaces and
-    # punctuation, particularly in English, and keeps the real sentence if tokens don't align.
-    cursor, words = 0, []
-    for word in sentence.get("words") or []:
-        if not isinstance(word, dict):
-            return whole
-        token = (word.get("text") or "") + (word.get("punctuation") or "")
-        index = text.find(token, cursor)
-        first, last = word.get("begin_time"), word.get("end_time")
-        if (not token or index < 0 or text[cursor:index].strip() or word.get("fixed") is False
-                or type(first) is not int or type(last) is not int or not start <= first < last <= end):
-            return whole
-        next_cursor = index + len(token)
-        words.append({"begin_time": first, "end_time": last, "text": text[cursor:next_cursor]})
-        cursor = next_cursor
-    if text[cursor:].strip() or not words:
-        return whole
-    result = paraformer.split({**sentence, "words": words})
+    duration_ms = duration * 1000
+    valid = _valid_bounds(start, end, duration_ms)
+    words = _timed_words(text, sentence.get("words"), duration_ms)
+    if not valid:
+        if not words:
+            raise QwenASRError("千问语音转写返回了无效的时间戳")
+        start, end = words[0]["begin_time"], words[-1]["end_time"]
+    elif words and (words[0]["begin_time"] < start or words[-1]["end_time"] > end):
+        words = []
+    pieces = _split_at_word_pauses(words)
+    if len(pieces) < 2:
+        pieces = [{"text": text, "begin_time": start, "end_time": end, "words": words}]
+    result = [part for piece in pieces for part in paraformer.split(piece)]
     return [(first, min(last, duration), line) for first, last, line in result if first < duration]
 
 
@@ -119,7 +212,7 @@ def _record_usage(model: str, usage: dict, duration: float) -> None:
     spend.record("asr", yuan, seconds if reported_seconds else duration)
 
 
-async def _recognize(client: httpx.AsyncClient, model: str, language: str, chunk: Chunk) -> list[dict]:
+async def _recognize(client: httpx.AsyncClient, model: str, language: str, chunk: Chunk) -> tuple[list[dict], int]:
     encoded = (await asyncio.to_thread(base64.b64encode, chunk.wav)).decode("ascii")
     parameters = {"format": "wav", "sample_rate": str(RATE)}
     if language and language != "auto":
@@ -169,11 +262,26 @@ async def _recognize(client: httpx.AsyncClient, model: str, language: str, chunk
     _record_usage(model, usage, chunk.duration)
     if not saw_output or pending or (saw_speech and not finals):
         raise QwenASRError("千问语音转写返回的结果不完整，请重试")
-    segments = []
-    for sentence in finals.values():
+    segments, invalid_rows = [], 0
+    completed_by_start = {}
+    for sentence in _prefer_fixed_finals(list(finals.values()), chunk.duration):
+        start_ms = sentence.get("begin_time")
+        earlier = completed_by_start.get(start_ms, []) if type(start_ms) in (int, float) else []
+        uncovered = _uncovered_suffix(sentence, earlier, chunk.duration)
+        if uncovered is None:
+            continue
+        try:
+            pieces = _split_sentence(uncovered, chunk.duration)
+        except QwenASRError:
+            invalid_rows += 1
+            continue
+        if pieces and type(start_ms) in (int, float):
+            completed_by_start.setdefault(start_ms, []).append(sentence)
         segments.extend({"start": chunk.offset + start, "end": chunk.offset + end, "text": text}
-                        for start, end, text in _split_sentence(sentence, chunk.duration))
-    return sorted(segments, key=lambda segment: segment["start"])
+                        for start, end, text in pieces)
+    if saw_speech and not segments and not invalid_rows:
+        raise QwenASRError("千问语音转写返回的结果不完整，请重试")
+    return sorted(segments, key=lambda segment: segment["start"]), invalid_rows
 
 
 async def transcribe(path: Path, *, config: dict[str, str], transport: httpx.AsyncBaseTransport | None = None) -> list[dict]:
@@ -184,6 +292,25 @@ async def transcribe(path: Path, *, config: dict[str, str], transport: httpx.Asy
     if model not in {DEFAULT_MODEL, DURATION_MODEL}:
         raise QwenASRError("请选择帧寻支持的千问语音转写模型")
     language = config.get("ASR_LANGUAGE", "auto").strip()
+    invalid_rows = silent_chunks = 0
     async with httpx.AsyncClient(base_url=BASE_URL, timeout=120, transport=transport,
                                  headers={"Authorization": f"Bearer {api_key}", "X-DashScope-SSE": "enable"}) as client:
-        return await recognize_wav(path, lambda chunk: _recognize(client, model, language, chunk))
+        async def recognize(chunk: Chunk) -> list[dict]:
+            nonlocal invalid_rows, silent_chunks
+            # cloud.recognize_wav prepares mono 16-bit PCM with the samples at the end of the WAV.
+            pcm_bytes = chunk.frames * 2
+            if chunk.wav.count(b"\0", -pcm_bytes) == pcm_bytes:
+                silent_chunks += 1
+                return []
+            segments, dropped = await _recognize(client, model, language, chunk)
+            invalid_rows += dropped
+            return segments
+
+        segments = await recognize_wav(path, recognize)
+    if invalid_rows:
+        timing.note(qwen_invalid_rows=invalid_rows)
+        if not segments:
+            raise QwenASRError("千问语音转写返回了无效的时间戳")
+    if silent_chunks:
+        timing.note(qwen_silent_chunks=silent_chunks)
+    return segments

@@ -110,7 +110,22 @@ test('模型与 API 可切换语音转写服务商并分别保存密钥', async 
   await expect(qwenKey).toHaveCount(0)
   await expect(groqKey).toHaveCount(0)
   await expect(paraformerKey).toHaveCount(0)
+  await engine.selectOption('qwen-local')
+  await expect(qwenKey).toHaveCount(0)
+  await asr.getByLabel('Qwen3-ASR 本机运行时').selectOption('torch')
+  await asr.getByLabel('Qwen3-ASR 模型路径').fill('/opt/models/Qwen3-ASR-0.6B')
+  await asr.getByLabel('Qwen3 ForcedAligner 路径').fill('/opt/models/Qwen3-ForcedAligner-0.6B')
+  expect(await save()).toEqual({
+    values: {
+      ASR_BACKEND: 'qwen-local',
+      QWEN_LOCAL_RUNTIME: 'torch',
+      QWEN_LOCAL_MODEL: '/opt/models/Qwen3-ASR-0.6B',
+      QWEN_LOCAL_ALIGNER: '/opt/models/Qwen3-ForcedAligner-0.6B',
+    },
+    clear: [],
+  })
   await engine.selectOption({ label: '千问 ASR（云端）' })
+  await expect(asr.getByLabel('Qwen3-ASR 模型路径')).toHaveCount(0)
   await expect(model).toHaveValue('qwen-audio-3.1-asr-flash')
   await expect(qwenKey).toHaveAttribute('type', 'password')
   await expect(qwenKey).toHaveAccessibleDescription(/复用同一千问/)

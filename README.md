@@ -90,7 +90,7 @@ DEEPSEEK_API_KEY=替换为你的密钥
 
 | | macOS 默认 | Linux 默认 | 手工切换 |
 | --- | --- | --- | --- |
-| 语音转写 | mlx-whisper（`whisper-large-v3-turbo`） | faster-whisper（CPU int8，默认 `small`，`ASR_CPU_THREADS` 控制线程数） | `ASR_BACKEND=mlx` / `faster-whisper` |
+| 语音转写 | 已就绪的 Qwen3-ASR（MLX），或 mlx-whisper | 已就绪的 Qwen3-ASR（CPU），或 faster-whisper（CPU int8） | 在「模型与 API → 语音转写」选择本机或云端后端。[安装与配置](backend/README.md#本机-qwen3-asr) |
 | 画面文字 | macOS Vision | RapidOCR ONNX | `OCR_BACKEND=vision` / `rapidocr` |
 
 - Apple Silicon macOS 上，mlx-whisper 与 Vision 依赖按平台标记安装。

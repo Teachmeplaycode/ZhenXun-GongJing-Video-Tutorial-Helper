@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import platform
 import shutil
 import signal
 import socket
@@ -182,12 +183,14 @@ def child_environment() -> dict[str, str]:
             "VITE_API_BASE": "", "VITE_BASE": "/", "PUBLIC_DEMO": "off"}
 
 
-def install_deps() -> bool:
+def install_deps(qwen_asr: str | None = None) -> bool:
     print(f"{BOLD}依赖{RESET}")
     env = child_environment()
     command = ["uv", "sync", "--frozen", "--python", "3.12"]
     if not IS_MAC:
         command += ["--extra", "cloud"]
+    if qwen_asr:
+        command += ["--extra", f"qwen-local-{qwen_asr}"]
     if subprocess.run(command, cwd=BACKEND, env=env).returncode:
         fail("后端依赖安装失败，请检查网络后重试")
         return False
@@ -257,7 +260,10 @@ def main() -> int:
     parser.add_argument("--check", action="store_true", help="只检查环境，不启动")
     parser.add_argument("--no-browser", action="store_true", help="不自动打开浏览器")
     parser.add_argument("--skip-install", action="store_true", help="使用已安装的依赖，不联网安装")
+    parser.add_argument("--qwen-asr", choices=("mlx", "torch"), help="为本机 Qwen3-ASR 安装 MLX 或 CPU 推理依赖")
     args = parser.parse_args()
+    if args.qwen_asr == "mlx" and not (IS_MAC and platform.machine() == "arm64"):
+        parser.error("Qwen3-ASR 的 MLX 运行时需要 Apple Silicon，请选择 --qwen-asr torch")
     print(f"\n{BOLD}GongJ!ng? 帧寻本地启动检查{RESET}", flush=True)
     try:
         API_PORT = int(os.environ.get("API_PORT", "8000"))
@@ -282,7 +288,7 @@ def main() -> int:
     import atexit
     atexit.register(cleanup)
     try:
-        if not args.skip_install and not install_deps():
+        if not args.skip_install and not install_deps(args.qwen_asr):
             return 1
         if not backend_python().is_file() or not (FRONT / "node_modules").is_dir():
             fail("尚未安装依赖，请去掉 --skip-install 后重试")

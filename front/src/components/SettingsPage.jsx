@@ -10,6 +10,9 @@ const SOURCE_LABEL = { local: '设置面板', environment: '环境变量', env: 
 const CHECK_LABELS = { connection: '连接', stream: '流式回复', usage: '用量', vision: '看图', tools: '工具调用', reasoning: '推理字段' }
 const SEARCH_LABELS = { deepseek: 'DeepSeek', searxng: 'SearXNG', tavily: 'Tavily', ddgs: 'ddgs' }
 const ASR_FIELDS = {
+  QWEN_LOCAL_RUNTIME: 'qwen-local',
+  QWEN_LOCAL_MODEL: 'qwen-local',
+  QWEN_LOCAL_ALIGNER: 'qwen-local',
   QWEN_ASR_MODEL: 'qwen-cloud',
   QWEN_ASR_API_KEY: 'qwen-cloud',
   DASHSCOPE_API_KEY: 'paraformer',
