@@ -10,6 +10,8 @@ export function withSavedIds(messages, saved) {
       && (message.savedId != null ? row.id === message.savedId
         : (row.manual || null) === (message.manual || null)
           && (row.content || '') === (message.text || '')
+          && (!message.turnId || row.turn_id === message.turnId)
+          && (!message.source || row.source?.id === message.source.id)
           && (message.role !== 'user' || (row.command || null) === (message.command || null))))
     if (index < 0) return { ...message, savedId: null }
     cursor = index + 1

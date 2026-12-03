@@ -3,6 +3,7 @@ import json
 from types import SimpleNamespace
 
 import pytest
+from fastapi.testclient import TestClient
 
 from modules.frames import FrameJob
 from modules.store import SessionStore
@@ -106,5 +107,117 @@ def test_stopping_an_active_answer_closes_the_stream_and_saves_findings(tmp_path
 
     try:
         asyncio.run(stop_after_first_finding())
+    finally:
+        store.close()
+
+
+def test_grouped_sources_stay_in_one_saved_conversation(tmp_path, monkeypatch):
+    import app
+
+    async def resolve(url, _):
+        return None, ResolvedVideo("bilibili", url, f"https://www.bilibili.com/{url}", url, 6, [])
+
+    store = SessionStore(tmp_path / "db.sqlite3")
+    monkeypatch.setattr(app, "store", store)
+    monkeypatch.setattr(app, "jobs", {})
+    monkeypatch.setattr(app, "DATA_DIR", tmp_path / "jobs")
+    monkeypatch.setattr(app, "registry", SimpleNamespace(resolve=resolve))
+    monkeypatch.setattr(app, "spawn", lambda work: work.close())
+    monkeypatch.setattr(app, "warm_decider", lambda: None)
+    monkeypatch.setattr(app.chapter_service, "start", lambda _: None)
+    monkeypatch.setattr(app.member_service, "charge", lambda _: None)
+    monkeypatch.delenv("PUBLIC_DEMO", raising=False)
+
+    async def fake_answer(job, *args, **kwargs):
+        yield {"type": "assistant.message.delta", "delta": job.video.title}
+        yield {"type": "run.completed"}
+
+    monkeypatch.setattr(app, "run_agent", fake_answer)
+    monkeypatch.setattr(app, "get_llm", lambda: None)
+    monkeypatch.setattr(app, "get_decider", lambda: None)
+
+    def add_source(client, title, **options):
+        result = client.post("/api/link-jobs", json={"url": title, **options})
+        assert result.status_code == 200, result.text
+        return result.json()
+
+    try:
+        client = TestClient(app.app)
+        root = add_source(client, "main")["job_id"]
+        unrelated = add_source(client, "independent")["job_id"]
+        fifth = add_source(client, "fifth", session_id=root, source_order=4)["job_id"]
+        second, third, fourth = [add_source(client, title, session_id=fifth, source_order=i)["job_id"]
+                                 for i, title in enumerate(("second", "third", "fourth"), 1)]
+        source_ids = [root, second, third, fourth, fifth]
+        assert {item["id"] for item in client.get("/api/sessions").json()["sessions"]} == {root, unrelated}
+        opened = client.get(f"/api/sessions/{root}").json()
+        assert opened["session_id"] == root
+        assert [source["job_id"] for source in opened["sources"]] == source_ids
+        assert client.get(f"/api/sessions/{second}").json()["session_id"] == root
+
+        def ask(video_id, order):
+            return client.post("/api/agent/runs", json={"video_id": video_id, "question": "分别讲了什么？",
+                               "session_id": root, "turn_id": "one-question", "source_order": order}).text
+
+        assert '"code": "session_mismatch"' in ask(unrelated, 0)
+        for order in reversed(range(5)):
+            assert '"type": "run.completed"' in ask(source_ids[order], order)
+        assert '"type": "run.completed"' in ask(second, 1)  # reusing the id cannot add a duplicate row
+        saved = client.get(f"/api/sessions/{root}").json()["messages"]
+        assert [item["role"] for item in saved] == ["user", *["assistant"] * 5]
+        assert [item["source"]["id"] for item in saved[1:]] == source_ids
+        assert store.history(root, source_id=second)[-1]["content"] == "second"
+        assert store.history(root)[-1]["content"] == "main"
+        assert store.messages(unrelated) == []
+        assert store.messages(second) == []
+        app.jobs[fifth].running = True
+        assert client.delete(f"/api/sessions/{root}").status_code == 409
+        app.jobs[fifth].running = False
+        assert client.delete(f"/api/sessions/{root}").status_code == 200
+        assert all(client.get(f"/api/link-jobs/{id_}").status_code == 404 for id_ in source_ids)
+        assert store.ids() == {unrelated}
+    finally:
+        store.close()
+
+
+def test_manual_cards_are_saved_with_their_attached_source(tmp_path, monkeypatch):
+    import app
+    from modules.agent.tools import ToolResult
+
+    store = SessionStore(tmp_path / "db.sqlite3")
+    primary = make_job(tmp_path / "primary", ["ok"])
+    child = make_job(tmp_path / "child", ["ok"])
+    child.id, child.video.title = "child", "第二个视频"
+    for job in (primary, child):
+        job.transcript, job.screentext = app.Transcript(), app.ScreenText()
+    store.create(primary, "第一个链接")
+    store.create(child, "第二个链接", parent_id=primary.id)
+    monkeypatch.setattr(app, "store", store)
+    monkeypatch.setattr(app, "jobs", {primary.id: primary, child.id: child})
+    monkeypatch.delenv("PUBLIC_DEMO", raising=False)
+
+    async def fake_replay(_tools, _name, args):
+        return ToolResult("慢放", "选中的片段", 2, data=args)
+
+    monkeypatch.setattr(app.AgentTools, "run", fake_replay)
+    client = TestClient(app.app)
+    try:
+        assert client.post(f"/api/link-jobs/{primary.id}/replay", json={"start": 1, "end": 2}).status_code == 200
+        assert client.post(f"/api/link-jobs/{child.id}/studio", json={"text": "截取", "start": 3, "end": 6}).status_code == 200
+        assert client.post(f"/api/link-jobs/{child.id}/replay", json={"start": 4, "end": 5}).status_code == 200
+
+        rows = client.get(f"/api/sessions/{primary.id}").json()["messages"]
+        assert [row["manual"] for row in rows] == ["replay", "clip", "replay"]
+        assert "source" not in rows[0]
+        assert rows[1]["source"] == rows[2]["source"] == {
+            "id": child.id, "title": "第二个视频", "duration": 60.0, "kind": "video"}
+        assert store.source_messages(primary.id) == rows[:1]
+        assert store.source_messages(child.id) == rows[1:]
+        assert store.framed(primary.id) == [(1.0, 2.0)]
+        assert store.framed(child.id) == [(4.0, 5.0)]
+        store.add_turn_message(primary.id, "user", "这段在做什么？", data={"turn_id": "child-turn", "video_id": child.id})
+        assert store.framed(child.id) == []
+        assert store.framed(primary.id) == [(1.0, 2.0)]
+        assert store.history(primary.id, source_id=child.id) == []
     finally:
         store.close()

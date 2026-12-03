@@ -62,7 +62,7 @@ function SelectedCommand({ command, onRemove }) {
 //   pictures and no text asks where the person is stuck.
 // complete(text, signal) → the rest of the question; hints: questions to complete from without asking.
 export default function Composer({ draft, setDraft, command = null, setCommand, running, blocked = false, onSend, onStop, selected, onRemoveFrame, onClearSelection, onPickFrames, scopeNote, clip = null, onClearClip = null,
-  suggestions = [], onSuggest = null, stuckPill = false, onUpload = null, complete = null, hints = [], timeline = null }) {
+  canImportLinks = false, linksToImport = 0, suggestions = [], onSuggest = null, stuckPill = false, onUpload = null, complete = null, hints = [], timeline = null }) {
   const [switches, setSwitches] = useState(loadSwitches)
   const [active, setActive] = useState(0)
   const [dismissed, setDismissed] = useState(false)
@@ -185,6 +185,10 @@ export default function Composer({ draft, setDraft, command = null, setCommand, 
 
   const pills = !selectedCommand && !draft && !running && !blocked && onSuggest ? suggestions.slice(0, 4) : []
   const stuck = !selectedCommand && stuckPill && onUpload && !draft && !running && !images.length
+  const attachmentHint = [canImportLinks && '粘贴视频链接', onUpload && '粘贴或拖入截图'].filter(Boolean).join('、')
+  const placeholder = selectedCommand ? '补充你关注的问题（可选），直接发送也可以'
+    : attachmentHint ? `问点什么…  可${attachmentHint}，Enter 发送`
+      : '问点什么…  输入 / 选择常用任务，Enter 发送，Shift + Enter 换行'
   return (
     <div className="composer" onDragOver={(e) => { if (onUpload && [...e.dataTransfer.types].includes('Files')) e.preventDefault() }}
       onDrop={(e) => { if (onUpload && e.dataTransfer.files.length) { e.preventDefault(); addFiles(e.dataTransfer.files) } }}>
@@ -270,7 +274,7 @@ export default function Composer({ draft, setDraft, command = null, setCommand, 
             className="composer__input"
             rows={1}
             value={draft}
-            placeholder={selectedCommand ? '补充你关注的问题（可选），直接发送也可以' : onUpload ? '问点什么…  可以粘贴或拖入截图；输入 / 选择常用任务，Enter 发送' : '问点什么…  输入 / 选择常用任务，Enter 发送，Shift + Enter 换行'}
+            placeholder={placeholder}
             onChange={(e) => { setDraft(e.target.value); setActive(0); setDismissed(false); setManualMenu(false) }}
             onKeyDown={onKeyDown}
             onPaste={onPaste}
@@ -303,7 +307,7 @@ export default function Composer({ draft, setDraft, command = null, setCommand, 
             <Glyph name="pinwheel" className="command-glyph" /> 命令
           </button>
           {/* the scope first; what the video holds (sentences, captions…) on hover, to keep the row short */}
-          <span className="composer__scope mono-sm" title={scopeNote}>{String(scopeNote || '').split(' · ')[0]}</span>
+          <span className="composer__scope mono-sm" title={scopeNote}>{linksToImport ? scopeNote : String(scopeNote || '').split(' · ')[0]}</span>
           {running ? (
             <button type="button" className="btn btn--dark btn--icon composer__action" onClick={onStop} aria-label="停止" title="停止"><IconStop /></button>
           ) : (

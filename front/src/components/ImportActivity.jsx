@@ -36,7 +36,7 @@ export default function ImportActivity({ sources, primaryId, onOpen, onShowAccou
           ].filter(Boolean).join(' · ')
           const hasGaps = source.missing > 0 || [source.transcript, source.screentext].some(item => item?.status === 'failed')
           return (
-            <li key={source.url || 'local'} className="import-activity__source" data-status={source.status}>
+            <li key={source.key || source.id || source.url || 'local'} className="import-activity__source" data-status={source.status}>
               <Icon size={16} />
               <div className="import-activity__source-content">
                 <strong title={source.title}>{source.title}</strong>
@@ -52,7 +52,7 @@ export default function ImportActivity({ sources, primaryId, onOpen, onShowAccou
               </span>
               {onRetry && source.id && source.id === primaryId && (source.status === 'done' && hasGaps || retrying)
                 ? <button type="button" className="link-btn import-activity__retry" onClick={onRetry} disabled={retrying}>重试未完成内容</button> : null}
-              {source.id && primaryId !== source.id && source.status === 'done' && onOpen
+              {source.id && primaryId !== source.id && ['done', 'reading'].includes(source.status) && onOpen
                 ? <button type="button" className="link-btn" onClick={() => onOpen(source.id)}>打开来源</button> : null}
             </li>
           )

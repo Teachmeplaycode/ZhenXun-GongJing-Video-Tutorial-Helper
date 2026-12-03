@@ -76,3 +76,27 @@ def test_print_export_uses_current_slot_and_disk_availability(api, restored):
     assert f'/api/link-jobs/{job.id}/frames/1.jpg' not in response.text
     assert f'/api/link-jobs/{job.id}/frames/2.jpg' not in response.text
     assert (f'/api/link-jobs/{job.id}/frames/3.jpg' in response.text) is restored
+
+
+def test_explicitly_shared_child_keeps_root_and_saved_transcript_private(api, monkeypatch):
+    import app
+
+    client, root, _ = api
+    child = FrameJob("sample-child", ResolvedVideo("bilibili", "BV2", "https://www.bilibili.com/video/BV2", "演示来源", 60, []),
+                     None, app.DATA_DIR / "sample-child")
+    child.transcript, child.screentext = app.Transcript(), app.ScreenText()
+    app.store.create(child, "演示链接", "所有者的任务", parent_id=root.id)
+    app.jobs[child.id] = child
+    app.store.add_turn_message(root.id, "user", "所有者的问题", data={"turn_id": "private", "video_id": child.id})
+    app.store.add_turn_message(root.id, "assistant", "所有者的视频回答", data={"turn_id": "private", "source": {"id": child.id}})
+    monkeypatch.setenv("PUBLIC_DEMO", "1")
+    monkeypatch.setenv("SAMPLE_SESSIONS", child.id)
+
+    assert [item["id"] for item in client.get("/api/samples").json()["samples"]] == [child.id]
+    assert client.get(f"/api/sessions/{root.id}").status_code == 404
+    opened = client.get(f"/api/sessions/{child.id}").json()
+    assert opened["session_id"] == child.id and opened["sample"] is True
+    assert opened["sources"] == [] and opened["messages"] == []
+    page = client.get(f"/api/sessions/{child.id}/export", params={"format": "pdf"})
+    assert page.status_code == 200 and "演示来源" in page.text
+    assert "所有者的" not in page.text

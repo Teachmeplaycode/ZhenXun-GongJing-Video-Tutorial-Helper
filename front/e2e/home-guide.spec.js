@@ -41,5 +41,7 @@ test('home imports multiple links without a compare preflight, and one failed so
   await expect(page.locator('.msg--assistant .streaming-text')).toHaveCount(2)
   await expect(page.locator('.chat__answer-source')).toHaveText(['教程1', '教程3'])
   expect(api.runsSent().map(request => request.video_id).sort()).toEqual(['multi1', 'multi3'])
+  expect(api.sessions.map((session) => session.summary.id)).toEqual(['multi1'])
+  expect(api.sourceJobs.get('multi3')?.sessionId).toBe('multi1')
   expect(api.requests.some(r => r.path.startsWith('/api/compare'))).toBe(false)
 })

@@ -27,6 +27,55 @@ test('compare: pick another tutorial, rows per operation, its time opens that se
   await expect(page.locator('.msg--user .bubble__text')).toHaveText('另一个教程里问过的') // that session is open now
 })
 
+test('compare: a pending comparison keeps its progress and result across workbench tabs and conversations', async ({ page }) => {
+  const mock = new MockApi(page)
+  mock.addSession('other1', { title: '另一个教程' })
+  await mock.install()
+  let release
+  let starts = 0
+  const gate = new Promise((resolve) => { release = resolve })
+  await page.route('**/api/compare', async (route) => {
+    if (route.request().method() === 'POST') {
+      starts += 1
+      await gate
+    }
+    await route.fallback()
+  })
+  await page.goto('/')
+  await page.locator('.import-control__link').fill(LINK)
+  await page.locator('.import-control__submit').click()
+  await expect(page.locator('.import-activity__source[data-status="done"]')).toBeVisible()
+
+  const tab = page.locator('.compare-tab')
+  const working = tab.getByRole('button', { name: /对照中/ })
+  const sidebar = page.getByRole('complementary', { name: '会话侧栏' })
+  try {
+    await openBench(page, '对照')
+    await tab.getByRole('checkbox', { name: '另一个教程' }).check()
+    await tab.getByRole('button', { name: '对照这 2 个教程' }).click()
+    await expect.poll(() => starts).toBe(1)
+
+    await page.getByRole('tab', { name: /^章节/ }).click()
+    await expect(tab).toBeHidden()
+    await page.getByRole('tab', { name: /^对照/ }).click()
+    await expect(working).toBeDisabled()
+
+    await sidebar.getByRole('button', { name: '另一个教程', exact: true }).click()
+    await expect(page.getByRole('heading', { name: '另一个教程', exact: true })).toBeVisible()
+    await sidebar.getByRole('button', { name: '测试视频：柚子与药物', exact: true }).click()
+    await openBench(page, '对照')
+    await expect(working).toBeDisabled()
+    await expect(tab.getByRole('checkbox', { name: '另一个教程' })).toBeChecked()
+    expect(starts).toBe(1)
+
+    release()
+    await expect(tab.locator('.compare-row')).toHaveCount(2)
+    expect(starts).toBe(1)
+  } finally {
+    release()
+  }
+})
+
 test('compare: a related Bilibili tutorial is imported in the background and ticked when ready', async ({ page }) => {
   const mock = new MockApi(page)
   mock.related = [{ url: 'https://www.bilibili.com/video/BV1REL000001/', title: '相关教程一', author: 'up', duration: 300, views: 123456, cover: '', imported: false }]

@@ -197,6 +197,7 @@ export class MockApi {
     this.page = page
     this.requests = [] // { method, path, body }
     this.sessions = [] // saved sessions: { summary, detail }
+    this.sourceJobs = new Map() // video jobs attached to an existing conversation
     this.runs = [] // queued agent answers (event lists); the default answer when empty
     this.gate = null // when set, the next agent run waits for gate.release()
     this.linkError = null // when set, POST /api/link-jobs answers 422 with it
@@ -353,7 +354,12 @@ export class MockApi {
     m = path.match(/^\/api\/sessions\/(\w+)$/)
     if (m && req.method() === 'GET') {
       const session = this.sessions.find((s) => s.summary.id === m[1])
-      return session ? json(session.detail) : json({ detail: '会话不存在' }, 404)
+      if (!session) return json({ detail: '会话不存在' }, 404)
+      const children = [...this.sourceJobs.values()].filter((source) => source.sessionId === m[1])
+        .sort((a, b) => a.order - b.order)
+      if (!children.length) return json(session.detail)
+      const { messages, task, ...root } = session.detail
+      return json({ ...session.detail, session_id: m[1], sources: [root, ...children.map((source) => source.snapshot)] })
     }
     if (m && req.method() === 'DELETE') {
       this.sessions = this.sessions.filter((s) => s.summary.id !== m[1])
@@ -361,20 +367,24 @@ export class MockApi {
     }
     if (path === '/api/link-jobs' && req.method() === 'POST') {
       if (this.linkError) return json(this.linkError, 422)
-      if (this.batch) { // several links from the homepage: one job per link, in order
-        const url = req.postDataJSON().url
+      const { url, session_id: sessionId, source_order: order } = body
+      const addLink = (id, title) => {
+        const v = video({ title, canonical_url: url, video_id: new URL(url).pathname.replace(/\/$/, '').split('/').pop() })
+        const snapshot = this.snapshot(id, { v })
+        if (sessionId) this.sourceJobs.set(id, { sessionId, order: order ?? 0, snapshot })
+        else this.addSession(id, { title })
+        return json({ ...snapshot, session_id: sessionId || id })
+      }
+      if (this.batch) { // a separate media job for each link, with one history row per conversation
         this.batchUrls = [...(this.batchUrls || []), url]
         const n = this.batchUrls.length
         if (this.batch.fail?.includes(n)) return json({ detail: '链接解析失败' }, 422)
-        const id = `multi${n}`
-        this.addSession(id, { title: `教程${n}` })
-        return json(this.snapshot(id, { v: video({ title: `教程${n}` }) }))
+        return addLink(`multi${n}`, `教程${n}`)
       }
       const next = this.nextJob // a second import (a related video for 对照): its own id and title
       if (next) {
         this.nextJob = null
-        this.addSession(next.id, { title: next.title })
-        return json(this.snapshot(next.id))
+        return addLink(next.id, next.title)
       }
       this.addSession('job1', { title: video().title })
       return json(this.snapshot('job1'))
@@ -391,7 +401,12 @@ export class MockApi {
       return json({ ...this.snapshot('job1', { v: this.pictureVideo() }), transcript: { status: 'none', message: '图集没有语音', count: 0 } })
     }
     m = path.match(/^\/api\/link-jobs\/(\w+)\/events$/)
-    if (m) return stream(this.jobEvents().filter((e) => e.seq >= Number(url.searchParams.get('since') || 0)))
+    if (m) {
+      const child = this.sourceJobs.get(m[1])
+      const v = child?.snapshot.video
+      if (child) child.snapshot = this.snapshot(m[1], { done: true, v })
+      return stream(this.jobEvents(v).filter((e) => e.seq >= Number(url.searchParams.get('since') || 0)))
+    }
     m = path.match(/^\/api\/link-jobs\/(\w+)\/(frames\/\d+|replay\/[\d-]+\/\d{2}|extra\/\d{8}|crops\/\d{8}-[0-9a-f]{10})\.jpg$/)
     if (m) return route.fulfill({ status: 200, contentType: 'image/jpeg', body: FRAME })
     m = path.match(/^\/api\/link-jobs\/(\w+)\/notes(\/board|\/export)?$/)
@@ -513,8 +528,11 @@ export class MockApi {
       return json({ ok: true })
     }
     if (m) return json(this.recipe || { status: 'none', message: '还没有抄作业' })
-    m = path.match(/^\/api\/link-jobs\/(multi\d+)$/)
-    if (m) return json({ ...this.snapshot(m[1], { done: true }), screentext: { status: 'done', message: '', count: 3 } })
+    m = path.match(/^\/api\/link-jobs\/(\w+)$/)
+    if (m) {
+      const job = this.sourceJobs.get(m[1])?.snapshot || this.sessions.find((s) => s.summary.id === m[1])?.detail
+      if (job) return json({ ...job, screentext: { status: 'done', message: '', count: 3 } })
+    }
     if (path === '/api/compare/check' && req.method() === 'POST') { // backend modules/compare_check.py
       const urls = JSON.parse(req.postData() || '{}').urls || []
       this.checked = [...(this.checked || []), urls]
@@ -633,13 +651,23 @@ export class MockApi {
     }
     if (m && req.method() === 'DELETE') return json({ ok: true })
     if (path === '/api/agent/runs') {
-      const session = this.sessions.find((session) => session.summary.id === body.video_id)
-      if (session) session.detail.messages.push({ id: session.detail.messages.length + 1, role: 'user', content: body.question, status: 'done', frames: body.scope?.frames || [] })
+      const messages = this.sessions.find((session) => session.summary.id === (body.session_id || body.video_id))?.detail.messages
+      const turn = body.turn_id ? { turn_id: body.turn_id } : {}
+      if (messages && (!body.turn_id || !messages.some((message) => message.role === 'user' && message.turn_id === body.turn_id))) {
+        messages.push({ id: messages.length + 1, role: 'user', content: body.question, status: 'done', frames: body.scope?.frames || [],
+          ...turn })
+      }
       const gate = this.gate
       this.gate = null
       if (gate) await gate.promise
       const events = (this.runs.shift() || researchAnswer()).map((e) => ({ run_id: 'r1', ...e }))
-      if (session) session.detail.messages.push({ id: session.detail.messages.length + 1, role: 'assistant', content: events.filter((e) => e.type === 'assistant.message.delta').map((e) => e.delta).join(''), status: 'done', events })
+      if (messages) {
+        const sourceVideo = body.turn_id && (this.sourceJobs.get(body.video_id)?.snapshot.video
+          || this.sessions.find((session) => session.summary.id === body.video_id)?.detail.video)
+        const source = sourceVideo ? { id: body.video_id, title: sourceVideo.title, duration: sourceVideo.duration, kind: sourceVideo.kind || 'video' } : null
+        messages.push({ id: messages.length + 1, role: 'assistant', content: events.filter((e) => e.type === 'assistant.message.delta').map((e) => e.delta).join(''),
+          status: 'done', events, ...(source ? { source, source_order: body.source_order, ...turn } : {}) })
+      }
       try {
         return await stream(events)
       } catch {

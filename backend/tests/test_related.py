@@ -20,7 +20,11 @@ def test_related_are_ranked_by_shared_words_and_say_which_are_imported(tmp_path,
 
     job.resolver = Bili()
     monkeypatch.setitem(app.jobs, "job1", job)
-    monkeypatch.setattr(app.store, "list", lambda limit, owner=None: [{"video_id": "BVa"}])
+    def imported(limit, owner=None, *, include_attached=False):
+        assert include_attached
+        return [{"video_id": "BVa"}]
+
+    monkeypatch.setattr(app.store, "list", imported)
     got = TestClient(app.app).get("/api/link-jobs/job1/related").json()
     assert [(i["title"], i["imported"]) for i in got["items"]] == [("VLOOKUP函数的三种用法", False), ("数据透视表入门", True)]
 
