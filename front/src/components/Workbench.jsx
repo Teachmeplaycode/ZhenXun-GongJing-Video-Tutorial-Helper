@@ -8,6 +8,7 @@ import { useEscape } from '../lib/useEscape'
 // panels: { key: element } in tab order; labels: { key: '章节' }; badges: { key: '3' } (optional);
 // a badge 'busy' is a pulsing dot on the tab and on the handle, so a job running out of sight shows.
 export const BENCH_TABS = [
+  { key: 'pictures', label: '图文' },
   { key: 'frames', label: '画面' }, // phones only: the frame grid instead of the timeline
   { key: 'steps', label: '步骤' },
   { key: 'compare', label: '对照' },
@@ -95,7 +96,7 @@ export default function Workbench({
         role={open && desktopOverlay ? 'dialog' : undefined} aria-modal={open && desktopOverlay || undefined}
         onKeyDown={keepFocusInOverlay}>
         {!desktopLayout ? <button type="button" className="bench__handle" onClick={() => onOpenChange(!open)}
-          aria-expanded={open} aria-controls="bench-body" title={open ? '收起工作台' : '展开工作台：章节、反诈、科普、笔记'}>
+          aria-expanded={open} aria-controls="bench-body" title={open ? '收起工作台' : '展开工作台'}>
           <IconChevron size={12} />
           <span className="bench__handle-label">工作台</span>
           {Object.values(badges).includes('busy') ? <span className="bench__busy" aria-label="工作台里有任务正在处理" /> : null}

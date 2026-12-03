@@ -1,16 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react'
-import FrameLightbox from '../components/FrameLightbox'
-import { IconCheck, IconChevron, IconExpand } from '../components/Icons'
+import FrameLightbox from './FrameLightbox'
+import { IconCheck, IconChevron, IconExpand } from './Icons'
 import { fetchPictureTexts } from '../api/client'
 import { platformName } from '../lib/platforms'
 import { captureWindowOrigin } from '../lib/window-motion'
 
 
-// The page for a picture set (an image post, or uploaded pictures): no analysis screen and no time
-// axis. The post on the left — a large picture, a bar to pick it as an attachment or zoom, the
-// thumbnails, and (folded) the text read on it — and the chat (children) on the right.
-// focus: { index, key } from an answer's 「第 n 张」, shows that picture.
-export default function PictureStage({ meta, jobId, frames, selected, onToggle, screentext, focus = null, children }) {
+// An image post or upload in the conversation workbench. A cited image sets focus to its index.
+export default function PictureGallery({ meta, jobId, frames, selected, onToggle, screentext, focus = null }) {
   const pictures = [...frames].sort((a, b) => a.index - b.index)
   const [at, setAt] = useState(0)
   const [zoom, setZoom] = useState(null)
@@ -62,10 +59,9 @@ export default function PictureStage({ meta, jobId, frames, selected, onToggle, 
     .filter(([k]) => stats[k] != null).map(([k, label]) => `${label} ${stats[k]}`)
 
   return (
-    <div className="pics-stage">
-      <section className="pics-post" aria-label="图文内容">
+    <section className="pics-post" aria-label="图文内容">
         <header className="pics-post__head">
-          <h1 className="pics-post__title" title={meta?.name || ''}>{meta?.name || '图片'}</h1>
+          <h2 className="pics-post__title" title={meta?.name || ''}>{meta?.name || '图片'}</h2>
           <p className="pics-post__meta mono-sm muted">
             <span className="pics-post__tag">{platform ? `${platform} · ` : ''}图文</span>{' · '}
             {meta?.author ? `${meta.author} · ` : ''}{total} 张{ready < total ? ` · 已读取 ${ready} 张` : ''}
@@ -142,10 +138,6 @@ export default function PictureStage({ meta, jobId, frames, selected, onToggle, 
           </summary>
           {lines?.length ? <ul>{lines.map((l, k) => <li key={k}>{l}</li>)}</ul> : null}
         </details>
-      </section>
-
-      <div className="pics-chat">{children}</div>
-
       {zoom ? (
         <FrameLightbox
           entranceOrigin={zoom.entranceOrigin}
@@ -155,6 +147,6 @@ export default function PictureStage({ meta, jobId, frames, selected, onToggle, 
           onClose={() => setZoom(null)}
         />
       ) : null}
-    </div>
+    </section>
   )
 }

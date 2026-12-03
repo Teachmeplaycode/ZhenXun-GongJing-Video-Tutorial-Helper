@@ -63,7 +63,7 @@ function SelectedCommand({ command, onRemove }) {
 // complete(text, signal) → the rest of the question; hints: questions to complete from without asking.
 export default function Composer({ draft, setDraft, command = null, setCommand, running, blocked = false, onSend, onStop, selected, onRemoveFrame, onClearSelection, onPickFrames, scopeNote, clip = null, onClearClip = null,
   canImportLinks = false, linksToImport = 0, suggestions = [], onSuggest = null, stuckPill = false, attachmentSourceId = null,
-  onUpload = null, complete = null, hints = [], timeline = null }) {
+  onUpload = null, complete = null, hints = [], timeline = null, pictures = false }) {
   const [switches, setSwitches] = useState(loadSwitches)
   const [active, setActive] = useState(0)
   const [dismissed, setDismissed] = useState(false)
@@ -237,10 +237,12 @@ export default function Composer({ draft, setDraft, command = null, setCommand, 
           {selected.length <= 5 ? selected.map((f) => (
             <span key={f.index} className="frame-chip">
               <img src={f.src} alt="" />
-              <span className="mono-sm">{frameNo(f.index)} · {fmtTime(f.time)}</span>
+              <span className="mono-sm">{pictures ? `第 ${f.index + 1} 张` : `${frameNo(f.index)} · ${fmtTime(f.time)}`}</span>
               <button type="button" className="icon-btn icon-btn--sm" aria-label="移除" onClick={() => onRemoveFrame(f.index)}><IconClose size={12} /></button>
             </span>
-          )) : <span className="frame-chip mono-sm">已选 {selected.length} 帧 · {fmtTime(selected[0].time)} – {fmtTime(selected[selected.length - 1].time)}</span>}
+          )) : <span className="frame-chip mono-sm">
+            {pictures ? `已选 ${selected.length} 张` : `已选 ${selected.length} 帧 · ${fmtTime(selected[0].time)} – ${fmtTime(selected[selected.length - 1].time)}`}
+          </span>}
           <button type="button" className="link-btn" onClick={onClearSelection}>清除</button>
         </div>
       ) : null}
@@ -285,8 +287,9 @@ export default function Composer({ draft, setDraft, command = null, setCommand, 
         </div>
         <div className="composer__bar">
           {onPickFrames ? (
-            <button type="button" className="chip-btn" onClick={onPickFrames} title="在时间轴上点选关键帧作为附件">
-              <IconPlus size={13} /> 选帧
+            <button type="button" className="chip-btn" onClick={onPickFrames}
+              title={pictures ? '查看图文并选择图片作为附件' : '在时间轴上点选关键帧作为附件'}>
+              <IconPlus size={13} /> {pictures ? '选图' : '选帧'}
             </button>
           ) : null}
           {onUpload ? (

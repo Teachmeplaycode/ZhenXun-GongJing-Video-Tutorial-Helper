@@ -27,7 +27,7 @@ import UploadMask from './stages/UploadMask'
 import AnalyzeHud from './stages/AnalyzeHud'
 import MobileProcessing from './stages/MobileProcessing'
 import ChatStage from './stages/ChatStage'
-import PictureStage from './stages/PictureStage'
+import PictureGallery from './components/PictureGallery'
 import { createLinkJob, deleteSession, deleteSource, downloadClip, listSamples, fetchChapters, fetchCuts, fetchSource, getHealth, getLinkJob, getSession, signOut, linkFrameUrl, listSessions, retryLinkJob, streamLinkJob, uploadImages, uploadVideo } from './api/client'
 import SourcePlayer from './components/SourcePlayer'
 import EvidenceBadge from './components/EvidenceBadge'
@@ -138,7 +138,8 @@ export default function App() {
   const [sessions, setSessions] = useState([])
   const [sessionsError, setSessionsError] = useState('')
   const [historyOpen, setHistoryOpen] = useState(false)
-  const desktopLayout = !mobile && stage === 'chat'
+  const inConversation = stage === 'chat' || stage === 'pictures'
+  const desktopLayout = !mobile && inConversation
   const [dockedSidebar, setDockedSidebar] = useState(() => window.matchMedia(DOCKED_SIDEBAR).matches)
   const [sidebarPinned, setSidebarPinned] = useState(() => {
     try { return localStorage.getItem(SIDEBAR_PREFERENCE) !== '0' } catch { return true }
@@ -286,6 +287,7 @@ export default function App() {
     return () => ctl.abort()
   }, [sourceJob, analysisDone])
   const [pictureFocus, setPictureFocus] = useState(null) // { index, key }: an answer's 「第 n 张」 shows that picture
+  const focusPicture = (index) => setPictureFocus({ index: Math.floor(index), key: Date.now() })
   const [extraFrames, setExtraFrames] = useState([]) // replayed / closer-look frames from the chat, shown on the timeline
   const [hiddenExtras, setHiddenExtras] = useState(() => new Set()) // those groups cleared off the timeline
   const [cited, setCited] = useState([]) // times the answers point at, marked on the timeline
@@ -982,7 +984,7 @@ export default function App() {
     if (id === video?.jobId) {
       if (stage === 'ready') enterChat()
       if (switching && at != null) {
-        if (meta?.kind === 'images') setPictureFocus({ index: Math.floor(at), key: Date.now() })
+        if (meta?.kind === 'images') focusPicture(at)
         else seekTimeline(at)
       }
       if (switching || stage === 'ready') return
@@ -1032,7 +1034,7 @@ export default function App() {
       setImportError('')
       setStage(job.video.kind === 'images' ? 'pictures' : 'chat')
       if (at != null) {
-        if (job.video.kind === 'images') setPictureFocus({ index: Math.floor(at), key: Date.now() })
+        if (job.video.kind === 'images') focusPicture(at)
         else seekTimeline(at)
       }
 
@@ -1143,7 +1145,7 @@ export default function App() {
 
   // Kept uploads can retry OCR too; the backend checks that the original source still exists.
   const canRetry = Boolean(video?.jobId)
-  const showSculpture = stage !== 'chat' && stage !== 'pictures'
+  const showSculpture = !inConversation
   const homeScene = stage === 'idle' || stage === 'uploading'
   const sculptureMode = stage === 'analyzing' || stage === 'ready' ? 'analyzing' : 'idle'
   const settledFrames = analysis.frames + (analysis.missing || 0)
@@ -1196,7 +1198,7 @@ export default function App() {
         seekTimeline(time)
       }} />
   ) : null
-  const evidenceBadge = video?.jobId && !player ? (
+  const evidenceBadge = !pictures && video?.jobId && !player ? (
     <EvidenceBadge source={source} upload={meta?.platform === 'local'}
       onDelete={async () => setSource(await deleteSource(video.jobId))} />
   ) : null
@@ -1220,7 +1222,7 @@ export default function App() {
       pictures={pictures}
       visionEnabled={visionEnabled}
       initialMessages={initialMessages}
-      active={stage === 'chat' || stage === 'pictures'}
+      active={inConversation}
       video={video}
       frames={frames}
       coverage={coverage}
@@ -1228,7 +1230,7 @@ export default function App() {
       screentext={analysis.screentext}
       duration={meta?.duration}
       onSeek={pictures
-        ? (time) => setPictureFocus({ index: Math.floor(time), key: Date.now() })
+        ? focusPicture
         : (time) => {
           if (source.state === 'original') {
             if (desktopLayout) setWorkbenchOpen(true)
@@ -1239,6 +1241,11 @@ export default function App() {
           }
         }}
       onPickFrames={() => { setTimelineOpen(true); setTimelinePulse(Date.now()) }}
+      pictureFocusKey={pictureFocus?.key}
+      picturePanel={pictures && video?.jobId ? (
+        <PictureGallery key={video.jobId} meta={meta} jobId={video.jobId} frames={frames} selected={selected}
+          onToggle={toggleFrame} screentext={analysis.screentext} focus={pictureFocus} />
+      ) : null}
       framesPanel={mobile && meta?.kind !== 'images' ? (
         <FramePicker embedded frames={frames} duration={meta?.duration} busy={chatBusy} selected={selected} seek={seek}
           chapters={chaptersData?.status === 'done' ? chaptersData.chapters : []}
@@ -1435,8 +1442,8 @@ export default function App() {
           </div>
         ) : null}
 
-        {(stage === 'chat' || video && analysis.index) && !pictures ? (
-          <div className="layer layer--chat" hidden={stage !== 'chat'} data-player={player && !desktopLayout ? '' : undefined}>
+        {inConversation || video && analysis.index ? (
+          <div className="layer layer--chat" hidden={!inConversation} data-player={player && !desktopLayout ? '' : undefined}>
             <EvidenceContext.Provider value={source}>
               {chatStage}
               {video?.jobId && stage === 'chat' && !desktopLayout ? (
@@ -1446,14 +1453,6 @@ export default function App() {
                 </>
               ) : null}
             </EvidenceContext.Provider>
-          </div>
-        ) : null}
-        {video && pictures ? (
-          <div className="layer layer--pictures" hidden={stage !== 'pictures'}>
-            <PictureStage meta={meta} jobId={video.jobId} frames={frames} selected={selected} onToggle={toggleFrame}
-              screentext={analysis.screentext} focus={pictureFocus}>
-              {chatStage}
-            </PictureStage>
           </div>
         ) : null}
 

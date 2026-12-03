@@ -52,9 +52,9 @@ export default function ChatStage({
   onBusy = null, replayRequest = null, clip = null, onClearClip = null, framesPanel = null, onOpenSession = null,
   desktopLayout = false, timelineTray = null, workbenchOpen = false, onWorkbenchOpenChange = null,
   workbenchEvidence = null, onWorkbenchBusyChange = null, agentSessions, conversationKey,
-  onImportLinks = null, onInitialQuestionSent,
+  onImportLinks = null, onInitialQuestionSent, picturePanel = null, pictureFocusKey = null,
 }) {
-  const desktop = desktopLayout && !pictures
+  const desktop = desktopLayout
   const sources = importActivity?.sources
   const preparing = Boolean(sources && (!video?.jobId || sources.some(({ status }) => status === 'resolving' || status === 'uploading')))
   const { messages, send, regenerate, stop, running, replay, cancelReplay, studio } = useAgentChat({
@@ -64,7 +64,7 @@ export default function ChatStage({
   const [bench, setBench] = useState(() => {
     try {
       const saved = localStorage.getItem('bench.open') // never chosen: open on a wide screen, where it fits beside the chat
-      return { open: saved === null ? window.innerWidth >= 1280 : saved === '1', tab: localStorage.getItem('bench.tab') || 'chapters' }
+      return { open: saved === null ? window.innerWidth >= 1280 : saved === '1', tab: pictures ? 'pictures' : localStorage.getItem('bench.tab') || 'chapters' }
     } catch {
       return { open: false, tab: 'chapters' }
     }
@@ -80,14 +80,15 @@ export default function ChatStage({
   }, [setBenchOpen])
   const seekKey = framesPanel?.props.seek?.key
   useEffect(() => { if (seekKey) setBenchTab('frames') }, [seekKey, setBenchTab])
+  useEffect(() => { if (pictureFocusKey && pictures) setBenchTab('pictures') }, [pictureFocusKey, pictures, setBenchTab])
   useEffect(() => {
     try {
       if (!desktop) localStorage.setItem('bench.open', bench.open ? '1' : '0')
-      localStorage.setItem('bench.tab', bench.tab)
+      if (!pictures) localStorage.setItem('bench.tab', bench.tab)
     } catch {
       // private mode: the sidebar still works for this visit
     }
-  }, [bench, desktop])
+  }, [bench, desktop, pictures])
   const jobId = video?.jobId
   const rootSource = sources?.find((source) => source.id === conversationKey)
   const primaryMessages = useMemo(() => messages.filter((message) => !jobId || message.role === 'user'
@@ -342,6 +343,7 @@ export default function ChatStage({
   const comparisonRoot = rootSource?.kind === 'video' ? rootSource : null
   const comparisonVideo = comparisonRoot ? { jobId: comparisonRoot.id } : video
   const panels = {
+    pictures: picturePanel,
     // Phones: the frame grid lives here (the timeline is gone); a choice made in it closes the workbench.
     ...(framesPanel ? { frames: React.cloneElement(framesPanel, { onClose: () => setBenchOpen(false) }) } : {}),
     chapters: <ChaptersPanel data={chapters} onSeek={onSeek} embedded active={activeChapter}
@@ -380,12 +382,12 @@ export default function ChatStage({
                 <Avatar role="assistant" animated />
                 <span className="chat__agent-copy">
                   <strong>帧寻 Agent</strong>
-                  <span>视频理解与事实核验</span>
+                  <span>{pictures ? '图文理解与事实核验' : '视频理解与事实核验'}</span>
                 </span>
               </div> : null}
               <h1 className="h1">{pictures ? '关于这组图片，你想知道什么？' : '关于这段视频，你想知道什么？'}</h1>
               {pictures ? (
-                <p className="body-sm muted">默认理解全部图片；在左边把某几张「选作附件」，就只针对它们提问。</p>
+                <p className="body-sm muted">点击「选图」查看图文，或指定要问的图片。</p>
               ) : (
                 <div className="chat__starts" aria-label="可以从这里开始">
                   {[
@@ -451,7 +453,8 @@ export default function ChatStage({
         selected={selected}
         onRemoveFrame={onRemoveFrame}
         onClearSelection={onClearSelection}
-        onPickFrames={pictures ? null : framesPanel ? () => setBenchTab('frames') : onPickFrames}
+        onPickFrames={pictures ? () => setBenchTab('pictures') : framesPanel ? () => setBenchTab('frames') : onPickFrames}
+        pictures={pictures}
         clip={clip}
         onClearClip={onClearClip}
         scopeNote={scopeNote}
@@ -467,7 +470,7 @@ export default function ChatStage({
     </div>
     <Workbench open={benchIsOpen} onOpenChange={setBenchOpen} tab={bench.tab} onTab={setBenchTab} panels={panels}
       desktopLayout={desktop} evidence={workbenchEvidence}
-      hide={[...(pictures ? ['chapters', 'steps', 'compare'] : []), ...(framesPanel ? [] : ['frames'])]}
+      hide={[...(pictures ? ['chapters', 'steps', 'compare'] : ['pictures']), ...(framesPanel ? [] : ['frames'])]}
       badges={{ chapters: chapters?.status === 'running' ? 'busy' : chapterList.length || null,
         steps: busyTabs.steps ? 'busy' : null, compare: busyTabs.compare ? 'busy' : null }} />
     </div>
