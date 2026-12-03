@@ -2,35 +2,38 @@ import React from 'react'
 import { OCR_MODES, normalizeOcrMode } from '../lib/ocrMode'
 
 // How densely an import samples the video (backend modules/frames/sampling.py): four presets as one
-// segmented control with the chosen one explained, and, folded away, the numbers behind them. value: { preset, frames, shots, ocr_fps } — empty fields
-// follow the preset. Remembered in the browser by the import screen.
+// segmented control with the chosen one explained, and optional overrides folded away.
+// The import screen remembers these values in the browser.
 export const PRESETS = [
-  { key: 'auto', label: '自动', hint: '按视频时长安排画面和文字采样，长视频优先减少全片扫描，提问时按需补看', use: '按时长调整 · 推荐' },
+  { key: 'auto', label: '自动', hint: '按视频时长安排关键帧，提问时按需补看', use: '按时长调整 · 推荐' },
   { key: 'quick', label: '快速', hint: '更快完成导入，适合短视频和快速浏览', use: '快速了解内容' },
   { key: 'standard', label: '标准', hint: '兼顾速度与细节，适合大多数视频', use: '固定采样密度' },
-  { key: 'fine', label: '精细', hint: '保留更多画面和文字细节，导入时间更长', use: '密集操作、细节核对' },
+  { key: 'fine', label: '精细', hint: '保留更多画面细节，导入时间更长', use: '密集操作、细节核对' },
 ]
-const OCR = [
-  { value: '', label: '跟随预设' }, { value: '0', label: '不识别' }, { value: '0.5', label: '每 2 秒' },
+const OCR_RATES = [
+  { value: '', label: '关闭（默认）' }, { value: '0.5', label: '每 2 秒' },
   { value: '1', label: '每秒' }, { value: '2', label: '每秒 2 次' },
 ]
+const ocrRate = (value) => OCR_RATES.find((rate) => rate.value === String(value))?.value || ''
 export const DEFAULT_SAMPLING = { preset: 'auto', frames: '', shots: null, ocr_fps: '', ocr_mode: 'hybrid' }
 
 export const presetLabel = (v) => PRESETS.find((p) => p.key === v.preset)?.label || '自动'
-export const customized = (v) => v.frames !== '' || v.shots !== null || v.ocr_fps !== ''
+export const customized = (v) => v.frames !== '' || v.shots !== null || Boolean(ocrRate(v.ocr_fps))
 
-// What the backend gets: the preset plus only the overrides actually set.
+// Send an explicit off switch even to an older server with OCR-enabled presets.
 export function samplingSpec(v) {
-  const spec = { preset: v.preset, ocr_mode: normalizeOcrMode(v.ocr_mode) }
+  const fps = Number(ocrRate(v.ocr_fps))
+  const spec = { preset: v.preset, ocr_fps: fps }
   if (v.frames !== '' && Number.isFinite(Number(v.frames))) spec.frames = Number(v.frames)
   if (v.shots !== null) spec.shots = v.shots
-  if (v.ocr_fps !== '') spec.ocr_fps = Number(v.ocr_fps)
+  if (fps > 0) spec.ocr_mode = normalizeOcrMode(v.ocr_mode)
   return spec
 }
 
 export default function SamplingOptions({ value, onChange, onClose }) {
   const set = (patch) => onChange({ ...value, ...patch })
   const automaticShots = value.preset === 'auto' && value.shots === null
+  const rate = ocrRate(value.ocr_fps)
   const mode = normalizeOcrMode(value.ocr_mode)
   return (
     <div id="import-sampling" className="import-options sampling" data-exit>
@@ -44,19 +47,6 @@ export default function SamplingOptions({ value, onChange, onClose }) {
         ))}
       </div>
       <p className="sampling__hint">{PRESETS.find((p) => p.key === value.preset)?.hint}</p>
-      <div className="sampling__processing">
-        <h4>画面文字处理位置</h4>
-        <div className="sampling__modes" role="radiogroup" aria-label="画面文字处理位置" aria-describedby="sampling-mode-hint">
-          {OCR_MODES.map((item) => (
-            <label key={item.key} className="sampling__mode" data-on={mode === item.key || undefined}>
-              <input type="radio" name="ocr-mode" value={item.key} checked={mode === item.key} onChange={() => set({ ocr_mode: item.key })} />
-              <strong>{item.label}</strong><small>{item.use}</small>
-            </label>
-          ))}
-        </div>
-        <p id="sampling-mode-hint" className="sampling__hint">{OCR_MODES.find((item) => item.key === mode)?.hint}</p>
-        <p className="sampling__scope">仅决定画面文字在哪里识别；上传、语音转写和 AI 回答仍使用服务器。</p>
-      </div>
       <details className="sampling__advanced" open={customized(value) || undefined}>
         <summary>自定义参数{customized(value) ? '（已修改）' : ''}</summary>
         <div className="sampling__fields">
@@ -66,9 +56,9 @@ export default function SamplingOptions({ value, onChange, onClose }) {
               value={value.frames} onChange={(e) => set({ frames: e.target.value })} />
           </label>
           <label>
-            画面文字识别
-            <select value={value.ocr_fps} onChange={(e) => set({ ocr_fps: e.target.value })}>
-              {OCR.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+            全片画面文字识别
+            <select value={rate} onChange={(e) => set({ ocr_fps: e.target.value })}>
+              {OCR_RATES.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
             </select>
           </label>
           <label className="sampling__check">
@@ -80,6 +70,21 @@ export default function SamplingOptions({ value, onChange, onClose }) {
           {customized(value) ? <button type="button" className="link-btn" onClick={() => onChange({ ...DEFAULT_SAMPLING, preset: value.preset, ocr_mode: mode })}>恢复预设</button> : null}
         </div>
         <p className="caption muted">关键帧越多，时间轴越细，导入也会更久。提问时仍可按需查看细节。</p>
+        {rate ? (
+          <div className="sampling__processing">
+            <h4>画面文字处理位置</h4>
+            <div className="sampling__modes" role="radiogroup" aria-label="画面文字处理位置" aria-describedby="sampling-mode-hint">
+              {OCR_MODES.map((item) => (
+                <label key={item.key} className="sampling__mode" data-on={mode === item.key || undefined}>
+                  <input type="radio" name="ocr-mode" value={item.key} checked={mode === item.key} onChange={() => set({ ocr_mode: item.key })} />
+                  <strong>{item.label}</strong><small>{item.use}</small>
+                </label>
+              ))}
+            </div>
+            <p id="sampling-mode-hint" className="sampling__hint">{OCR_MODES.find((item) => item.key === mode)?.hint}</p>
+            <p className="sampling__scope">此选项只控制画面文字识别；上传、语音转写和 AI 回答仍使用服务器。</p>
+          </div>
+        ) : null}
       </details>
     </div>
   )

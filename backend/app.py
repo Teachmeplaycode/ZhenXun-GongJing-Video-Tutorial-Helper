@@ -9,9 +9,10 @@ import re
 import shutil
 import time
 import uuid
-from urllib.parse import quote
+from collections.abc import Awaitable
 from contextlib import aclosing, asynccontextmanager
 from pathlib import Path
+from urllib.parse import quote
 
 import httpx
 from fastapi.exception_handlers import request_validation_exception_handler
@@ -43,7 +44,7 @@ from modules import cv_compat as cv_io, local_config
 from modules.local_config import SettingsUpdate
 from modules.llm.vision import VisionRouter, answer_client
 from modules.llm import probe as llm_probe
-from modules.screentext import ScreenText, run_screentext
+from modules.screentext import DISABLED_MESSAGE, ScreenText, run_screentext
 from modules.screentext.hybrid import ClientOCRService
 from modules.factcheck.api import create_router as create_factcheck_router
 from modules.transcript import Transcript, run_transcript
@@ -337,11 +338,11 @@ async def find_cuts(job: FrameJob) -> None:
     log.event("cuts", job_id=job.id, status=record["status"], count=len(record["cuts"]), ms=timer.ms)
 
 
-def start_sampling(job: FrameJob, spec: dict | None) -> tuple:
-    """The import's sampling plan, saved with the video; returns the frame-sampling coroutine to run."""
-    p = sampling.plan(spec, job.video.duration or 0)
-    job.video.extra["sampling"] = p.as_dict()
-    return sample_with_shots(job, p.cap) if p.shots else sample(job)
+def start_sampling(job: FrameJob, plan: sampling.Plan) -> Awaitable[None]:
+    """Save the import's plan and initialize screen-text status before exposing the job."""
+    job.video.extra["sampling"] = plan.as_dict()
+    job.screentext = ScreenText() if plan.ocr_fps else ScreenText("disabled", DISABLED_MESSAGE)
+    return sample_with_shots(job, plan.cap) if plan.shots else sample(job)
 
 
 def busy(job: FrameJob) -> bool:
@@ -544,15 +545,16 @@ async def create_link_job(body: LinkRequest):
         store.create(job, body.url, body.task, visitors.owner())
         spawn(process_images(job))
         return snapshot(job)
-    job = FrameJob(job_id, video, resolver, DATA_DIR / job_id, count=sampling.plan(body.sampling, video.duration or 0).frames)
+    plan = sampling.plan(body.sampling, video.duration or 0)
+    job = FrameJob(job_id, video, resolver, DATA_DIR / job_id, count=plan.frames)
     job.transcript = Transcript()
-    job.screentext = ScreenText()
-    frames_run = start_sampling(job, body.sampling)
+    frames_run = start_sampling(job, plan)
     jobs[job_id] = job
     store.create(job, body.url, body.task, visitors.owner())
     spawn(frames_run)
     spawn(transcribe(job))
-    spawn(read_screen(job))
+    if plan.ocr_fps:
+        spawn(read_screen(job))
     spawn(find_cuts(job))
     chapter_service.start(job)
     warm_decider()
@@ -659,16 +661,19 @@ async def upload_video(file: UploadFile = File(...), task: str = Form(""), sampl
         spec = json.loads(sampling_spec) if sampling_spec else None
     except ValueError:
         spec = None
-    job = FrameJob(job_id, video, resolver, root, count=sampling.plan(spec, video.duration or 0).frames)
+    plan = sampling.plan(spec, video.duration or 0)
+    job = FrameJob(job_id, video, resolver, root, count=plan.frames)
     job.transcript = Transcript()
-    job.screentext = ScreenText()
-    frames_run = start_sampling(job, spec)
+    frames_run = start_sampling(job, plan)
     jobs[job_id] = job
     store.create(job, f"上传：{name}", task, visitors.owner())
 
     async def process() -> None:
         try:
-            await asyncio.gather(frames_run, transcribe(job), read_screen(job), find_cuts(job))
+            work = [frames_run, transcribe(job), find_cuts(job)]
+            if plan.ocr_fps:
+                work.append(read_screen(job))
+            await asyncio.gather(*work)
             chapter_service.start(job)
         finally:
             if not KEEP_UPLOADS:
@@ -780,7 +785,7 @@ async def retry_missing(job_id: str):
         job.video.audio_streams = [Stream(str(kept), {}, "local-file")]
         job.restored = False
     redo_transcript = job.transcript.status == "failed"
-    redo_screen = job.screentext.status == "failed"
+    redo_screen = job.screentext.status == "failed" and sampling.saved(job.video).get("ocr_fps") != 0
     if job.restored and (redo_transcript or redo_screen or any(s.status == "missing" and s.reason != "trial" for s in job.slots)):
         # Rebuilt after a restart without stream addresses: resolve the link again first.
         saved_sampling = dict(sampling.saved(job.video))

@@ -46,13 +46,14 @@ test('a failed link is explained in the conversation', async ({ page }) => {
   await expect(page.getByRole('region', { name: '来源和解析进度' }).getByRole('alert')).toHaveText('视频不存在或已删除')
 })
 
-test('uploading a local file runs the same flow', async ({ page }) => {
+test('uploading a local file runs the same flow with OCR off by default', async ({ page }) => {
   const mock = await start(page)
   await page.locator('input[type=file]').setInputFiles(fileURLToPath(new URL('./fixtures/clip.mp4', import.meta.url)))
   await page.locator('.import-control__submit').click()
   await expect(page.locator('.import-activity__source[data-status="done"]')).toBeVisible()
   await expect(page.locator('.composer__input')).toBeVisible()
-  expect(mock.requests.some((r) => r.method === 'POST' && r.path === '/api/videos')).toBe(true)
+  const upload = mock.requests.find((r) => r.method === 'POST' && r.path === '/api/videos')
+  expect(upload?.body).toContain('name="sampling"\r\n\r\n{"preset":"auto","ocr_fps":0}')
 })
 
 test('an answer shows its steps inline, then the text, sources and footer', async ({ page }) => {

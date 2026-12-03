@@ -18,6 +18,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError
 
 from modules.frames import sampling
+from . import FINISHED
 from .ocr import Line
 
 LEASE_SECONDS = 20.0
@@ -310,7 +311,7 @@ class ClientOCRService:
 
     def state(self, job):
         mode = sampling.saved(job.video).get('ocr_mode', 'server')
-        return {'state': 'done' if job.screentext.status in {'done', 'empty', 'unavailable'} else
+        return {'state': 'done' if job.screentext.status in FINISHED else
                          'unavailable' if mode == 'server' or job.screentext.status == 'failed' else 'waiting',
                 'mode': mode, 'frames': [], 'progress': getattr(job.screentext, 'processing', None)}
 

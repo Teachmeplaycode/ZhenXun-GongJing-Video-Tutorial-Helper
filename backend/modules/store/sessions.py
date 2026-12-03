@@ -10,9 +10,9 @@ import sqlite3
 import time
 from pathlib import Path
 
-from modules.frames import FrameJob
+from modules.frames import FrameJob, sampling
 from modules.frames.job import Slot
-from modules.screentext import ScreenText
+from modules.screentext import DISABLED_MESSAGE, ScreenText
 from modules.transcript import Transcript
 from modules.video_source import Part, ResolvedVideo, Resolver
 
@@ -77,10 +77,11 @@ class SessionStore:
     # ---- sessions ------------------------------------------------------------------------
     def create(self, job: FrameJob, source: str, task: str = "", owner: str = "") -> None:
         now = time.time()
+        screentext = json.dumps(job.screentext.as_dict(), ensure_ascii=False) if job.screentext is not None else None
         with self.db:
             self.db.execute(
-                "INSERT INTO sessions (id, created, updated, source, task, video, slots, owner) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (job.id, now, now, source, task, json.dumps(video_record(job.video), ensure_ascii=False), slots_json(job), owner))
+                "INSERT INTO sessions (id, created, updated, source, task, video, slots, owner, screentext) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (job.id, now, now, source, task, json.dumps(video_record(job.video), ensure_ascii=False), slots_json(job), owner, screentext))
 
     def save_slots(self, job: FrameJob) -> None:
         with self.db:
@@ -165,6 +166,8 @@ class SessionStore:
         job.restored = True
         job.transcript = Transcript.from_dict(json.loads(row["transcript"]) if row["transcript"] else None)
         job.screentext = ScreenText.from_dict(json.loads(row["screentext"]) if row["screentext"] else None)
+        if sampling.saved(video).get("ocr_fps") == 0 and not job.screentext.segments:
+            job.screentext = ScreenText("disabled", DISABLED_MESSAGE)
         return job
 
     # ---- decisions -----------------------------------------------------------------------
