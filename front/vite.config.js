@@ -10,6 +10,9 @@ export default defineConfig({
   // VITE_BASE puts the built app under a path, e.g. /GongJing/ on linyi.work; set VITE_API_BASE to the same path.
   base: process.env.VITE_BASE || '/',
   plugins: [react()],
+  // The OCR worker loads outside the page graph. Scan it at startup so its first
+  // use cannot discover new dependencies and reload another open import form.
+  optimizeDeps: { entries: ['index.html', 'src/lib/ocr.worker.js'] },
   server: {
     port: webPort,
     strictPort: true, // fail loudly instead of drifting to another port the scripts don't know about

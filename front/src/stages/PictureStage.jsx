@@ -3,6 +3,7 @@ import FrameLightbox from '../components/FrameLightbox'
 import { IconCheck, IconChevron, IconExpand } from '../components/Icons'
 import { fetchPictureTexts } from '../api/client'
 import { platformName } from '../lib/platforms'
+import { captureWindowOrigin } from '../lib/window-motion'
 
 
 // The page for a picture set (an image post, or uploaded pictures): no analysis screen and no time
@@ -12,7 +13,7 @@ import { platformName } from '../lib/platforms'
 export default function PictureStage({ meta, jobId, frames, selected, onToggle, screentext, focus = null, children }) {
   const pictures = [...frames].sort((a, b) => a.index - b.index)
   const [at, setAt] = useState(0)
-  const [zoom, setZoom] = useState(false)
+  const [zoom, setZoom] = useState(null)
   const [texts, setTexts] = useState({}) // index → lines
   const [fullBody, setFullBody] = useState(false)
   const stripRef = useRef(null)
@@ -47,6 +48,7 @@ export default function PictureStage({ meta, jobId, frames, selected, onToggle, 
   }, [at])
 
   const step = (k) => setAt((i) => (i + k + total) % total)
+  const openZoom = (event) => setZoom({ entranceOrigin: captureWindowOrigin(event.currentTarget) })
   const lines = current ? texts[current.index] : null
   const platform = platformName(meta?.platform)
   const textNote = screentext?.status === 'running' || screentext?.status === 'pending' ? '正在识别…'
@@ -78,7 +80,7 @@ export default function PictureStage({ meta, jobId, frames, selected, onToggle, 
             if (e.key === 'ArrowLeft') { e.preventDefault(); step(-1) }
           }}>
           {current?.src ? (
-            <button type="button" className="pics-view__image" onClick={() => setZoom(true)} aria-label={`放大第 ${at + 1} 张`}>
+            <button type="button" className="pics-view__image" onClick={openZoom} aria-label={`放大第 ${at + 1} 张`}>
               <img src={current.src} alt={`第 ${at + 1} 张`} />
             </button>
           ) : (
@@ -102,7 +104,7 @@ export default function PictureStage({ meta, jobId, frames, selected, onToggle, 
             </button>
           ) : null}
           {current?.src ? (
-            <button type="button" className="pics-bar__btn" onClick={() => setZoom(true)} aria-label="全屏查看"><IconExpand size={12} /> 放大</button>
+            <button type="button" className="pics-bar__btn" onClick={openZoom} aria-label="全屏查看"><IconExpand size={12} /> 放大</button>
           ) : null}
         </div>
 
@@ -146,10 +148,11 @@ export default function PictureStage({ meta, jobId, frames, selected, onToggle, 
 
       {zoom ? (
         <FrameLightbox
+          entranceOrigin={zoom.entranceOrigin}
           items={pictures.filter((f) => f.src).map((f) => ({ src: f.src, time: f.time, label: `第 ${f.index + 1} 张` }))}
           at={Math.max(0, pictures.filter((f) => f.src).findIndex((f) => f.index === current?.index))}
           onAt={(k) => setAt(pictures.findIndex((f) => f.index === pictures.filter((x) => x.src)[k].index))}
-          onClose={() => setZoom(false)}
+          onClose={() => setZoom(null)}
         />
       ) : null}
     </div>

@@ -391,6 +391,12 @@ export const saveSettings = (values, clear = []) => linkRequest('/api/settings',
   body: JSON.stringify({ values, clear }),
 })
 
+export const probeModel = (action, role, body, signal) => linkRequest(
+  `/api/settings/llm/${action}?role=${role}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal,
+  },
+)
+
 // ---- Anti-fraud analysis ----------------------------------------------------------------
 
 /**

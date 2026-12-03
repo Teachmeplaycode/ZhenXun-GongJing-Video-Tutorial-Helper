@@ -63,8 +63,7 @@ check_tools() {
 check_env() {
   printf '%s配置（backend/.env）%s\n' "$BOLD" "$RESET"
   if [ ! -f "$ENV_FILE" ]; then
-    fail "没有 backend/.env：至少写一行 DEEPSEEK_API_KEY=sk-…，或 LLM_PROVIDER=ollama"
-    return
+    warn "没有 backend/.env，启动后可在首页「设置」配置问答模型"
   fi
   local provider; provider="$(setting LLM_PROVIDER)"
   if [ "$provider" = "ollama" ]; then
@@ -72,7 +71,7 @@ check_env() {
   elif has_setting DEEPSEEK_API_KEY || has_setting LLM_API_KEY || has_setting LLM_KEY_FILE; then
     ok "问答模型：DeepSeek / OpenAI 兼容服务（已配置 key）"
   else
-    fail "没有问答模型的 key：写 DEEPSEEK_API_KEY=…，或 LLM_PROVIDER=ollama 改用本地模型"
+    warn "尚未配置问答模型，可启动后在首页「设置」填写"
   fi
   if has_setting DEEPSEEK_API_KEY; then ok "联网搜索：DeepSeek 搜索（带权威度）"; fi
   if has_setting TAVILY_API_KEY || has_setting Tavily_API_KEY; then ok "联网搜索备用：Tavily"; fi

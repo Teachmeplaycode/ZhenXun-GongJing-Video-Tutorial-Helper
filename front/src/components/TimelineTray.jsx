@@ -1,0 +1,82 @@
+import React, { useId, useRef } from 'react'
+import { IconChevron } from './Icons'
+import { fmtTime } from '../lib/format'
+import '../styles/timeline-tray.css'
+
+const DRAG_THRESHOLD = 16
+
+// The scrubber points at a video time. The arrow, upward drag or ArrowUp opens the frame tray.
+export default function TimelineTray({ open, onOpenChange, onSeek, time = 0, processing = false, busy = false, frames = [], selected = [], duration = 0, children }) {
+  const panelId = useId()
+  const press = useRef(null)
+  const suppressClick = useRef(false)
+  const label = open ? '收起时间轴' : '展开时间轴'
+  const span = duration || frames.at(-1)?.time || 0
+  const position = Math.min(span, Math.max(0, time))
+  const fill = span ? (position / span) * 100 : 0
+  const status = processing ? '正在读取画面' : busy ? '正在回答' : undefined
+  const meta = processing && !frames.length
+    ? '正在读取画面…'
+    : `${frames.length} 帧 · ${fmtTime(position)} / ${fmtTime(span)}${selected.length ? ` · 已选 ${selected.length}` : ''}`
+
+  const onPointerDown = (event) => {
+    if (event.button !== 0 || !event.isPrimary) return
+    press.current = { id: event.pointerId, x: event.clientX, y: event.clientY }
+    suppressClick.current = false
+    event.currentTarget.setPointerCapture?.(event.pointerId)
+  }
+
+  const onPointerUp = (event) => {
+    const start = press.current
+    if (start?.id !== event.pointerId) return
+    press.current = null
+    const dx = event.clientX - start.x
+    const dy = event.clientY - start.y
+    suppressClick.current = Math.max(Math.abs(dx), Math.abs(dy)) >= DRAG_THRESHOLD
+    if (Math.abs(dy) < DRAG_THRESHOLD || Math.abs(dy) < Math.abs(dx)) return
+    if ((dy < 0) !== open) onOpenChange(dy < 0)
+  }
+
+  const onClick = (event) => {
+    const dragged = suppressClick.current
+    suppressClick.current = false
+    if (!dragged || event.detail === 0) onOpenChange(!open)
+  }
+
+  const onKeyDown = (event) => {
+    if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
+    event.preventDefault()
+    onOpenChange(event.key === 'ArrowUp')
+  }
+
+  return (
+    <div className="timeline-tray" data-open={open || undefined} data-processing={processing || undefined} data-busy={busy || undefined}>
+      <div id={panelId} className="timeline-tray__panel" hidden={!open}>{children}</div>
+      <div className="composer__chrome timeline-tray__bar">
+        <div className="timeline-tray__strip" onClick={() => onOpenChange(!open)}>
+          <span className="timeline-tray__label">时间轴</span>
+          <span className="timeline-tray__progress" style={{ '--timeline-position': `${fill}%` }} title={status}>
+            <span className="timeline-tray__progress-track" aria-hidden="true">
+              <span className="timeline-tray__progress-fill" />
+            </span>
+            <span className="timeline-tray__progress-thumb" aria-hidden="true" />
+            <input type="range" min={0} max={span} step={0.1} value={position} disabled={!span || !frames.length}
+              aria-label="定位到视频时间" aria-valuetext={fmtTime(position)} aria-controls={panelId}
+              onChange={(event) => onSeek(event.currentTarget.valueAsNumber)}
+              onClick={(event) => {
+                event.stopPropagation()
+                if (!open) onSeek(event.currentTarget.valueAsNumber)
+              }} />
+          </span>
+          <span className="timeline-tray__meta">{meta}</span>
+        </div>
+        <button type="button" className="timeline-tray__handle" aria-controls={panelId}
+          aria-expanded={open} aria-label={label} title={label}
+          onClick={onClick} onKeyDown={onKeyDown} onPointerDown={onPointerDown} onPointerUp={onPointerUp}
+          onPointerCancel={() => { press.current = null }} onLostPointerCapture={() => { press.current = null }}>
+          <span className="timeline-tray__arrow" aria-hidden="true"><IconChevron size={16} /></span>
+        </button>
+      </div>
+    </div>
+  )
+}

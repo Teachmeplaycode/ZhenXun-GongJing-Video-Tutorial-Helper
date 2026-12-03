@@ -1,0 +1,424 @@
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useWindowMotion } from '../lib/window-motion'
+import { getSettings, probeModel, saveSettings } from '../api/client'
+import { AccountsList } from './AccountsDrawer'
+import SettingsAsciiBackground from './SettingsAsciiBackground'
+import SettingsProvider, { modelService, OLLAMA_PROFILE } from './SettingsProvider'
+import { IconCheck, IconClose, IconGlobe, IconRefresh, IconTerminal, IconUser } from './Icons'
+
+const SOURCE_LABEL = { local: '设置面板', environment: '环境变量', env: 'backend/.env', accounts: '扫码登录', overlay: '本次请求' }
+const CHECK_LABELS = { connection: '连接', stream: '流式回复', usage: '用量', vision: '看图', tools: '工具调用', reasoning: '推理字段' }
+const SEARCH_LABELS = { deepseek: 'DeepSeek', searxng: 'SearXNG', tavily: 'Tavily', ddgs: 'ddgs' }
+const TABS = [
+  { id: 'model', label: '模型与 API', icon: IconGlobe, note: '回答问题和看图用哪个模型，以及怎么连上它。' },
+  { id: 'accounts', label: '平台账号', icon: IconUser, note: '登录后能解析视频号等链接，读到更多评论。' },
+  { id: 'runtime', label: '本地运行', icon: IconTerminal, note: '本机推理、搜索过滤和浏览器的运行参数。' },
+]
+
+function FieldRow({ field, value, formValue, secretInput, cleared, onField, onSecret, onClearSecret,
+  disabled, inputDisabled, placeholder, models, changedOrigin, action, compact }) {
+  const isSecret = field.type === 'secret'
+  const source = value?.source
+  const overridden = value?.overridden_by_env
+  const configured = isSecret ? (value?.configured && !cleared && !changedOrigin) : Boolean(formValue)
+  const hint = changedOrigin
+    ? '服务地址已更换，请使用这个服务的密钥。'
+    : value?.redacted ? '当前地址已隐藏，留空保留。' : compact && isSecret ? '' : field.hint
+  const fieldId = `set-${field.name}`
+  const inputProps = { id: fieldId, disabled: disabled || inputDisabled, 'aria-describedby': hint ? `${fieldId}-hint` : undefined }
+  return (
+    <li className={`settings-field${compact ? ' settings-field--compact' : ''}`}>
+      <div className="settings-field__head">
+        <label className="settings-field__label" htmlFor={fieldId}>{field.label}</label>
+        {compact ? null : <span className="settings-field__code">{field.name}</span>}
+      </div>
+      <div className="settings-field__value">
+        {isSecret ? (
+          <div className="settings-field__control">
+            <input {...inputProps} type="password" value={secretInput}
+              onChange={(e) => onSecret(field.name, e.target.value)}
+              placeholder={placeholder || (cleared ? '将清除' : configured ? '已配置（留空保留）' : '未配置')}
+              autoComplete="off" spellCheck={false} />
+            {!disabled && (value?.local_configured || source === 'local' || cleared) ? (
+              <button type="button" className="account-card__link" onClick={() => onClearSecret(field.name)}>
+                {cleared ? '撤销清除' : '清除本地值'}
+              </button>
+            ) : null}
+          </div>
+        ) : field.type === 'select' ? (
+          <select {...inputProps} value={formValue || field.default || field.options[0]?.value || ''}
+            onChange={(e) => onField(field.name, e.target.value)}>
+            {field.options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+          </select>
+        ) : (
+          <div className={`settings-field__control${action ? ' settings-field__control--action' : ''}`}>
+            <input {...inputProps} type={field.type === 'number' ? 'number' : 'text'} min={field.min} max={field.max}
+              step={field.step} value={formValue} list={models?.length ? `choices-${field.name}` : undefined}
+              onChange={(e) => onField(field.name, e.target.value)}
+              autoComplete="off" spellCheck={false} placeholder={placeholder} />
+            {models?.length ? <datalist id={`choices-${field.name}`}>{models.map((item) => <option key={item} value={item} />)}</datalist> : null}
+            {action}
+          </div>
+        )}
+        {hint ? <p id={`${fieldId}-hint`} className="settings-field__hint">{hint}</p> : null}
+        {overridden || (!compact && configured && source) ? (
+          <p className="settings-field__source">
+            {overridden ? '当前由环境变量覆盖' : `来自 ${SOURCE_LABEL[source] || source}`}
+          </p>
+        ) : null}
+      </div>
+    </li>
+  )
+}
+
+function ProbeResults({ diagnostics, title }) {
+  if (!diagnostics?.checks) return null
+  return (
+    <ul className="settings-probe-results" aria-label={title + '测试结果'} aria-live="polite">
+      {Object.entries(diagnostics.checks).filter(([name]) => CHECK_LABELS[name]).map(([name, result]) => {
+        const ResultIcon = result.ok ? IconCheck : IconClose
+        const connectionOk = name === 'connection' && result.ok
+        return (
+          <li key={name} data-passed={Boolean(result.ok)}>
+            <ResultIcon size={14} />
+            <span>{connectionOk ? '连接正常' : `${CHECK_LABELS[name]} · ${result.ok ? '通过' : '未通过'}`}</span>
+            {!connectionOk && result.message && result.message !== '通过' ? <small>{result.message}</small> : null}
+          </li>
+        )
+      })}
+    </ul>
+  )
+}
+
+function ModelChoices({ models, model, disabled, onChoose }) {
+  if (!models?.length) return null
+  const id = model?.trim()
+  const choices = models.includes(id) ? [id, ...models.filter((name) => name !== id)] : models
+  return (
+    <div className="settings-models">
+      <p>可选模型</p>
+      <div className="settings-models__choices" role="group" aria-label="可选模型">
+        {choices.slice(0, 6).map((name) => (
+          <button key={name} type="button" disabled={disabled} aria-pressed={name === id} onClick={() => onChoose(name)}>
+            <span>{name}</span>
+            {name === id ? <IconCheck size={15} /> : null}
+          </button>
+        ))}
+      </div>
+      {choices.length > 6 ? <p className="settings-models__hint">在模型名中输入可查找其余 {choices.length - 6} 个模型。</p> : null}
+    </div>
+  )
+}
+
+export default function SettingsPage({ tab, onTabChange, accountFocus, entranceOrigin, onClose, publicDemo, onModelChange }) {
+  const dialogRef = useRef(null)
+  const closeButtonRef = useRef(null)
+  const bodyRef = useRef(null)
+  const startedOnBackdrop = useRef(false)
+  const closing = useRef(false)
+  const close = () => {
+    if (closing.current) return
+    closing.current = true
+    onClose()
+  }
+  // The native dialog must be open before the entrance animation measures the panel.
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current
+    dialog.showModal()
+    closeButtonRef.current.focus({ preventScroll: true })
+    return () => dialog.close()
+  }, [])
+  const frame = useWindowMotion(entranceOrigin)
+  useLayoutEffect(() => {
+    bodyRef.current.scrollTop = 0
+  }, [tab])
+  const [groups, setGroups] = useState([])
+  const [values, setValues] = useState({})
+  const [readonly, setReadonly] = useState(false)
+  const [form, setForm] = useState({})
+  const [secrets, setSecrets] = useState({})
+  const [clearSecrets, setClearSecrets] = useState({})
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [saved, setSaved] = useState(false)
+  const [diagnostics, setDiagnostics] = useState({})
+  const [searchProviders, setSearchProviders] = useState([])
+  const [probing, setProbing] = useState('')
+  const probeRequest = useRef(null)
+
+  const alive = useRef(true)
+  const [loading, setLoading] = useState(true)
+  const [retry, setRetry] = useState(0)
+  useEffect(() => {
+    alive.current = true
+    return () => { alive.current = false; probeRequest.current?.abort() }
+  }, [])
+  const apply = useCallback((data) => {
+    if (data.groups) setGroups(data.groups)
+    setValues(data.values || {})
+    setSearchProviders(data.search_providers || [])
+    const initial = {}
+    for (const [name, meta] of Object.entries(data.values || {})) if ('value' in meta) initial[name] = meta.value ?? ''
+    setForm(initial)
+    setSecrets({}); setClearSecrets({}); setDiagnostics({})
+  }, [])
+
+  useEffect(() => {
+    const abort = new AbortController()
+    setLoading(true); setError('')
+    getSettings(abort.signal).then((data) => {
+      if (abort.signal.aborted) return
+      apply(data); setReadonly(Boolean(data.readonly)); setLoading(false)
+    }).catch((err) => {
+      if (!abort.signal.aborted) { setError(err.message); setLoading(false) }
+    })
+    return () => abort.abort()
+  }, [apply, retry])
+
+  const modelFields = groups.find((group) => group.id === 'model')?.fields || []
+  const clearProbe = () => { setDiagnostics({}); setSaved(false) }
+  const updateConnection = (prefix, updates) => {
+    const next = { ...form, ...updates }
+    if (modelService(prefix, form, modelFields, values).origin !== modelService(prefix, next, modelFields, values).origin) {
+      setSecrets((old) => ({ ...old, [`${prefix}_API_KEY`]: '', [`${prefix}_EXTRA_HEADERS`]: '' }))
+    }
+    setForm(next)
+    clearProbe()
+  }
+  const onField = (name, value) => {
+    if (/^(LLM|VISION)_(PROVIDER|PRESET|BASE_URL)$/.test(name)) {
+      updateConnection(name.split('_')[0], { [name]: value })
+      return
+    }
+    setForm((old) => ({ ...old, [name]: value }))
+    const modelRole = { LLM_MODEL: 'text', VISION_MODEL: 'vision' }[name]
+    if (modelRole) {
+      // A model name invalidates connection/capability results. The service's list is still current.
+      setDiagnostics((old) => ({ ...old, [modelRole]: { models: old[modelRole]?.models } }))
+      setSaved(false)
+    } else {
+      clearProbe()
+    }
+  }
+  const chooseProvider = (prefix, service, id) => {
+    const native = id === 'ollama'
+    updateConnection(prefix, {
+      ...(service.provider ? { [service.provider.name]: native ? 'ollama' : 'openai' } : {}),
+      ...(!native && service.preset ? { [service.preset.name]: id } : {}),
+      [`${prefix}_BASE_URL`]: native ? OLLAMA_PROFILE.url : service.preset?.presets?.[id]?.url || '',
+    })
+  }
+  const onSecret = (name, value) => {
+    setSecrets((old) => ({ ...old, [name]: value }))
+    setClearSecrets((old) => ({ ...old, [name]: false }))
+    clearProbe()
+  }
+  const onClearSecret = (name) => {
+    setSecrets((old) => ({ ...old, [name]: '' }))
+    setClearSecrets((old) => ({ ...old, [name]: !old[name] }))
+    clearProbe()
+  }
+
+  const edits = () => {
+    const result = { values: {}, clear: [] }
+    for (const group of groups) for (const field of group.fields) {
+      const name = field.name
+      if (field.type === 'secret') {
+        if (secrets[name]) result.values[name] = secrets[name]
+        else if (clearSecrets[name]) result.clear.push(name)
+      } else if (!field.internal && (form[name] ?? '') !== (values[name]?.value || '')) {
+        result.values[name] = form[name] ?? ''
+      }
+    }
+    return result
+  }
+
+  const runProbe = async (role, action) => {
+    const controller = new AbortController()
+    probeRequest.current = controller
+    setProbing(role + action)
+    setError('')
+    try {
+      const data = await probeModel(action, role, edits(), controller.signal)
+      const result = action === 'models' ? { models: data.models, modelListMessage: data.message } : data
+      if (alive.current) setDiagnostics((old) => ({ ...old, [role]: { ...old[role], ...result } }))
+    } catch (err) {
+      if (alive.current && !controller.signal.aborted) setError(err.message)
+    } finally {
+      if (alive.current) setProbing('')
+    }
+  }
+
+  const save = async () => {
+    setBusy(true); setError(''); setSaved(false)
+    try {
+      const { values: changed, clear } = edits()
+      for (const [role, prefix] of [['text', 'LLM'], ['vision', 'VISION']]) {
+        if (diagnostics[role]?.capabilities) changed[`${prefix}_CAPABILITIES`] = diagnostics[role].capabilities
+      }
+      const data = await saveSettings(changed, clear)
+      if (!alive.current) return
+      apply(data)
+      onModelChange?.(data.vision !== false)
+      setSaved(true)
+    } catch (err) {
+      if (alive.current) setError(err.message)
+    } finally {
+      if (alive.current) setBusy(false)
+    }
+  }
+
+  const disabled = readonly || busy || loading || Boolean(probing)
+  const activeGroup = groups.find((g) => g.id === tab)
+
+  const drawField = (field, options) => field ? (
+    <FieldRow key={field.name} field={field} value={values[field.name]} formValue={form[field.name] ?? ''}
+      secretInput={secrets[field.name] || ''} cleared={Boolean(clearSecrets[field.name])}
+      onField={onField} onSecret={onSecret} onClearSecret={onClearSecret} disabled={disabled} {...options} />
+  ) : null
+  const modelSection = (prefix, role, title) => {
+    const fields = modelFields.filter((f) => f.name.startsWith(prefix + '_') && !f.internal && f.name !== 'VISION_MODE')
+    if (!fields.length) return null
+    const service = modelService(prefix, form, fields, values)
+    const savedService = modelService(prefix, Object.fromEntries(fields.map((field) => [field.name, values[field.name]?.value])), fields, values)
+    const changedOrigin = service.origin !== savedService.origin
+    const field = (suffix) => fields.find((item) => item.name === `${prefix}_${suffix}`)
+    const advanced = fields.filter((item) => !['PRESET', 'BASE_URL', 'MODEL', 'API_KEY', 'REUSE_KEY'].includes(item.name.slice(prefix.length + 1)))
+    const result = diagnostics[role]
+    const native = service.id === 'ollama'
+    return (
+      <section className="settings-model" aria-label={title}>
+        <h3 className="settings-model__title">{title}</h3>
+        <div className="settings-model__card">
+          <ul className="settings-fields settings-fields--rows">
+            <SettingsProvider service={service} title={title} disabled={disabled} onChoose={(id) => chooseProvider(prefix, service, id)} />
+            {drawField(field('BASE_URL'), { compact: true, placeholder: service.profile?.url || 'https://…/v1' })}
+            {drawField(field('API_KEY'), { compact: true, inputDisabled: native,
+              changedOrigin: !native && changedOrigin && Boolean(values[field('API_KEY')?.name]?.configured),
+              placeholder: native ? '本机 Ollama 无需 API Key' : undefined })}
+            {drawField(field('REUSE_KEY'), { compact: true, disabled: disabled || native })}
+            {drawField(field('MODEL'), {
+              compact: true,
+              placeholder: service.profile?.model || '输入模型名',
+              models: result?.models,
+              action: service.preset ? (
+                <button type="button" className="settings-control-button" disabled={disabled} onClick={() => runProbe(role, 'models')}>
+                  <IconRefresh size={14} />
+                  读取模型列表
+                </button>
+              ) : null,
+            })}
+          </ul>
+          <ModelChoices models={result?.models} model={form[field('MODEL')?.name]} disabled={disabled}
+            onChoose={(name) => onField(`${prefix}_MODEL`, name)} />
+          {service.preset ? (
+            <div className="settings-model__verification">
+              <div className="settings-model__controls">
+                <button type="button" className="settings-control-button" disabled={disabled} onClick={() => runProbe(role, 'test')}>
+                  测试连接
+                </button>
+                {probing.startsWith(role) ? <p role="status">正在请求模型服务…</p>
+                  : result?.modelListMessage ? <p role="status">{result.modelListMessage}</p>
+                  : result?.models?.length ? <p role="status">已读取 {result.models.length} 个模型</p>
+                  : !result?.checks ? <p>测试后显示模型能力</p> : null}
+              </div>
+              <ProbeResults diagnostics={result} title={title} />
+            </div>
+          ) : null}
+        </div>
+        {advanced.length ? (
+          <details className="settings-advanced">
+            <summary>协议选项</summary>
+            <ul className="settings-fields settings-fields--rows">{advanced.map((item) => drawField(item))}</ul>
+          </details>
+        ) : null}
+      </section>
+    )
+  }
+  const visionMode = activeGroup?.fields.find((f) => f.name === 'VISION_MODE')
+  const activeTab = TABS.find((item) => item.id === tab)
+
+  return (
+      <dialog ref={dialogRef} className="settings-page" aria-labelledby="settings-title"
+        onKeyDown={(event) => { if (event.key === 'Escape') event.stopPropagation() }}
+        onCancel={(event) => { event.preventDefault(); close() }}
+        onPointerDown={(event) => { startedOnBackdrop.current = event.target === event.currentTarget }}
+        onClick={(event) => {
+          if (event.target === event.currentTarget && startedOnBackdrop.current) close()
+          startedOnBackdrop.current = false
+        }}>
+        <SettingsAsciiBackground />
+        <div ref={frame} className="settings-frame">
+        <aside className="settings-rail">
+          <p className="settings-rail__kicker" aria-hidden="true">FrameSeek / Settings</p>
+          <h1 id="settings-title">设置</h1>
+          <nav className="settings-tabs" role="tablist" aria-label="设置分类" onKeyDown={(e) => {
+          const delta = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key]
+          if (!delta && !['Home', 'End'].includes(e.key)) return
+          e.preventDefault()
+          const index = e.key === 'Home' ? 0 : e.key === 'End' ? TABS.length - 1 : (TABS.findIndex((t) => t.id === tab) + delta + TABS.length) % TABS.length
+          onTabChange(TABS[index].id)
+          e.currentTarget.children[index].focus()
+        }}>
+          {TABS.map((t) => (
+            <button key={t.id} type="button" role="tab" id={`settings-tab-${t.id}`} aria-selected={tab === t.id} aria-controls="settings-content" tabIndex={tab === t.id ? 0 : -1} className={`settings-tab${tab === t.id ? ' is-active' : ''}`} onClick={() => onTabChange(t.id)}>
+              <span className="settings-tab__icon"><t.icon size={16} /></span><span>{t.label}</span>
+              <span className="settings-tab__index" aria-hidden="true">{String(TABS.indexOf(t) + 1).padStart(2, '0')}</span>
+            </button>
+          ))}
+          </nav>
+        </aside>
+        <section className="settings-surface" aria-labelledby="settings-section-title">
+          <header className="settings-page__head">
+            <div className="settings-page__heading">
+              <h2 id="settings-section-title">{activeTab?.label}</h2>
+              {activeTab?.note ? <p>{activeTab.note}</p> : null}
+            </div>
+            <button ref={closeButtonRef} type="button" className="btn btn--ghost settings-close"
+              aria-label="关闭设置" title="关闭设置" onClick={close}>
+              <IconClose size={18} />
+            </button>
+          </header>
+        <div ref={bodyRef} className="settings-body" role="tabpanel" id="settings-content" aria-labelledby={`settings-tab-${tab}`} aria-busy={loading}>
+          {loading ? <p role="status">正在读取设置…</p> : null}
+          {error && !groups.length ? <button type="button" onClick={() => setRetry((n) => n + 1)}>重试</button> : null}
+          {error ? <p className="field-error" role="alert">{error}</p> : null}
+          {saved ? <p className="settings-saved" role="status">已保存。模型配置的改动会在下一次提问时生效，不会中断正在回答的问题。</p> : null}
+          {readonly ? <p className="mono-sm muted settings-readonly">模型由站点管理，本地启动后可以配置自己的 API</p> : null}
+          {tab === 'accounts' ? (
+            <>
+              {publicDemo ? <p className="mono-sm muted">绑定你自己的平台账号后，登录凭证加密保存，只用于你自己导入的视频，随时可以解除绑定</p> : null}
+              <AccountsList focus={accountFocus} mine={publicDemo} />
+            </>
+          ) : activeGroup && tab === 'model' ? (
+            <>
+              {modelSection('LLM', 'text', '文本模型')}
+              {visionMode ? <ul className="settings-fields settings-fields--rows">{drawField(visionMode, { compact: true })}</ul> : null}
+              {form.VISION_MODE === 'separate' ? modelSection('VISION', 'vision', '视觉模型') : null}
+              {form.VISION_MODE === 'off' ? <p className="mono-sm muted">仅使用语音转写和画面文字。截图问答和浏览器查证不可用。</p> : null}
+              {diagnostics.text?.checks?.vision?.ok === false && (!form.VISION_MODE || form.VISION_MODE === 'same')
+                ? <p role="status">可配置独立视觉模型，或切换到仅文字模式。</p> : null}
+              {diagnostics.text?.checks?.tools?.ok === false
+                ? <p role="status">保存测试结果后，问答会关闭这个模型的工具调用。</p> : null}
+              {activeGroup.fields.some((f) => !/^(LLM|VISION)_/.test(f.name) && !f.internal) ? (
+                <details className="settings-advanced">
+                  <summary>搜索与代理</summary>
+                  {searchProviders.length ? <p className="mono-sm muted">联网搜索顺序 {searchProviders.map((id) => SEARCH_LABELS[id] || id).join(' → ')}</p> : null}
+                  <ul className="settings-fields settings-fields--rows">{activeGroup.fields.filter((f) => !/^(LLM|VISION)_/.test(f.name) && !f.internal).map((f) => drawField(f))}</ul>
+                </details>
+              ) : null}
+            </>
+          ) : activeGroup ? <ul className="settings-fields settings-fields--rows">{activeGroup.fields.map((f) => drawField(f))}</ul> : null}
+        </div>
+          {tab !== 'accounts' && activeGroup ? (
+            <div className="settings-actions">
+              <button type="button" className="btn btn--dark" onClick={save} disabled={disabled}>
+                {busy ? '保存中…' : '保存'}
+              </button>
+            </div>
+          ) : null}
+        </section>
+        </div>
+      </dialog>
+  )
+}

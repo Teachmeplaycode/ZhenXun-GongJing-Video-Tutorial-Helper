@@ -12,11 +12,11 @@ async function start(page, setup) {
   return mock
 }
 
-// Paste a link, let the (mock) job finish, and enter the chat.
+// Paste a link and wait for the chat timeline to have its mock frames.
 async function enterChat(page) {
   await page.locator('.import-control__link').fill(LINK)
   await page.locator('.import-control__submit').click()
-  await page.locator('.btn--next:not(.btn--early)').click({ timeout: 30_000 })
+  await expect(page.locator('.import-activity__source[data-status="done"]')).toBeVisible()
   await expect(page.locator('.composer__input')).toBeVisible()
 }
 
@@ -27,32 +27,30 @@ async function ask(page, question) {
 
 const lastAnswer = (page) => page.locator('.msg--assistant').last()
 
-test('link → analysis → chat', async ({ page }) => {
+test('link opens the chat and streams material into it', async ({ page }) => {
   await start(page)
   await page.locator('.import-control__link').fill(LINK)
-  await expect(page.locator('.import-control__submit')).toHaveText(/解析链接/)
+  await expect(page.locator('.import-control__submit')).toHaveAccessibleName('解析链接')
   await page.locator('.import-control__submit').click()
-  const next = page.locator('.btn--next:not(.btn--early)')
-  await expect(next).toBeVisible({ timeout: 30_000 }) // after the 2.4 s minimum and the mask's exit
-  await expect(page.locator('.hud__step', { hasText: '语音转写' })).toContainText('12 句')
-  await expect(page.locator('.hud__step', { hasText: '抓取关键帧' })).toContainText('8 / 8')
-  await next.click()
+  const activity = page.getByRole('region', { name: '来源和解析进度' })
+  await expect(activity).toContainText('语音 12 句')
+  await expect(activity).toContainText('画面 8/8')
   await expect(page.locator('.chat__empty h1')).toHaveText('关于这段视频，你想知道什么？')
   await expect(page.locator('.tl-sheet')).toHaveCount(8)
 })
 
-test('a failed link is explained on the import screen', async ({ page }) => {
+test('a failed link is explained in the conversation', async ({ page }) => {
   await start(page, (m) => { m.linkError = { code: 'not_found', message: '视频不存在或已删除', retryable: false } })
   await page.locator('.import-control__link').fill(LINK)
   await page.locator('.import-control__submit').click()
-  await expect(page.locator('.field-error')).toHaveText('视频不存在或已删除')
+  await expect(page.getByRole('region', { name: '来源和解析进度' }).getByRole('alert')).toHaveText('视频不存在或已删除')
 })
 
 test('uploading a local file runs the same flow', async ({ page }) => {
   const mock = await start(page)
   await page.locator('input[type=file]').setInputFiles(fileURLToPath(new URL('./fixtures/clip.mp4', import.meta.url)))
   await page.locator('.import-control__submit').click()
-  await page.locator('.btn--next:not(.btn--early)').click()
+  await expect(page.locator('.import-activity__source[data-status="done"]')).toBeVisible()
   await expect(page.locator('.composer__input')).toBeVisible()
   expect(mock.requests.some((r) => r.method === 'POST' && r.path === '/api/videos')).toBe(true)
 })
@@ -137,19 +135,17 @@ test('"/" opens the task menu and selects a task separately from user text', asy
   await expect(page.locator('.composer__command')).toHaveAttribute('data-command', '慢放')
 })
 
-test('the timeline folds away, remembers it, and opens for 选帧 and for times', async ({ page }) => {
+test('the timeline starts folded and opens for 选帧 and for cited times', async ({ page }) => {
   await start(page)
   await enterChat(page)
   const timeline = page.locator('.timeline')
-  await expect(timeline).toHaveAttribute('data-open')
-  await page.locator('.timeline__fold').click()
   await expect(timeline).not.toHaveAttribute('data-open')
-  expect(await page.evaluate(() => localStorage.getItem('timeline.open'))).toBe('0')
+  await expect(timeline).toBeHidden()
 
   await page.locator('.chip-btn', { hasText: '选帧' }).click()
   await expect(timeline).toHaveAttribute('data-open')
 
-  await page.locator('.timeline__fold').click()
+  await page.getByRole('button', { name: '收起时间轴' }).click()
   await ask(page, '讲了什么')
   await lastAnswer(page).locator('.streaming-text .ts-chip').click()
   await expect(timeline).toHaveAttribute('data-open')
@@ -194,8 +190,7 @@ test('a clip studio card is saved with its session and comes back on reopening',
   await expect(page.locator('.clip-studio')).toBeVisible()
   await expect.poll(() => mock.studios).toEqual([{ job: 'job1', text: '把 00:10 到 00:14 做成表情包 GIF', start: 10, end: 14, format: 'gif' }])
 
-  await page.locator('.btn--history').click()
-  await page.locator('.history .session-item', { hasText: '有截取卡片的会话' }).locator('.session-item__open').click()
+  await page.locator('.desktop-sidebar .session-item', { hasText: '有截取卡片的会话' }).locator('.session-item__open').click()
   const card = page.locator('.clip-studio')
   await expect(card).toHaveCount(1)
   await expect(card.locator('.clip-studio__readout')).toContainText('起点 00:54.0')
@@ -229,8 +224,7 @@ test('history reopens saved sessions, old and new answer formats', async ({ page
   await expect(lastAnswer(page).locator('.streaming-text')).toHaveText('旧格式的回答')
   await expect(lastAnswer(page).locator('.step-group')).toContainText('执行了 4 步')
 
-  await page.locator('.btn--history').click()
-  await page.locator('.history .session-item', { hasText: '新格式会话' }).locator('.session-item__open').click()
+  await page.locator('.desktop-sidebar .session-item', { hasText: '新格式会话' }).locator('.session-item__open').click()
   await expect(lastAnswer(page).locator('.streaming-text')).toHaveText('新格式的回答')
   await expect(page.locator('.msg--user .bubble__text')).toHaveText('新的问题')
 })
@@ -259,7 +253,7 @@ test('a 视频号 link without a 元宝 login offers to scan', async ({ page }) 
   })
   await page.locator('.import-control__link').fill('https://weixin.qq.com/sph/AbCdEf')
   await page.locator('.import-control__submit').click()
-  await page.locator('.field-error__action').click()
+  await page.getByRole('button', { name: '去扫码登录' }).click()
   await expect(page.locator('.account-card').first()).toContainText('腾讯元宝')
 })
 
@@ -276,8 +270,8 @@ test('the web demo has no platform logins', async ({ page }) => {
   await expect(page.locator('.import-entry')).toContainText('支持 B 站、抖音、小红书、快手、视频号')
   await page.locator('.import-control__link').fill('https://weixin.qq.com/sph/AbCdEf')
   await page.locator('.import-control__submit').click()
-  await expect(page.locator('.field-error')).toBeVisible()
-  await expect(page.locator('.field-error__action')).toHaveCount(0)
+  await expect(page.locator('.import-activity').getByRole('alert')).toBeVisible()
+  await expect(page.getByRole('button', { name: '去扫码登录' })).toHaveCount(0)
 })
 
 test('the web demo: importing asks for an account, then shows what is left today', async ({ page }) => {
@@ -392,10 +386,18 @@ test('theme: follows the system, then light, then dark, and is remembered', asyn
   const html = page.locator('html')
   await openMore(page)
   const button = page.locator('.btn--theme')
+  const menu = page.getByRole('menu', { name: '更多' })
   await expect(html).toHaveAttribute('data-theme', 'dark') // system
+  await expect(menu).toHaveCSS('background-color', 'rgb(28, 28, 26)')
+  await expect(button).toHaveCSS('color', 'rgb(237, 234, 228)')
   await button.click()
   await expect(html).toHaveAttribute('data-theme', 'light')
   await expect(button).toHaveAttribute('aria-label', '主题：浅色')
+  await expect(menu).toHaveCSS('background-color', 'rgb(255, 255, 255)')
+  await expect(button).toHaveCSS('background-color', 'rgb(26, 26, 26)')
+  await expect(button).toHaveCSS('color', 'rgb(255, 255, 255)')
+  await page.mouse.move(0, 0)
+  await expect(button).toHaveCSS('color', 'rgb(26, 26, 26)')
   await button.click()
   await expect(html).toHaveAttribute('data-theme', 'dark')
   await page.emulateMedia({ colorScheme: 'light' })
@@ -411,6 +413,7 @@ test('replayed and closer-look frames: on the timeline in their colours, enlarge
   await ask(page, '慢放 01:00 到 01:01')
   const answer = lastAnswer(page)
   await expect(answer.locator('.msg-footer')).toBeVisible()
+  await page.getByRole('button', { name: '展开时间轴' }).click()
 
   // the timeline gains the 4 + 2 frames, each kind with its legend and band
   await expect(page.locator('.tl-sheet.is-extra[data-kind="replay"]')).toHaveCount(4)
@@ -454,6 +457,8 @@ test('timeline marks shot changes and the times answers cite', async ({ page }) 
 
 // Drag across the track between two fractions of its width; returns the menu.
 async function frame(page, from, to) {
+  const opener = page.getByRole('button', { name: '展开时间轴' })
+  if (await opener.isVisible()) await opener.click()
   const box = await page.locator('.timeline__track').boundingBox()
   const y = box.y + box.height * 0.6
   await page.mouse.move(box.x + box.width * from, y)
@@ -604,23 +609,23 @@ test('a hand-framed replay comes back with its session', async ({ page }) => {
   await expect(page.locator('.msg--manual .manual-replay__head')).toContainText('01:00.0 – 01:01.0')
   await expect(page.locator('.msg--manual .viz-replay__strip button')).toHaveCount(3)
   await expect(page.locator('.msg--manual .viz-replay__controls .btn--ghost')).toHaveText('慢放') // an old replay waits to be played
+  await page.getByRole('button', { name: '展开时间轴' }).click()
   await expect(page.locator('.tl-sheet.is-extra[data-kind="replay"]')).toHaveCount(3)
   await page.locator('.timeline__legend[data-kind="replay"] .timeline__legend-clear').click()
   await expect(page.locator('.tl-sheet.is-extra[data-kind="replay"]')).toHaveCount(0) // off the timeline
   await expect(page.locator('.msg--manual .viz-replay__strip button')).toHaveCount(3) // the replay itself stays in the chat
 })
 
-test('back goes straight to the homepage behind the pixel wipe, from the chat too', async ({ page }) => {
+test('a new session goes to an empty importer behind the pixel wipe', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'no-preference' }) // the suite turns motion off; this test is about it
   await start(page)
   await enterChat(page)
   await expect(page.locator('.wipe')).toBeHidden()
-  await expect(page.locator('.btn--back')).toHaveText(/返回首页/)
-  await page.locator('.btn--back').click()
+  await page.getByRole('button', { name: '新会话', exact: true }).click()
   await expect(page.locator('.wipe')).toBeVisible() // the cells cover the switch
   await expect(page.locator('.wipe')).toBeHidden()
   await expect(page.locator('.import-control__link')).toBeVisible()
-  await expect(page.locator('.import-control__link')).toHaveValue(LINK) // kept, to adjust and parse again
+  await expect(page.locator('.import-control__link')).toHaveValue('')
   await expect(page.locator('.composer__input')).toBeHidden()
 })
 
@@ -631,10 +636,10 @@ test('a replay framed on one video is not replayed again when the next one opens
   await menu.getByRole('menuitem', { name: '直接慢放' }).click()
   await expect(page.locator('.msg--manual .viz-replay__strip button')).toHaveCount(4)
   // back to the import screen, and the next video
-  while (await page.locator('.btn--back').isVisible()) await page.locator('.btn--back').click()
+  await page.getByRole('button', { name: '新会话', exact: true }).click()
   await page.locator('.import-control__link').fill(LINK)
   await page.locator('.import-control__submit').click()
-  await page.locator('.btn--next:not(.btn--early)').click({ timeout: 30_000 })
+  await expect(page.locator('.import-activity__source[data-status="done"]')).toBeVisible()
   await expect(page.locator('.composer__input')).toBeVisible()
   await page.waitForTimeout(800)
   await expect(page.locator('.msg--manual')).toHaveCount(0)

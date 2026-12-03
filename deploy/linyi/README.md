@@ -10,7 +10,33 @@
 
 ## 自动部署
 
-main 每次更新、后端和前端测试都通过后，CI 的 Deploy 任务把 `git archive HEAD backend front deploy` 通过 SSH 发给服务器。那把密钥在服务器上被限定只能运行 `receive.sh`：解包到新目录、保留 `.env`、重建并重启，健康检查不过就换回上一版。
+main 每次更新、后端和前端测试都通过后，CI 的 Deploy 任务把 `git archive --add-virtual-file=REVISION:<提交> HEAD backend front deploy` 通过 SSH 发给服务器。那把密钥在服务器上被限定只能运行 `receive.sh`：
+
+1. 在旧容器继续服务的同时构建 `zhenxun:<提交>`；构建失败什么都不切换。
+2. 等进行中的导入和回答结束（容器内 `GET /api/internal/busy`），最多 10 分钟（`ZHENXUN_DRAIN_WAIT`），超时照常切换并在输出里说明。
+3. `zhenxun:current` 指向新镜像，`zhenxun:previous` 指向旧镜像，重启。
+4. 检查：容器的深度健康检查（数据目录可写、数据库能写入、COS 挂载在线、ffmpeg 能运行；`/api/health?deep=1`，只在容器内可用），再经网关访问 `https://linyi.work/ZhenXun`，版本号必须等于这次的提交，页面资源路径必须正确。CI 结束前也会从外网再核对一次版本号。
+5. 任何一步失败：`previous` 重新标为 `current` 并启动，不重新构建、不联网，几秒完成。
+
+密钥能运行的是服务器上的一份固定副本 `~/.local/bin/zhenxun-receive`，不是随代码送来的 `receive.sh`（否则这把密钥就能在宿主机上以 sudo 运行任意脚本）。改了 `receive.sh` 之后，由有服务器权限的人更新副本：
+
+```bash
+scp deploy/linyi/receive.sh ubuntu@43.160.195.13:/tmp/zhenxun-receive \
+  && ssh ubuntu@43.160.195.13 'install -m 755 /tmp/zhenxun-receive ~/.local/bin/zhenxun-receive && rm /tmp/zhenxun-receive'
+```
+
+每次部署记在服务器 `~/.zhenxun-deploys.log`（最近 50 次）。按提交号打标签的镜像保留最近 5 个（`ZHENXUN_KEEP_IMAGES`），手工打的标签不动。线上是哪个提交：`curl -s https://linyi.work/ZhenXun/api/health` 的 `version`。
+
+手动回到上一版：
+
+```bash
+cd ~/projects/zhenxun && sudo docker tag zhenxun:previous zhenxun:current \
+  && sudo docker compose -f deploy/linyi/compose.yaml up -d --no-build
+```
+
+换到任意一个保留的版本：`sudo docker images zhenxun` 找到提交号，`sudo env ZHENXUN_TAG=<提交> docker compose -f deploy/linyi/compose.yaml up -d --no-build`。
+
+部署参数（公开演示、ASR/OCR、线程等）在 `deploy/linyi/app.env`，随代码提交；密钥只在服务器 `deploy/linyi/.env`。
 
 一次性设置（在本机仓库根目录运行）：
 

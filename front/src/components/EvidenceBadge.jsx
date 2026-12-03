@@ -1,17 +1,23 @@
 import React, { useState } from 'react'
 
-const TEXT = { original: '原片可回看', cache: '仅缓存证据', none: '无可回看证据' }
+const TEXT = { cache: '仅缓存证据', none: '无可回看证据' }
 
-// Which kind of looking back this video offers, shown once above the chat so a time link never
-// promises more than it does. For an upload whose original is kept, it can be deleted from here.
+// Show playback limitations and the delete action for a retained upload.
 export default function EvidenceBadge({ source, upload = false, onDelete }) {
   const [confirming, setConfirming] = useState(false)
   const state = source?.state || 'cache'
+  const canDeleteOriginal = upload && state === 'original' && onDelete
+  if (state === 'original' && !canDeleteOriginal) return null
+
   return (
     <div className="evidence-badge" data-state={state} title={source?.message || ''}>
-      <span className="evidence-badge__dot" aria-hidden="true" />
-      <span>{TEXT[state]}</span>
-      {upload && state === 'original' && onDelete ? (
+      {state !== 'original' ? (
+        <>
+          <span className="evidence-badge__dot" aria-hidden="true" />
+          <span>{TEXT[state]}</span>
+        </>
+      ) : null}
+      {canDeleteOriginal ? (
         confirming ? (
           <span className="evidence-badge__confirm">
             删除后只能看缓存画面

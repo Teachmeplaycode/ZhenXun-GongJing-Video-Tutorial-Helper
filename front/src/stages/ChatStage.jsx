@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import gsap from 'gsap'
 import MessageBubble from '../components/MessageBubble'
+import ImportActivity from '../components/ImportActivity'
 import Composer, { loadSwitches } from '../components/Composer'
 import ChaptersPanel from '../components/ChaptersPanel'
 import StepsTab from '../components/bench/StepsTab'
@@ -15,11 +16,13 @@ import { WORKSPACE_CONTENT } from '../config/workspace'
 import { prefersReducedMotion } from '../lib/motion'
 import { screenStep, speechStep } from './AnalyzeHud'
 import Avatar from '../components/Avatar'
+import Glyph from '../components/Glyph'
 import { collectCited, collectExtras } from '../lib/extraFrames'
 import { clipIntent, rangeIn } from '../lib/clipIntent'
 import ClipStudio from '../components/ClipStudio'
-import Workbench from '../components/Workbench'
+import Workbench, { workbenchOverlayQuery } from '../components/Workbench'
 import NotesTab from '../components/bench/NotesTab'
+import '../styles/desktop-conversation.css'
 
 const STICK_THRESHOLD = 48 // px from bottom that still counts as "following"
 // 114.25 → "01:54.3" (the agent reads tenths; whole seconds stay "01:54")
@@ -35,8 +38,21 @@ const fineClock = (t) => {
 // onCited the times the answers point at; onBusy whether an answer (or a replay) is in progress.
 // replayRequest { start, end, key }: a stretch framed on the timeline to replay now, without the model.
 // clip { start, end }: a stretch framed on the timeline to ask about; the question asks to replay it first.
-export default function ChatStage({ active, video, frames, duration = null, onSeek = null, coverage = null, transcript = null, screentext = null, chapters = null, pictures = false, activeChapter = null, onChapterSelect = null, onChapterHover = null, initialMessages, selected, onClearSelection, onRemoveFrame, onPickFrames, onExtras = null, onCited = null, onBusy = null, replayRequest = null, clip = null, onClearClip = null, framesPanel = null, onOpenSession = null }) {
-  const { messages, send, regenerate, stop, running, replay, cancelReplay, studio } = useAgentChat({ videoId: video?.videoId, frames, coverage, video, initialMessages })
+export default function ChatStage({
+  active, video, frames, duration = null, onSeek = null, coverage = null, transcript = null, screentext = null,
+  chapters = null, pictures = false, visionEnabled = true, activeChapter = null, onChapterSelect = null,
+  onChapterHover = null, initialMessages, importActivity = null, notice = '', onRetryImport, retryingImport,
+  onShowAccounts, selected, onClearSelection, onRemoveFrame, onPickFrames, onExtras = null, onCited = null,
+  onBusy = null, replayRequest = null, clip = null, onClearClip = null, framesPanel = null, onOpenSession = null,
+  desktopLayout = false, timelineTray = null, workbenchOpen = false, onWorkbenchOpenChange = null,
+  workbenchEvidence = null, onWorkbenchBusyChange = null,
+}) {
+  const desktop = desktopLayout && !pictures
+  const sources = importActivity?.sources
+  const preparing = Boolean(sources && (!video?.jobId || sources.some(({ status }) => status === 'resolving' || status === 'uploading')))
+  const { messages, send, regenerate, stop, running, replay, cancelReplay, studio } = useAgentChat({
+    videoId: video?.videoId, frames, coverage, video, initialMessages, sources,
+  })
   // The workbench sidebar: open or not and which tab, remembered across visits.
   const [bench, setBench] = useState(() => {
     try {
@@ -46,26 +62,34 @@ export default function ChatStage({ active, video, frames, duration = null, onSe
       return { open: false, tab: 'chapters' }
     }
   })
-  const setBenchOpen = useCallback((open) => setBench((b) => ({ ...b, open })), [])
-  const setBenchTab = useCallback((tab) => setBench((b) => ({ ...b, tab, open: true })), [])
+  const benchIsOpen = desktop ? workbenchOpen : bench.open
+  const setBenchOpen = useCallback((open) => {
+    if (desktop) onWorkbenchOpenChange?.(open)
+    else setBench((b) => b.open === open ? b : { ...b, open })
+  }, [desktop, onWorkbenchOpenChange])
+  const setBenchTab = useCallback((tab) => {
+    setBench((b) => b.tab === tab ? b : { ...b, tab })
+    setBenchOpen(true)
+  }, [setBenchOpen])
   const seekKey = framesPanel?.props.seek?.key
   useEffect(() => { if (seekKey) setBenchTab('frames') }, [seekKey, setBenchTab])
   useEffect(() => {
     try {
-      localStorage.setItem('bench.open', bench.open ? '1' : '0')
+      if (!desktop) localStorage.setItem('bench.open', bench.open ? '1' : '0')
       localStorage.setItem('bench.tab', bench.tab)
     } catch {
       // private mode: the sidebar still works for this visit
     }
-  }, [bench])
-  const extras = useMemo(() => collectExtras(messages), [messages])
+  }, [bench, desktop])
+  const primaryMessages = useMemo(() => messages.filter((message) => !message.source || message.source.id === video?.jobId), [messages, video?.jobId])
+  const extras = useMemo(() => collectExtras(primaryMessages), [primaryMessages])
   const extrasKey = extras.map((g) => `${g.id}:${g.frames.length}`).join('|')
   useEffect(() => {
     onExtras?.(extras)
     // only when a group arrives or grows, not on every streamed token
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [extrasKey])
-  const cited = useMemo(() => collectCited(messages, duration), [messages, duration])
+  const cited = useMemo(() => collectCited(primaryMessages, duration), [primaryMessages, duration])
   const citedKey = cited.map((c) => `${c.time}:${c.n}`).join('|')
   useEffect(() => {
     onCited?.(cited)
@@ -77,7 +101,7 @@ export default function ChatStage({ active, video, frames, duration = null, onSe
   // text are read; until then, and if they can't be made, the general ones.
   const [tailored, setTailored] = useState([])
   const jobId = video?.jobId
-  const conversationSelection = useConversationSelection(jobId, messages)
+  const conversationSelection = useConversationSelection(jobId, primaryMessages)
   const fresh = !messages.length
   useEffect(() => {
     if (!jobId || !fresh) return undefined
@@ -129,6 +153,7 @@ export default function ChatStage({ active, video, frames, duration = null, onSe
   const turnIdentity = conversationSelection.turns.map((turn) => `${turn.key}:${turn.anchorId}`).join('|')
 
   useLayoutEffect(() => {
+    if (desktop) return undefined
     const chat = chatRef.current
     if (!chat) return undefined
     const measure = () => setCompactDirectory(chat.clientWidth < 680)
@@ -136,7 +161,7 @@ export default function ChatStage({ active, video, frames, duration = null, onSe
     const observer = new ResizeObserver(measure)
     observer.observe(chat)
     return () => observer.disconnect()
-  }, [])
+  }, [desktop])
 
   // Read the actual visible question, including after images or tool panels change height.
   // Token updates don't reattach observers or cache increasingly stale absolute positions.
@@ -160,12 +185,15 @@ export default function ChatStage({ active, video, frames, duration = null, onSe
     }
     const schedule = () => { if (!frame) frame = requestAnimationFrame(update) }
     scroll.addEventListener('scroll', schedule, { passive: true })
-    const observer = new ResizeObserver(schedule)
+    const observer = new ResizeObserver(() => {
+      if (desktop && followRef.current) scroll.scrollTop = scroll.scrollHeight
+      schedule()
+    })
     observer.observe(scroll)
     if (scroll.firstElementChild) observer.observe(scroll.firstElementChild)
     schedule()
     return () => { scroll.removeEventListener('scroll', schedule); observer.disconnect(); cancelAnimationFrame(frame) }
-  }, [turnIdentity, active])
+  }, [turnIdentity, active, desktop])
   useEffect(() => () => clearTimeout(targetTimerRef.current), [])
 
   const jumpToTurn = useCallback((key) => {
@@ -201,7 +229,7 @@ export default function ChatStage({ active, video, frames, duration = null, onSe
   useLayoutEffect(() => {
     const el = scrollRef.current
     if (el && messages.length && followRef.current) el.scrollTop = el.scrollHeight
-  }, [messages, active])
+  }, [messages, active, benchIsOpen])
   useLayoutEffect(() => {
     if (!following && jumpRef.current && !prefersReducedMotion()) {
       gsap.fromTo(jumpRef.current, { opacity: 0, y: 8 }, { opacity: 1, y: 0, duration: 0.2, ease: 'power2.out' })
@@ -215,16 +243,17 @@ export default function ChatStage({ active, video, frames, duration = null, onSe
     el.scrollTo({ top: el.scrollHeight, behavior: prefersReducedMotion() ? 'auto' : 'smooth' })
   }
 
-  // The question typed on the import screen: asked right away when it came with 「带着问题看」, else
-  // seeded into the input to edit and send. Once per video.
+  // Submit a question entered with the sources as soon as the jobs have IDs. The agent can wait
+  // for the first usable evidence while the independent import streams keep updating the cards.
   const seeded = useRef(null)
   useEffect(() => {
-    if (!video?.task || messages.length || seeded.current === video.jobId) return
-    seeded.current = video.jobId
-    if (video.autoAsk) ask(video.task)
-    else setDraft(video.task)
+    const task = importActivity?.task || video?.task
+    if (!active || !task || !video?.videoId || preparing || messages.length || seeded.current === video.videoId) return
+    seeded.current = video.videoId
+    if (importActivity || video.autoAsk) ask(task, loadSwitches())
+    else setDraft(task)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [video?.jobId])
+  }, [active, video?.videoId, preparing])
 
   // Suggested questions as pills above the input: the ones written for this video, else general ones,
   // less those already asked. They also seed the grey Tab completion, with the questions asked before.
@@ -235,7 +264,7 @@ export default function ChatStage({ active, video, frames, duration = null, onSe
 
   const ask = (question, switches = {}) => {
     const chosenCommand = switches.command || null
-    if ((!question && !clip && !chosenCommand) || running) return false
+    if ((!question && !clip && !chosenCommand) || !video?.videoId || preparing || running) return false
     navigationLockRef.current = false
     followRef.current = true
     setFollowing(true)
@@ -256,7 +285,7 @@ export default function ChatStage({ active, video, frames, duration = null, onSe
     }
     // A framed stretch: say so in the question, which makes the agent replay it before answering.
     const q = clip ? `慢放 ${fineClock(clip.start)} 到 ${fineClock(clip.end)}：${question || '这段发生了什么？'}` : question
-    send(q, selected, switches)
+    send(q, selected, switches, clip ? jobId : null)
     setDraft('')
     setCommand(null)
     onClearSelection()
@@ -264,16 +293,22 @@ export default function ChatStage({ active, video, frames, duration = null, onSe
     return true
   }
 
-  const scopeNote = pictures
+  const sourceCount = sources?.filter((source) => source.id).length || 0
+  const scopeNote = sourceCount > 1 && !clip && !selected.length ? `范围：${sourceCount} 个来源` : pictures
     ? `范围：${selected.length ? `已选 ${selected.length} 张` : '全部图片'}${screentext ? ` · 图片文字 ${screenStep(screentext).value || '等待'}` : ''}`
     : `范围：${clip ? `先慢放 ${fineClock(clip.start)}–${fineClock(clip.end)}` : selected.length ? `已选 ${selected.length} 帧` : '整段视频'}${transcript ? ` · 语音 ${speechStep(transcript).value || '等待'}` : ''}${screentext ? ` · 字幕 ${screenStep(screentext).value || '等待'}` : ''}`
 
   const chapterList = chapters?.status === 'done' ? chapters.chapters || [] : []
   const [busyTabs, setBusyTabs] = useState({}) // tabs with a job running: a pulsing dot on the tab and the handle
+  const benchBusy = Boolean(chapters?.status === 'running' || busyTabs.steps || busyTabs.compare)
+  useEffect(() => { onWorkbenchBusyChange?.(desktop && benchBusy) }, [desktop, benchBusy, onWorkbenchBusyChange])
   const [stepsToNotes, setStepsToNotes] = useState(0) // bumped by 导入笔记 on the steps tab: the notes tab starts a note from them
   const conversation = {
     ...conversationSelection,
-    onJump: (key) => { jumpToTurn(key); if (window.matchMedia('(max-width: 900px)').matches) setBenchOpen(false) },
+    onJump: (key) => {
+      jumpToTurn(key)
+      if (window.matchMedia(workbenchOverlayQuery(desktop)).matches) setBenchOpen(false)
+    },
     onReview: () => { conversationSelection.onSelectingChange(true); setBenchTab('notes') },
   }
   const panels = {
@@ -291,52 +326,74 @@ export default function ChatStage({ active, video, frames, duration = null, onSe
     notes: <NotesTab video={video} messages={messages} conversation={conversation} stepsToNotes={stepsToNotes} />,
   }
 
+  const activityCard = sources ? (
+    <ImportActivity sources={sources} primaryId={jobId} onOpen={running ? null : onOpenSession}
+      onShowAccounts={onShowAccounts} onRetry={onRetryImport} retrying={retryingImport} />
+  ) : null
+  const directory = <TurnNavigation conversation={conversation} activeKey={activeTurnKey} compact={desktop || compactDirectory} onJump={jumpToTurn} />
+
   return (
-    <div className="chat-shell" data-bench={bench.open || undefined}>
-    <div ref={chatRef} className="chat" data-turn-rail={!compactDirectory && conversation.turns.length > 0 || undefined}>
-      <TurnNavigation conversation={conversation} activeKey={activeTurnKey} compact={compactDirectory} onJump={jumpToTurn} />
+    <div className="chat-shell" data-desktop={desktop || undefined} data-running={running || undefined}>
+    <div ref={chatRef} className="chat" data-turn-rail={!desktop && !compactDirectory && conversation.turns.length > 0 || undefined}>
+      {desktop ? (conversation.turns.length ? <div className="chat__directory">{directory}</div> : null) : directory}
       <div className="chat__reading">
       <div ref={scrollRef} className="chat__scroll" onScroll={onScroll}
         onWheel={() => { navigationLockRef.current = false }} onTouchStart={() => { navigationLockRef.current = false }}
         onKeyDown={(e) => { if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'].includes(e.key)) navigationLockRef.current = false }}>
         <div className="chat__thread">
-          {!messages.length ? (
+          {importActivity?.task && !messages.length
+            ? <MessageBubble message={{ role: 'user', text: importActivity.task }} /> : null}
+          {(!importActivity?.task || !messages.length) ? activityCard : null}
+          {!messages.length && !importActivity?.task && (!sources || sources.some(source => source.status === 'done')) ? (
             <AnimatedContent className="chat__empty" distance={12} duration={0.5}>
-              <div className="chat__agent">
+              {!desktop ? <div className="chat__agent">
                 <Avatar role="assistant" animated />
                 <span className="chat__agent-copy">
                   <strong>帧寻 Agent</strong>
                   <span>视频理解与事实核验</span>
                 </span>
-              </div>
+              </div> : null}
               <h1 className="h1">{pictures ? '关于这组图片，你想知道什么？' : '关于这段视频，你想知道什么？'}</h1>
               {pictures ? (
                 <p className="body-sm muted">默认理解全部图片；在左边把某几张「选作附件」，就只针对它们提问。</p>
               ) : (
                 <div className="chat__starts" aria-label="可以从这里开始">
                   {[
-                    ['ask', '直接提问', '在下面输入，回答会标出视频里的出处', () => document.querySelector('.composer__input')?.focus()],
-                    ['stuck', '卡住了，发截图', '附上你屏幕的截图，说出你在第几步、下一步点哪里', () => document.querySelector('.composer__pill--stuck, .composer [title^="附上图片"]')?.click()],
-                    ['steps', '看操作步骤', '按顺序列出每一步，配画面，自动检查漏步', () => setBenchTab('steps')],
-                    ['notes', '整理笔记', '图文笔记，可导出 Markdown、长图、PDF', () => setBenchTab('notes')],
-                  ].map(([key, title, note, go]) => (
+                    ['ask', '直接提问', '在下面输入，回答会标出视频里的出处', 'asterisk', () => document.querySelector('.composer__input')?.focus()],
+                    ['stuck', '卡住了，发截图', '附上你屏幕的截图，说出你在第几步、下一步点哪里', 'pinwheel', () => document.querySelector('.composer__pill--stuck, .composer [title^="附上图片"]')?.click()],
+                    ['steps', '看操作步骤', '按顺序列出每一步，配画面，自动检查漏步', 'compass', () => setBenchTab('steps')],
+                    ['notes', '整理笔记', '图文笔记，可导出 Markdown、长图、PDF', 'flower', () => setBenchTab('notes')],
+                  ].map(([key, title, note, glyph, go]) => (
                     <button key={key} type="button" className="chat__start" data-start={key} onClick={go}>
                       <strong>{title}</strong><span>{note}</span>
+                      {desktop ? <Glyph name={glyph} className="chat__start-glyph" /> : null}
                     </button>
                   ))}
                 </div>
               )}
             </AnimatedContent>
           ) : (
-            messages.map((m) => (
-              <div key={m.id} className="chat__message-anchor" data-message-id={m.id} tabIndex={-1}
-                ref={(node) => { if (node) messageRefs.current.set(m.id, node); else messageRefs.current.delete(m.id) }}>
-              <MessageBubble message={m} onStop={stop} onTime={onSeek} duration={duration} pictures={pictures}
-                renderStudio={(msg) => <ClipStudio jobId={video?.jobId} title={video?.title} duration={duration} frames={frames} range={msg.range} format={msg.format} />}
-                onRegenerate={m.role === 'assistant' && !running ? () => { navigationLockRef.current = false; followRef.current = true; regenerate(m.id) } : null} />
-              </div>
-            ))
+            messages.map((m, index) => {
+              const otherSource = m.source && m.source.id !== jobId ? m.source : null
+              return (
+                <React.Fragment key={m.id}>
+                  <div className="chat__message-anchor" data-message-id={m.id} tabIndex={-1}
+                    ref={(node) => { if (node) messageRefs.current.set(m.id, node); else messageRefs.current.delete(m.id) }}>
+                    {m.source?.title ? <p className="chat__answer-source">{m.source.title}</p> : null}
+                    <MessageBubble message={m} onStop={stop}
+                      compactSources={desktop}
+                      onTime={otherSource ? (time) => onOpenSession?.(otherSource.id, time) : onSeek}
+                      duration={otherSource ? otherSource.duration : duration}
+                      pictures={otherSource ? otherSource.kind === 'images' : pictures}
+                      renderStudio={(msg) => <ClipStudio jobId={video?.jobId} title={video?.title} duration={duration} frames={frames} range={msg.range} format={msg.format} />}
+                      onRegenerate={m.role === 'assistant' && !running ? () => { navigationLockRef.current = false; followRef.current = true; regenerate(m.id) } : null} />
+                  </div>
+                  {index === 0 && importActivity?.task ? activityCard : null}
+                </React.Fragment>
+              )
+            })
           )}
+          {notice ? <p className="caption muted" role="status">{notice}</p> : null}
           <div className="chat__anchor" />
         </div>
       </div>
@@ -346,12 +403,14 @@ export default function ChatStage({ active, video, frames, duration = null, onSe
         </button>
       ) : null}
       </div>
+      {!visionEnabled ? <p className="chat__vision-note mono-sm muted">仅文字模式。截图问答需启用视觉模型。</p> : null}
       <Composer
         draft={draft}
         setDraft={setDraft}
         command={command}
         setCommand={setCommand}
         running={running}
+        blocked={preparing}
         onSend={ask}
         onStop={stop}
         selected={selected}
@@ -361,15 +420,18 @@ export default function ChatStage({ active, video, frames, duration = null, onSe
         clip={clip}
         onClearClip={onClearClip}
         scopeNote={scopeNote}
-        suggestions={suggestions}
-        stuckPill={!pictures}
+        suggestions={!desktop || fresh ? suggestions : []}
+        stuckPill={!pictures && visionEnabled && (!desktop || fresh)}
         onSuggest={(question) => ask(question, loadSwitches())}
-        onUpload={video?.jobId ? (file) => uploadAttachment(video.jobId, file) : null}
+        onUpload={video?.jobId && visionEnabled ? (file) => uploadAttachment(video.jobId, file) : null}
         complete={video?.jobId && !pictures ? (text, signal) => completeQuestion(video.jobId, text, { signal }) : null}
         hints={hints}
+        timeline={desktop ? timelineTray : null}
       />
     </div>
-    <Workbench open={bench.open} onOpenChange={setBenchOpen} tab={bench.tab} onTab={setBenchTab} panels={panels} hide={[...(pictures ? ['chapters', 'steps', 'compare'] : []), ...(framesPanel ? [] : ['frames'])]}
+    <Workbench open={benchIsOpen} onOpenChange={setBenchOpen} tab={bench.tab} onTab={setBenchTab} panels={panels}
+      desktopLayout={desktop} evidence={workbenchEvidence}
+      hide={[...(pictures ? ['chapters', 'steps', 'compare'] : []), ...(framesPanel ? [] : ['frames'])]}
       badges={{ chapters: chapters?.status === 'running' ? 'busy' : chapterList.length || null,
         steps: busyTabs.steps ? 'busy' : null, compare: busyTabs.compare ? 'busy' : null }} />
     </div>

@@ -11,7 +11,7 @@ async function chat(page, setup) {
   await page.goto('/')
   await page.locator('.import-control__link').fill(LINK)
   await page.locator('.import-control__submit').click()
-  await page.locator('.btn--next:not(.btn--early), .processing__continue').first().click()
+  await expect(page.locator('.import-activity__source[data-status="done"]')).toBeVisible()
   await expect(page.locator('.composer__input')).toBeVisible()
   return mock
 }
@@ -37,10 +37,16 @@ test('commands: choosing a task creates a token and leaves template text out of 
 
 test('commands: the command menu and task changes preserve the person\'s own words', async ({ page }) => {
   await chat(page)
+  await expect(page.locator('.chat__ornaments')).toHaveCount(0)
   const input = page.locator('.composer__input')
   await input.fill(NOTE)
-  await page.getByRole('button', { name: '常用任务', exact: true }).click()
+  const commands = page.getByRole('button', { name: '常用任务', exact: true })
+  await expect(commands.locator('[data-glyph="pinwheel"]')).toBeVisible()
+  await commands.click()
+  const science = page.locator('.slash-menu__item', { hasText: '/科普核查' })
+  await expect(science.locator('[data-glyph="spark"]')).toBeVisible()
   await page.locator('.slash-menu__item', { hasText: '/核实' }).click()
+  await expect(command(page).locator('[data-glyph="star"]')).toBeVisible()
   await expect(input).toHaveValue(NOTE)
   await page.getByRole('button', { name: '常用任务', exact: true }).click()
   await page.locator('.slash-menu__item', { hasText: '/总结' }).click()
@@ -142,6 +148,7 @@ test('commands: regeneration retains the task, custom question, frame and tool s
   await pick(page, '核实')
   await page.locator('.chip-btn', { hasText: '联网' }).click()
   await page.locator('.chip-btn', { hasText: '论文' }).click()
+  await page.getByRole('button', { name: '展开时间轴' }).click()
   await page.locator('.tl-sheet').nth(2).dispatchEvent('click')
   await expect(page.locator('.tl-sheet.is-selected')).toHaveCount(1)
   await page.locator('.composer__input').fill(NOTE)

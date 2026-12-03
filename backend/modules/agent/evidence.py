@@ -156,6 +156,7 @@ async def with_evidence(events: AsyncIterator[dict], job: FrameJob, question: st
     """Pass an answer's events through; just before it completes, check its citations and say how
     they fared (an `evidence.checked` event: {items, summary})."""
     text: list[str] = []
+    observations: dict[str, list[str]] = {}
     started: dict[str, str] = {}
     looked: list[tuple[float, float]] = []
     urls: set[str] = {m.group(0).rstrip(".,;:") for m in URL.finditer(question or "")}
@@ -164,6 +165,12 @@ async def with_evidence(events: AsyncIterator[dict], job: FrameJob, question: st
         kind = event.get("type")
         if kind == "assistant.message.delta":
             text.append(event.get("delta", ""))
+        elif kind == "assistant.observation.delta":
+            observations.setdefault(event["id"], []).append(event["delta"])
+        elif kind == "assistant.observation.completed":
+            draft = "".join(observations.pop(event["id"], []))
+            items = check(job, parse(draft), looked, urls)
+            event = {**event, "evidence": {"items": items, "summary": summary(items)}}
         elif kind == "tool_call.started":
             started[event.get("call_id", "")] = event.get("tool_name", "")
         elif kind == "tool_call.input" and started.get(event.get("call_id", "")) in LOOKED:

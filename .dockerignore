@@ -1,0 +1,16 @@
+# The image is built from the repository root. On the server the context is a git archive already;
+# on a developer's machine this keeps secrets, data and local installs out of the image.
+.git
+**/.env
+**/.env.*
+backend/data
+backend/.venv
+**/__pycache__
+front/node_modules
+front/dist
+front/test-results
+front/playwright-report
+docs
+essay
+datas
+codearts_proof

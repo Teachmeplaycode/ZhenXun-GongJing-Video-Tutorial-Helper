@@ -34,13 +34,14 @@ export function stepKind(call) {
   if (t.startsWith('audience.')) return 'audience'
   if (t.startsWith('transcript.') || t === 'timeline.scout') return 'speech'
   if (t.startsWith('screentext.') || t === 'knowledge.lookup' || t === 'chapters.read') return 'text'
-  if (t.startsWith('frames.') || t.startsWith('player.') || t === 'perception.calibrate' || t === 'evidence.save' || t === 'screenshot.locate') return 'look'
+  if (t.startsWith('frames.') || t.startsWith('video.') || t.startsWith('player.') || t === 'perception.calibrate' || t === 'evidence.save' || t === 'screenshot.locate') return 'look'
   if (t === 'data.wait') return 'wait'
   return 'think'
 }
 
 /** The skill a call ran (backend modules/agent/skills.py), for its own block in the answer. */
 export const SKILL_NAMES = { 'skill.factcheck': '科普核查', 'skill.antifraud': '反诈识别', 'skill.recipe': '抄作业' }
+export const SKILL_GLYPHS = { 'skill.factcheck': 'spark', 'skill.antifraud': 'burst', 'skill.recipe': 'clover' }
 
 /** { verb, target, meta } for a call; `meta` is the outcome once known. */
 export function describeStep(call) {
@@ -49,6 +50,10 @@ export function describeStep(call) {
   const n = call.resultCount
   const done = call.status === 'done'
   switch (call.tool) {
+    case 'video.read':
+      return { verb: '读取视频素材', target: p.material || '', meta: d.timed_out ? '素材暂未更新' : '' }
+    case 'video.observe':
+      return { verb: '理解已读素材', target: p.label || '' }
     case 'data.wait': // backend modules/agent/run.py wait_for_material: asked while the import was still reading
       return { verb: '等待数据', target: p.waiting || '', meta: done ? ((d.left || []).length ? `等了 ${d.waited} 秒 · ${d.left.join('、')}未完成` : `等了 ${d.waited} 秒`) : '' }
     case 'knowledge.lookup': // backend modules/knowledge: Blender's own catalog

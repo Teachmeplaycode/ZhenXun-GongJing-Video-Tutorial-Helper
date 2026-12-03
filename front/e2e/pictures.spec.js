@@ -16,7 +16,7 @@ async function uploadPictures(page, mock) {
     { name: '早餐.png', mimeType: 'image/png', buffer: png },
     { name: '热量.png', mimeType: 'image/png', buffer: png },
   ])
-  await expect(page.locator('.import-control__file')).toContainText('2 张图片')
+  await expect(page.getByRole('list', { name: '已添加内容' })).toContainText('2 张图片')
   await page.locator('.import-control__submit').click()
 }
 
@@ -69,5 +69,5 @@ test('pictures: back from the picture page returns to the import screen', async 
   await expect(page.locator('.pics-stage')).toBeVisible()
   await page.locator('.btn--back').click()
   await expect(page.locator('.pics-stage')).toBeHidden()
-  await expect(page.locator('.import-control__file')).toContainText('2 张图片') // kept, like a pasted link
+  await expect(page.getByRole('list', { name: '已添加内容' })).toContainText('2 张图片') // kept, like a pasted link
 })

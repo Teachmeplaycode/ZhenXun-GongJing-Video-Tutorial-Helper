@@ -1,9 +1,11 @@
 import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import gsap from 'gsap'
-import { IconBook, IconClose, IconGlobe, IconImage, IconPlus, IconSend, IconSlash, IconStop } from './Icons'
+import { IconBook, IconClose, IconGlobe, IconImage, IconPlus, IconSend, IconStop } from './Icons'
+import Glyph from './Glyph'
 import { fmtTime, frameNo } from '../lib/format'
 import { prefersReducedMotion } from '../lib/motion'
 import { COMMANDS, commandFor } from '../lib/commands'
+import '../styles/chat-composer.css'
 
 // Input bar in the manner of React Bits' PromptBar, trimmed to what this app uses: a growing text
 // field, switches for the tools a question may use, a "/" menu of common tasks, the frames attached
@@ -36,6 +38,7 @@ function SelectedCommand({ command, onRemove }) {
     <section className="composer__command" data-command={command.key} aria-label="已选任务">
       <div className="composer__command-head">
         <span className="command-chip">
+          <Glyph name={command.glyph} className="command-glyph" />
           <span className="command-chip__kind">{command.kind === 'skill' ? '技能' : '任务'}</span>
           <strong>/{command.key}</strong>
           <button type="button" className="command-chip__remove" aria-label="移除任务" title={`移除${command.key}`} onClick={onRemove}>
@@ -58,8 +61,8 @@ function SelectedCommand({ command, onRemove }) {
 // onUpload(file) → { id, url }: a picture for the question (button, paste or drop); a question with
 //   pictures and no text asks where the person is stuck.
 // complete(text, signal) → the rest of the question; hints: questions to complete from without asking.
-export default function Composer({ draft, setDraft, command = null, setCommand, running, onSend, onStop, selected, onRemoveFrame, onClearSelection, onPickFrames, scopeNote, clip = null, onClearClip = null,
-  suggestions = [], onSuggest = null, stuckPill = false, onUpload = null, complete = null, hints = [] }) {
+export default function Composer({ draft, setDraft, command = null, setCommand, running, blocked = false, onSend, onStop, selected, onRemoveFrame, onClearSelection, onPickFrames, scopeNote, clip = null, onClearClip = null,
+  suggestions = [], onSuggest = null, stuckPill = false, onUpload = null, complete = null, hints = [], timeline = null }) {
   const [switches, setSwitches] = useState(loadSwitches)
   const [active, setActive] = useState(0)
   const [dismissed, setDismissed] = useState(false)
@@ -146,7 +149,7 @@ export default function Composer({ draft, setDraft, command = null, setCommand, 
 
   const submit = () => {
     const q = draft.trim() || (!selectedCommand && ready.length ? STUCK : '')
-    if ((!q && !clip && !selectedCommand) || running || menuOpen || uploading) return
+    if ((!q && !clip && !selectedCommand) || running || blocked || menuOpen || uploading) return
     const accepted = onSend(q, { ...switches, ...(selectedCommand ? { command: selectedCommand.key } : {}), images: ready.map(({ id, url }) => ({ id, url })) })
     if (accepted === false) return
     setImages([])
@@ -180,7 +183,7 @@ export default function Composer({ draft, setDraft, command = null, setCommand, 
     }
   }
 
-  const pills = !selectedCommand && !draft && !running && onSuggest ? suggestions.slice(0, 4) : []
+  const pills = !selectedCommand && !draft && !running && !blocked && onSuggest ? suggestions.slice(0, 4) : []
   const stuck = !selectedCommand && stuckPill && onUpload && !draft && !running && !images.length
   return (
     <div className="composer" onDragOver={(e) => { if (onUpload && [...e.dataTransfer.types].includes('Files')) e.preventDefault() }}
@@ -235,13 +238,20 @@ export default function Composer({ draft, setDraft, command = null, setCommand, 
         </div>
       ) : null}
       <div className="composer__box">
+        <span className="composer__surface" aria-hidden="true" />
+        {timeline || (
+          <div className="composer__chrome" aria-hidden="true">
+            <span className="composer__marks"><i /><i /><i /></span>
+            <span className="composer__chrome-title">提问</span>
+          </div>
+        )}
         {menuOpen ? (
           <ul ref={menuRef} id="composer-task-menu" className="slash-menu" role="listbox" aria-label="常用任务">
             {matches.map((c, i) => (
               <li key={c.key} role="option" aria-selected={i === active}>
                 <button type="button" className="slash-menu__item" data-active={i === active || undefined}
-                  onMouseEnter={() => setActive(i)} onMouseDown={(e) => e.preventDefault()} onClick={() => pick(c)}>
-                  <span className="slash-menu__key mono-sm">/{c.key}</span>
+                  onPointerMove={() => setActive(i)} onMouseDown={(e) => e.preventDefault()} onClick={() => pick(c)}>
+                  <span className="slash-menu__key mono-sm"><Glyph name={c.glyph} className="command-glyph" />/{c.key}</span>
                   <span className="slash-menu__hint">{c.hint}</span>
                 </button>
               </li>
@@ -290,15 +300,15 @@ export default function Composer({ draft, setDraft, command = null, setCommand, 
           ))}
           <button type="button" className="chip-btn chip-btn--ghost" aria-label="常用任务" aria-expanded={menuOpen} aria-controls="composer-task-menu"
             onClick={() => { setManualMenu(!menuOpen); setDismissed(menuOpen); setActive(0); setGhost(''); inputRef.current?.focus() }} title="常用任务">
-            <IconSlash size={13} /> 命令
+            <Glyph name="pinwheel" className="command-glyph" /> 命令
           </button>
           {/* the scope first; what the video holds (sentences, captions…) on hover, to keep the row short */}
           <span className="composer__scope mono-sm" title={scopeNote}>{String(scopeNote || '').split(' · ')[0]}</span>
           {running ? (
-            <button type="button" className="btn btn--dark btn--icon" onClick={onStop} aria-label="停止" title="停止"><IconStop /></button>
+            <button type="button" className="btn btn--dark btn--icon composer__action" onClick={onStop} aria-label="停止" title="停止"><IconStop /></button>
           ) : (
-            <button type="button" className="btn btn--dark btn--icon" onClick={submit} disabled={(!draft.trim() && !clip && !ready.length && !selectedCommand) || menuOpen || uploading}
-              aria-label="发送" title={uploading ? '图片还在上传' : '发送'}><IconSend /></button>
+            <button type="button" className="btn btn--dark btn--icon composer__action composer__send" onClick={submit} disabled={(!draft.trim() && !clip && !ready.length && !selectedCommand) || blocked || menuOpen || uploading}
+              aria-label="发送" title={uploading ? '图片还在上传' : '发送'}><span className="composer__send-label">发送</span><IconSend /></button>
           )}
         </div>
       </div>

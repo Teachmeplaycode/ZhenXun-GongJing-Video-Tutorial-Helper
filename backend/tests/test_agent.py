@@ -173,3 +173,31 @@ def test_the_video_material_is_the_same_for_every_question_so_it_can_be_cached(t
     assert first[:3] == second[:3]  # system, material, acknowledgement: an identical prefix
     assert first[-1]["content"][-1]["text"] == "问题：第一个问题" and second[-1]["content"][-1]["text"] == "问题：第二个问题"
     assert second[3:5] == [{"role": "user", "content": "第一个问题"}, {"role": "assistant", "content": "回答"}]
+
+
+def test_next_answer_uses_updated_local_frame_and_token_limits(tmp_path, monkeypatch):
+    from modules import settings
+
+    monkeypatch.setattr(settings, "ENV_FILE", tmp_path / ".env")
+    monkeypatch.setattr(settings, "ACCOUNTS_FILE", tmp_path / ".env.accounts")
+    local = tmp_path / ".env.local"
+    monkeypatch.setattr(settings, "LOCAL_FILE", local)
+    for name in ("LLM_MAX_IMAGES", "LLM_MAX_OUTPUT", "LLM_TOOLS"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("INTENT_LLM_FALLBACK", "off")
+    bodies = []
+
+    def respond(request):
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, text=sse_body({"choices": [{"delta": {"content": "画面"}, "finish_reason": "stop"}]}))
+
+    job = make_job(tmp_path, ["ok"] * 5)
+    client = client_for(respond)
+    for frames, tokens in [(2, 2048), (4, 4096)]:
+        local.write_text(f"LLM_MAX_IMAGES={frames}\nLLM_MAX_OUTPUT={tokens}\nLLM_TOOLS=off\n")
+        events = collect(run_agent(job, client, "片头字幕是什么颜色？"))
+        assert events[-1]["type"] == "run.completed"
+        payload = bodies[-1]
+        assert payload["max_tokens"] == tokens and "tools" not in payload
+        content = payload["messages"][1]["content"]
+        assert sum(item["type"] == "image_url" for item in content) == frames

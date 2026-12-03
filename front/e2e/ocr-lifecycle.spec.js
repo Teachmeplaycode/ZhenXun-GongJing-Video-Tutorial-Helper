@@ -71,11 +71,13 @@ async function setup(page, { mode = 'local', screen = 'running', resume = false 
   return { mock, requests }
 }
 
-async function emit(page, events, feed = 0) {
+async function emit(page, events, feed = 0, close = false) {
   await expect.poll(() => page.evaluate(() => window.ocrFeeds.length)).toBeGreaterThan(feed)
-  await page.evaluate(({ events, feed }) => {
-    window.ocrFeeds[feed].enqueue(new TextEncoder().encode(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join('')))
-  }, { events, feed })
+  await page.evaluate(({ events, feed, close }) => {
+    const controller = window.ocrFeeds[feed]
+    controller.enqueue(new TextEncoder().encode(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join('')))
+    if (close) controller.close()
+  }, { events, feed, close })
 }
 const done = { type: 'done', coverage: { ok: 8, missing: 0, total: 8, pending: 0, missing_ranges: [], reasons: {} } }
 const readyEvents = () => [
@@ -97,7 +99,7 @@ for (const entry of [{ mode: 'server', screen: 'running', label: 'server' }, { m
   test(`OCR lifecycle: ${entry.label} does not initialise a browser model`, async ({ page }) => {
     const { requests } = await setup(page, entry)
     await emit(page, readyEvents())
-    await expect(page.locator('.btn--next:not(.btn--early)')).toBeVisible()
+    await expect(page.locator('.composer__input')).toBeVisible()
     await page.waitForTimeout(250)
     expect(await calls(page, 'construct')).toBe(0)
     expect(requests).toEqual([])
@@ -110,18 +112,18 @@ test('OCR lifecycle: reopening an unfinished saved local session resumes the bro
 })
 test('OCR lifecycle: retrying failed text reactivates browser processing', async ({ page }) => {
   const { requests } = await setup(page, { mode: 'local', screen: 'failed' })
-  await emit(page, readyEvents())
-  await expect(page.locator('.hud__retry')).toBeVisible()
+  await emit(page, readyEvents(), 0, true)
+  await expect(page.locator('.import-activity__retry')).toBeVisible()
   expect(await calls(page, 'construct')).toBe(0)
   await page.route('**/api/link-jobs/job1/retry', (route) => route.fulfill({ json: { retrying: 0, transcript: false, screentext: true, since: 12 } }))
-  await page.locator('.hud__retry').click()
+  await page.locator('.import-activity__retry').click()
   await expect.poll(() => calls(page, 'detect')).toBe(1)
   expect(requests.some((item) => item.path.endsWith('/claim'))).toBe(true)
 })
 test('OCR lifecycle: returning home releases in-flight work and aborts the worker', async ({ page }) => {
   const { requests } = await setup(page, { mode: 'hybrid' })
   await expect.poll(() => calls(page, 'detect')).toBe(1)
-  await page.getByRole('button', { name: /返回首页/ }).first().click()
+  await page.getByRole('button', { name: '新会话', exact: true }).click()
   await expect(page.locator('.import-control__link')).toBeVisible()
   await expect.poll(() => requests.some((item) => item.path.endsWith('/release') && item.body.lease_id === 'lease-1')).toBe(true)
   await expect.poll(() => page.evaluate(() => window.ocrWorkerTerminations)).toBeGreaterThan(0)
@@ -136,5 +138,5 @@ test('OCR lifecycle: live progress shows the actual browser and server frame cou
   await expect.poll(() => calls(page, 'detect')).toBe(1)
   await emit(page, [...readyEvents(), { type: 'screentext', status: 'running', count: 3,
     processing: { mode: 'hybrid', done: 8, total: 20, local: 3, server: 5 } }])
-  await expect(page.locator('.hud__value', { hasText: '8/20 张' })).toContainText('本机 3 · 服务器 5')
+  await expect(page.locator('.import-activity__details', { hasText: '8/20 张' })).toContainText('本机 3 · 服务器 5')
 })

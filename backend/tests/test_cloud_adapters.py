@@ -20,7 +20,7 @@ def test_cpu_asr_preserves_timestamps_and_filters_hallucinations(monkeypatch, tm
 
     monkeypatch.setenv("ASR_BACKEND", "faster-whisper")
     monkeypatch.setenv("ASR_LANGUAGE", "zh")
-    monkeypatch.setattr(asr, "_cpu_model", lambda name: SimpleNamespace(transcribe=transcribe))
+    monkeypatch.setattr(asr, "_cpu_model", lambda name, threads: SimpleNamespace(transcribe=transcribe))
     assert asr._run(tmp_path / "audio.wav") == [asr.Segment(1.2, 2.3, "你好")]
 
 

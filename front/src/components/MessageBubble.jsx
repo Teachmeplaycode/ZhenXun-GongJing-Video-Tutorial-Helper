@@ -3,6 +3,7 @@ import BrowserViewport from './BrowserViewport'
 import StreamingText from './StreamingText'
 import StepGroup, { SkillBlock } from './StepGroup'
 import { Replay } from './StepDetail'
+import Glyph from './Glyph'
 import { IconCheck, IconCopy, IconRefresh } from './Icons'
 import { fmtElapsed, fmtTime, frameNo } from '../lib/format'
 import { host, isVisibleStep, stepKind } from '../lib/steps'
@@ -56,22 +57,31 @@ function collectSources(message) {
   return cited
 }
 
-function Sources({ sources }) {
+function Sources({ sources, compact }) {
   if (!sources.length) return null
-  return (
+  const list = (
+    <div className="sources__list">
+      {sources.map((s, i) => (
+        <a key={s.url} className="source-card" href={s.url} target="_blank" rel="noreferrer" title={s.url} style={{ '--i': i }}>
+          <span className="source-card__index mono-sm">{i + 1}</span>
+          <span className="source-card__body">
+            <span className="source-card__title">{s.title || host(s.url)}</span>
+            <span className="source-card__host mono-sm">{s.kind} · {host(s.url)}{s.meta ? ` · ${s.meta}` : ''}</span>
+          </span>
+        </a>
+      ))}
+    </div>
+  )
+  const label = `来源 · ${sources.length}`
+  return compact ? (
+    <details className="sources sources--compact">
+      <summary className="sources__label mono-sm">{label}</summary>
+      {list}
+    </details>
+  ) : (
     <div className="sources">
-      <span className="sources__label mono-sm">来源 · {sources.length}</span>
-      <div className="sources__list">
-        {sources.map((s, i) => (
-          <a key={s.url} className="source-card" href={s.url} target="_blank" rel="noreferrer" title={s.url} style={{ '--i': i }}>
-            <span className="source-card__index mono-sm">{i + 1}</span>
-            <span className="source-card__body">
-              <span className="source-card__title">{s.title || host(s.url)}</span>
-              <span className="source-card__host mono-sm">{s.kind} · {host(s.url)}{s.meta ? ` · ${s.meta}` : ''}</span>
-            </span>
-          </a>
-        ))}
-      </div>
+      <span className="sources__label mono-sm">{label}</span>
+      {list}
     </div>
   )
 }
@@ -144,13 +154,14 @@ function ManualReplay({ message, onTime, onStop }) {
 
 // onTime(seconds): a time in the answer was clicked; duration bounds which times count.
 // onRegenerate: ask the same question again (null while another answer is running).
-export default function MessageBubble({ message, onStop, onTime = null, duration = null, onRegenerate = null, pictures = false, renderStudio = null }) {
+export default function MessageBubble({ message, onStop, onTime = null, duration = null, onRegenerate = null, pictures = false, renderStudio = null, compactSources = false }) {
   if (message.role === 'user') {
     const command = commandFor(message.command || message.options?.command)
     return (
       <div className="msg msg--user">
         <div className="bubble bubble--user">
           {command ? <div className="message-command" data-command={command.key}>
+            <Glyph name={command.glyph} className="command-glyph" />
             <span>{command.kind === 'skill' ? '技能' : '任务'}</span><strong>/{command.key}</strong>
           </div> : null}
           <Attachments frames={message.attachments} />
@@ -191,9 +202,16 @@ export default function MessageBubble({ message, onStop, onTime = null, duration
   const settled = message.status !== 'running'
   const [cites, setCites] = useCiteChips()
   return (
-    <div className="msg msg--assistant">
+    <div className="msg msg--assistant" data-streaming={streaming || undefined}>
+      <div className="msg__by" aria-hidden="true"><Glyph name="spark" /><span>帧寻</span></div>
       <div className={`bubble bubble--assistant${cites ? '' : ' bubble--cites-off'}`}>
-        {parts.map((part, i) => (part.kind === 'steps' ? (
+        {parts.map((part, i) => (part.kind === 'observation' ? (
+          <section key={part.id} className="answer-observation" aria-label={part.title}>
+            <p className="answer-observation__title">{part.title}{part.status === 'partial' ? ' · 未写完' : ''}</p>
+            <StreamingText text={part.text} streaming={streaming && part.status === 'running'}
+              onTime={part.evidence ? onTime : null} duration={duration} pictures={pictures} evidence={part.evidence} />
+          </section>
+        ) : part.kind === 'steps' ? (
           <React.Fragment key={part.id}>
             {part.calls.some((c) => isVisibleStep(c) && stepKind(c) !== 'skill') || !part.calls.length ? (
               <StepGroup part={part} working={streaming && i === parts.length - 1} progress={message.progress?.step} onSeek={onTime} />
@@ -211,7 +229,7 @@ export default function MessageBubble({ message, onStop, onTime = null, duration
         {message.error ? <div className="bubble__error">{message.error}</div> : null}
         {settled ? <SkillReports reports={skillReports(message)} onSeek={onTime} /> : null}
         {settled && message.evidence ? <EvidenceSummary evidence={message.evidence} cites={cites} onCites={setCites} /> : null}
-        {settled ? <Sources sources={collectSources(message)} /> : null}
+        {settled ? <Sources sources={collectSources(message)} compact={compactSources} /> : null}
         {settled ? <Footer message={message} onRegenerate={onRegenerate} /> : null}
       </div>
     </div>

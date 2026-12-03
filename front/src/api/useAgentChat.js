@@ -61,6 +61,18 @@ export function applyEvent(msg, ev) {
         : [...closeSteps(parts, t), { kind: 'text', text: ev.delta }]
       return { ...msg, parts: next, text: msg.text + ev.delta }
     }
+    case 'assistant.observation.delta': {
+      const last = lastPart(parts)
+      const next = last?.kind === 'observation' && last.id === ev.id
+        ? [...parts.slice(0, -1), { ...last, text: last.text + ev.delta }]
+        : [...closeSteps(parts, t), { kind: 'observation', id: ev.id, title: ev.title, text: ev.delta, status: 'running' }]
+      return { ...msg, parts: next }
+    }
+    case 'assistant.observation.completed':
+      return {
+        ...msg, parts: parts.map((part) => part.kind === 'observation' && part.id === ev.id
+          ? { ...part, status: ev.status, evidence: ev.evidence } : part),
+      }
     case 'evidence.checked': // backend modules/agent/evidence.py: each citation, checked before the answer is final
       return { ...msg, evidence: { items: ev.items || [], summary: ev.summary || null } }
     case 'run.completed':
@@ -71,9 +83,11 @@ export function applyEvent(msg, ev) {
     case 'run.error': {
       // A step still running when the run ends was cut off: by the user (stopped) or by the failure.
       const cut = ev.code === 'stopped' ? 'stopped' : 'error'
-      const ended = parts.map((p) => (p.kind === 'steps'
-        ? { ...p, to: p.to ?? t, calls: p.calls.map((c) => (c.status === 'running' ? { ...c, status: cut } : c)) }
-        : p))
+      const ended = parts.map((p) => {
+        if (p.kind === 'steps') return { ...p, to: p.to ?? t, calls: p.calls.map((c) => c.status === 'running' ? { ...c, status: cut } : c) }
+        if (p.kind === 'observation' && p.status === 'running') return { ...p, status: 'partial' }
+        return p
+      })
       return { ...msg, status: 'error', progress: null, error: ev.message, parts: ended }
     }
     default:
@@ -114,52 +128,67 @@ export function restoreMessages(saved, frames) {
 }
 
 // initialMessages: a reopened session's conversation (the component is keyed per session).
-export function useAgentChat({ videoId, frames, coverage = null, video = null, initialMessages = [] }) {
+export function useAgentChat({ videoId, frames, coverage = null, video = null, initialMessages = [], sources = [] }) {
   const [messages, setMessages] = useState(initialMessages)
   const controllerRef = useRef(null)
   useEffect(() => () => controllerRef.current?.abort(), [])
   const running = messages.some((m) => m.role === 'assistant' && m.status === 'running')
 
   // options: { web, papers, command, images } — selected task remains separate from user-written text.
-  const send = useCallback(async (question, selected, options = {}) => {
+  const send = useCallback(async (question, selected, options = {}, onlySource = null) => {
     const scope = selected.length ? { type: 'frames', frames: selected.map((f) => f.index) } : { type: 'all' }
+    const primary = { id: videoId, title: video?.title, description: video?.description }
+    const candidates = sources.length ? sources.filter((source) => source.id).map(({ id, title, duration, kind }) =>
+      id === videoId ? primary : { id, title, duration, kind }) : [primary]
+    const targets = onlySource ? candidates.filter((source) => source.id === onlySource)
+      : selected.length || options.images?.length ? [primary] : candidates
     const userMsg = { id: nextId(), role: 'user', text: question, command: options.command || null, attachments: selected, images: options.images || [], options }
-    const aiId = nextId()
-    const aiMsg = { ...emptyAnswer(), id: aiId }
-    setMessages((list) => [...list, userMsg, aiMsg])
+    const answers = targets.map((source) => ({ ...emptyAnswer(), source: candidates.length > 1 ? source : null }))
+    setMessages((list) => [...list, userMsg, ...answers])
     const controller = new AbortController()
     controllerRef.current = controller
-    const update = (fn) => setMessages((list) => list.map((m) => (m.id === aiId ? fn(m) : m)))
-    try {
-      await streamAgentRun(
-        {
-          video_id: videoId,
-          link: Boolean(video?.jobId),
-          question,
-          ...(options.command ? { command: options.command } : {}),
-          scope,
-          web: options.web ?? true,
-          papers: options.papers ?? true,
-          images: (options.images || []).map((image) => image.id), // pictures the person attached
-          // Only frames that actually arrived; placeholders and gaps are described by `coverage`.
-          frames: (selected.length ? selected : frames.filter((f) => f.src && (!f.status || f.status === 'ok'))).map(({ index, time }) => ({ index, time })),
-          coverage: coverage && { ok: coverage.ok, total: coverage.total, missing_ranges: coverage.missing_ranges },
-          video: video?.title ? { title: video.title, description: video.description || '' } : undefined,
-        },
-        (ev) => update((m) => applyEvent(m, ev)),
-        controller.signal,
-      )
-    } catch (err) {
-      const stopped = err.name === 'AbortError'
-      update((m) => applyEvent(m, { type: 'run.error', code: stopped ? 'stopped' : 'client', message: stopped ? '已停止' : err.message }))
-    }
-  }, [videoId, frames, coverage, video])
+    await Promise.all(targets.map(async (target, i) => {
+      const update = (event) => setMessages((list) => list.map((m) => (m.id === answers[i].id ? applyEvent(m, event) : m)))
+      const isPrimary = target.id === videoId
+      const available = isPrimary ? selected.length ? selected : frames.filter((f) => f.src && (!f.status || f.status === 'ok')) : []
+      try {
+        let ended = false
+        await streamAgentRun(
+          {
+            video_id: target.id,
+            link: !isPrimary || Boolean(video?.jobId),
+            question,
+            ...(options.command ? { command: options.command } : {}),
+            scope: isPrimary ? scope : { type: 'all' },
+            web: options.web ?? true,
+            papers: options.papers ?? true,
+            images: isPrimary ? (options.images || []).map((image) => image.id) : [],
+            frames: available.map(({ index, time }) => ({ index, time })),
+            coverage: isPrimary && coverage ? { ok: coverage.ok, total: coverage.total, missing_ranges: coverage.missing_ranges } : undefined,
+            video: target.title ? { title: target.title, description: target.description || '' } : undefined,
+          },
+          (event) => {
+            if (event.type === 'run.completed' || event.type === 'run.error') ended = true
+            update(event)
+          },
+          controller.signal,
+        )
+        if (!ended) {
+          controller.signal.throwIfAborted()
+          throw new Error('与分析服务的连接中断')
+        }
+      } catch (err) {
+        const stopped = err.name === 'AbortError'
+        update({ type: 'run.error', code: stopped ? 'stopped' : 'client', message: stopped ? '已停止' : err.message })
+      }
+    }))
+  }, [videoId, frames, coverage, video, sources])
 
   // Ask the question behind an answer again, with the same attachments and switches.
   const regenerate = useCallback((answerId) => {
     const i = messages.findIndex((m) => m.id === answerId)
     const question = messages.slice(0, i).reverse().find((m) => m.role === 'user')
-    if (question) send(question.text, question.attachments || [], { ...question.options, ...(question.command ? { command: question.command } : {}) })
+    if (question) send(question.text, question.attachments || [], { ...question.options, ...(question.command ? { command: question.command } : {}) }, messages[i]?.source?.id)
   }, [messages, send])
 
   const replayRef = useRef(null) // the manual replay in progress, if any: cancelled by its own button or by stop

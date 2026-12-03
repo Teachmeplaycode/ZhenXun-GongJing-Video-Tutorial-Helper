@@ -76,6 +76,27 @@ def test_legacy_question_is_unchanged_and_does_not_pass_a_new_keyword(api):
     assert store.messages(job.id)[0]['content'] == '自己输入的普通问题'
 
 
+def test_stage_observations_replay_but_do_not_replace_the_saved_answer(api, monkeypatch):
+    import app
+    client, store, job, _, _ = api
+
+    async def answer(*args, **kwargs):
+        for delta in ("阶段", "发现"):
+            yield {"type": "assistant.observation.delta", "id": "read-1", "title": "首批发现", "delta": delta}
+        yield {"type": "assistant.observation.completed", "id": "read-1", "status": "done"}
+        yield {"type": "assistant.message.delta", "delta": "最后汇总"}
+        yield {"type": "run.completed", "steps": 2, "elapsed_ms": 1, "model": "test", "usage": {}}
+
+    monkeypatch.setattr(app, "run_agent", answer)
+    response = client.post("/api/agent/runs", json={"video_id": job.id, "question": "拆解工作流"})
+    assert response.status_code == 200
+    assert response.text.index("assistant.observation.delta") < response.text.index("assistant.message.delta")
+    saved = store.messages(job.id)[1]
+    assert saved["content"] == "最后汇总"
+    assert saved["events"][0]["delta"] == "阶段发现"
+    assert store.history(job.id)[1]["content"] == "最后汇总"
+
+
 @pytest.mark.parametrize('command, question', [('细看', '看01:00 到 01:05的动作'), ('慢放', '12秒到13秒'), ('慢放', '01:00 到 01:05')])
 def test_user_time_does_not_keep_a_conflicting_default(command, question):
     from modules.agent.commands import compose_question

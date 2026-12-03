@@ -1,7 +1,8 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { IconBook, IconChat, IconClose } from './Icons'
 import { useEscape } from '../lib/useEscape'
+import { animateWindowFrom, captureWindowOrigin } from '../lib/window-motion'
 import '../styles/conversation.css'
 
 function TurnList({ conversation, activeKey, onJump }) {
@@ -27,20 +28,25 @@ function TurnList({ conversation, activeKey, onJump }) {
 
 /** The conversation directory belongs to the chat column, independent of the workbench. */
 export default function TurnNavigation({ conversation, activeKey, compact, onJump }) {
-  const [open, setOpen] = useState(false)
+  const [opening, setOpening] = useState(null)
+  const open = Boolean(opening)
   const [peek, setPeek] = useState(null)
   const triggerRef = useRef(null)
   const panelRef = useRef(null)
   const listRef = useRef(null)
   const { turns, selecting, chosen, onSelectingChange, onReview } = conversation
-  const close = () => { setOpen(false); triggerRef.current?.focus() }
+  const close = () => { setOpening(null); triggerRef.current?.focus() }
+  const toggle = (event) => setOpening(open ? null : {
+    origin: captureWindowOrigin(event.currentTarget), duration: compact ? undefined : 180,
+  })
   useEscape(close, open)
+  useLayoutEffect(() => animateWindowFrom(panelRef.current, opening?.origin, opening?.duration), [opening])
   useEffect(() => {
     if (open) panelRef.current?.querySelector('button')?.focus()
   }, [open])
   useEffect(() => {
     if (!open) return undefined
-    const outside = (e) => { if (!panelRef.current?.contains(e.target) && !triggerRef.current?.contains(e.target)) setOpen(false) }
+    const outside = (e) => { if (!panelRef.current?.contains(e.target) && !triggerRef.current?.contains(e.target)) setOpening(null) }
     window.addEventListener('pointerdown', outside)
     return () => window.removeEventListener('pointerdown', outside)
   }, [open])
@@ -53,7 +59,7 @@ export default function TurnNavigation({ conversation, activeKey, compact, onJum
     }
   }, [activeKey])
   if (!turns.length) return null
-  const jump = (key) => { onJump(key); setOpen(false); setPeek(null) }
+  const jump = (key) => { onJump(key); setOpening(null); setPeek(null) }
   const focusTrap = (e) => {
     if (!compact || e.key !== 'Tab') return
     const focusable = [...panelRef.current.querySelectorAll('button:not(:disabled),input:not(:disabled)')]
@@ -78,18 +84,18 @@ export default function TurnNavigation({ conversation, activeKey, compact, onJum
         <button type="button" className="link-btn" onClick={conversation.onRefresh}>重试读取</button></p> : null}
       <TurnList conversation={conversation} activeKey={activeKey} onJump={jump} />
       {selecting ? <footer className="turn-directory__footer"><span aria-live="polite">已选 {chosen.length} 轮问答</span>
-        <button type="button" className="btn btn--dark" disabled={!chosen.length || conversation.loading} onClick={() => { setOpen(false); onReview() }}>
+        <button type="button" className="btn btn--dark" disabled={!chosen.length || conversation.loading} onClick={() => { setOpening(null); onReview() }}>
           <IconBook size={14} /> 整理已选问答</button>
       </footer> : null}
     </section>
   </> : null
   return <>
     {compact ? <div className="turn-nav-entry"><button ref={triggerRef} type="button" className="turn-nav-entry__button"
-      onClick={() => setOpen((value) => !value)} aria-haspopup="dialog" aria-expanded={open}>
+      onClick={toggle} aria-haspopup="dialog" aria-expanded={open}>
       <IconChat size={15} /> 对话目录 <span>{turns.length} 轮</span>{selecting ? <span>已选 {chosen.length}</span> : null}
     </button></div> : <nav className="turn-rail" aria-label="对话轮次">
       <button ref={triggerRef} type="button" className="turn-rail__toggle" aria-label="展开对话目录" aria-expanded={open}
-        onClick={() => setOpen((value) => !value)}><IconChat size={16} /></button>
+        onClick={toggle}><IconChat size={16} /></button>
       <div ref={listRef} className="turn-rail__marks">
         {turns.map((turn) => <button key={turn.key} type="button" className="turn-rail__mark"
           aria-label={`跳转第 ${turn.number} 轮：${turn.title}`} aria-current={turn.key === activeKey ? 'location' : undefined}

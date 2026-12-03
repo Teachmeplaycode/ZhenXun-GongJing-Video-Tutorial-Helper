@@ -9,6 +9,7 @@ import httpx
 parser = argparse.ArgumentParser()
 parser.add_argument("video", type=Path)
 parser.add_argument("--base", default="http://127.0.0.1:17080")
+parser.add_argument("--expect-text", help="Case-insensitive OCR text expected in at least one segment")
 args = parser.parse_args()
 with httpx.Client(base_url=args.base, timeout=30) as client:
     health = client.get("/api/health")
@@ -32,6 +33,8 @@ with httpx.Client(base_url=args.base, timeout=30) as client:
                                         for k in ("transcript", "screentext"))):
             break
         time.sleep(2)
+    else:
+        raise RuntimeError("video processing did not finish")
     assert state["coverage"]["ok"] > 0, "no frames decoded"
     first = next(slot for slot in state["slots"] if slot["status"] == "ok")
     frame = client.get(f"/api/link-jobs/{job_id}/frames/{first['index']}.jpg")
@@ -39,6 +42,9 @@ with httpx.Client(base_url=args.base, timeout=30) as client:
     captions = client.get(f"/api/link-jobs/{job_id}/screentext").json()
     print("CAPTIONS", json.dumps(captions, ensure_ascii=False), flush=True)
     assert captions["status"] == "done" and captions["segments"], "OCR did not produce captions"
+    if args.expect_text:
+        expected = args.expect_text.casefold()
+        assert any(expected in segment["text"].casefold() for segment in captions["segments"]), captions
     with client.stream("GET", f"/api/link-jobs/{job_id}/events") as events:
         assert events.status_code == 200 and "text/event-stream" in events.headers["content-type"]
         assert any(line.startswith("data:") for line in events.iter_lines()), "no SSE events"

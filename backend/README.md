@@ -17,6 +17,36 @@ uv run python scripts/check_links.py # 用 ../datas 里的真实链接验证解�
 
 需要系统安装 `ffmpeg`（`brew install ffmpeg`）。抽到的帧保存在 `backend/data/jobs/<job_id>/`，会话（视频信息、帧状态、对话）保存在 `backend/data/sessions.sqlite3`，重启不清空，删除会话时一并删除帧。
 
+## 配置来源
+
+后端按 `backend/.env` → `backend/.env.accounts` → `backend/.env.local` → 进程环境变量的顺序覆盖同名配置。公网请求还会加载当前访客的账号配置。Settings 界面只管理面板已列出的字段，以下运行参数也可直接写进 `.env.local`。下一次调用会重新读取 `.env.local`。
+
+| 用途 | 文件与进程环境变量均可用 |
+| --- | --- |
+| 问答与事实抽取 | `LLM_MAX_IMAGES`、`LLM_MAX_OUTPUT`、`LLM_TOOLS`、`LLM_MAX_TOOL_ROUNDS`、`LLM_MAX_TRANSCRIPT_CHARS`、`LLM_MAX_SCREEN_CHARS` |
+| 费用 | `LLM_PRICE`、`DAILY_BUDGET_YUAN`、`ASR_PRICE_PER_HOUR` |
+| 语音转写 | `ASR_BACKEND`、`ASR_MODEL`、`ASR_LANGUAGE`、`ASR_CPU_THREADS`、`DASHSCOPE_API_KEY`（别名 `Paraformer` / `PARAFORMER_API_KEY`）、`DASHSCOPE_BASE`、`PARAFORMER_MODEL` |
+
+整数格式无效时使用默认值，低于既有最小值时取最小值。计费值必须是有限的非负数，`DAILY_BUDGET_YUAN=0` 可以关闭每日额度。
+
+| 仅由进程环境变量提供 | 原因 |
+| --- | --- |
+| `PUBLIC_DEMO`、`PUBLIC_PATH`、`PUBLIC_PLATFORMS`、`VISITOR_SECRET`、`PUBLIC_URL`、`*_CLIENT_ID`、`*_CLIENT_SECRET`、`OWNER_ACCOUNTS`、`PLAN_LIMITS`、`BIND_PLATFORMS` | 公网访问、签名、登录和会员权限由部署方管理 |
+| `GONGJING_DATA_DIR`、`ARCHIVE_DIR`、`KEEP_UPLOADS` | 进程启动时确定数据与归档位置、上传保留策略 |
+| `OCR_SLOTS`、`OCR_READ_SLOTS`、`OCR_THREADS` | 进程初始化或首次创建 OCR 引擎时确定资源预算，修改后需重启 |
+| `APP_VERSION`、`SAMPLE_SESSIONS` | 部署方发布的版本标识和公开示例会话 |
+| `BLENDER_BRIDGE_PORT` | 本机桥接端口需和 Blender 一侧保持一致 |
+
+### 自带模型 API Key
+
+在「设置 → 模型与 API」选择协议和服务预设，再填模型名及对应密钥。「读取模型列表」支持 OpenAI 兼容的 `/models` 和 Ollama 的 `/api/tags`，服务未提供列表时可手填。「测试连接」使用当前未保存的表单检查流式回复、用量、工具和看图。通过后保存，后续问答使用新配置。
+
+- 旧配置 `LLM_PROVIDER=deepseek` 和 `DEEPSEEK_API_KEY` 仍可用。其他服务使用 `LLM_PROVIDER=openai`、`LLM_PRESET`、`LLM_MODEL` 和 `LLM_API_KEY`。选用自定义预设时还需填写 `LLM_BASE_URL`。
+- 服务地址填写 API 根路径。例如 OpenAI 使用 `https://api.openai.com/v1`，本机 vLLM 默认 `http://localhost:8000/v1`。粘贴以 `/chat/completions` 结尾的地址会自动去掉该后缀。Azure 兼容地址可带 `api-version`，并选用 `api-key` 请求头。
+- 协议选项支持 `LLM_MAX_TOKENS_PARAM`、`LLM_SEND_TEMPERATURE`、`LLM_STREAM_USAGE`、`LLM_THINKING`、`LLM_AUTH_STYLE`、`LLM_EXTRA_HEADERS` 和 `LLM_PROXY`。密钥、自定义头和代理地址只在本机存储。
+- `VISION_MODE=same` 沿用同一个模型，`separate` 让独立的 `VISION_*` 模型描述图片，再交给文本模型回答，`off` 仅使用语音转写与画面文字。图片引用仍跟随原有帧号和时间。视觉模型可单独设置 `VISION_FIRST_TOKEN_TIMEOUT` 和 `VISION_PRICE`。
+- DeepSeek 使用已有的计费默认值，其他服务可配置 `LLM_PRICE`。用量仍由上游流式响应提供。
+
 ## 结构
 
 ```
@@ -84,7 +114,7 @@ tests/                       解析器与抽帧任务的单元测试
 | `view_frames` | `frames.view` | 在某个时间段内现场抽 1–6 张画面；地址过期时重新获取一次；本地上传的源文件已删除时，改用这段已有的关键帧 |
 | `replay` | `frames.replay` | 慢放复看：一段最长 10 秒，每秒取多帧（最多 16 帧，1 秒内最多 15 帧），看清动作的先后和瞬间变化 |
 
-- 循环：模型请求工具 → 执行并把结果交回（`view_frames` 的图片放在随后的一条 user 消息里，因为工具结果只能是文字）→ 模型继续。最多 `LLM_MAX_TOOL_ROUNDS` 轮（默认 3），最后一轮不提供工具，强制回答；`LLM_TOOLS=off` 关闭工具。
+- 循环：模型请求工具 → 执行并把结果交回（`view_frames` 的图片放在随后的一条 user 消息里，因为工具结果只能是文字）→ 模型继续。最多 `LLM_MAX_TOOL_ROUNDS` 轮（默认 4），最后一轮不提供工具，强制回答；`LLM_TOOLS=off` 关闭工具。
 - 问题里明确写了时间段（「06:10 到 06:40」）或时间点（「05:30」，取前后 10 秒）时，调用模型前先自动对这一段加密抽 6 帧，和其他画面一起发送。原因：实测 qwen3.5:9b 几乎不会主动调用 `view_frames`，即使提示词明确要求。
 - 慢放复看（`modules/frames/replay.py`）：只定位一次，从起点一口气解出这一段的连续帧（ffmpeg `fps` 滤镜），2 秒 16 帧实测约 4 秒（含重新获取地址），同一段第二次直接读磁盘（`<任务目录>/replay/`）。每一帧单独交给模型、前面标上精确时间（如 01:55.12）；最初试过拼成一张网格图省 token，模型读错了帧的顺序、漏了一次切镜，所以改为逐帧发送（16 帧约多 2000 token）。问题里有"慢放 / 复看 / 逐帧 / 慢动作"并写了时间（`01:54 到 01:56`、`12 秒到 13 秒`，单个时间点取前后 1 秒）时，自动先复看这一段，并告诉模型不必重复调用。对话里的步骤详情是一个慢放播放器（0.25× / 0.5× / 原速、逐帧翻、胶片条、跳回原视频），帧由 `GET /api/link-jobs/{id}/replay/{段}/{nn}.jpg` 提供；输入栏 `/慢放` 填入模板。本地上传的源文件处理完就删了，不能复看。
 - 实测（2026-10-16，2 分钟 AI 短剧）："慢放 01:54 到 01:56，镜头怎么切换"答出 01:55.1 从双人镜头切到单人镜头、背景横幅文字和拆丝带的动作，8 秒、2 万 token。短视频里 2 秒一张的关键帧有时已够用，模型不一定主动复看；长视频才更需要它。
@@ -116,7 +146,7 @@ tests/                       解析器与抽帧任务的单元测试
 
 ### 平台账号（扫码登录）
 
-`modules/accounts/`：页面右上角「账号」抽屉里扫码登录，Cookie 写进 `backend/.env.accounts`（`settings()` 的读取顺序：`.env` < `.env.accounts` < 环境变量）。
+`modules/accounts/`：页面右上角「账号」抽屉里扫码登录，Cookie 写进 `backend/.env.accounts`（`settings()` 的读取顺序：`.env` < `.env.accounts` < `.env.local` < 环境变量）。
 
 | 接口 | 作用 |
 | --- | --- |
@@ -225,7 +255,7 @@ tests/                       解析器与抽帧任务的单元测试
 
 B 站自带字幕匿名拿不到（字幕列表为空或要求登录），所以不用。
 
-配置（`backend/.env` 或环境变量）：`ASR_MODEL`（默认 `mlx-community/whisper-large-v3-turbo`，首次使用下载约 1.5 GB），`ASR_LANGUAGE`（默认 `zh`，填 `auto` 自动识别语言）。
+配置见[配置来源](#配置来源)。`ASR_MODEL` 在 mlx 上默认 `mlx-community/whisper-large-v3-turbo`，在 faster-whisper 上默认 `small`。`ASR_LANGUAGE` 控制本地 Whisper，默认 `zh`，填 `auto` 自动识别语言。
 
 实测（M5 Pro）：12 分钟口播视频，读音轨约 4 秒，识别约 19 秒，共 424 句，比抽帧（41 秒）先完成。有同音错字（如「边化」识别成「编画」），提示词要求模型保留原话并说明可能识别有误。
 

@@ -18,7 +18,7 @@ export default defineConfig({
     reducedMotion: 'reduce',
     trace: 'retain-on-failure',
     // No WebGL: in headless Chromium the sculpture renders in software and reads pixels back every frame,
-    // which starved the pages (buttons never became "stable"). The app then shows its static fallback
+    // which starved the pages (buttons never became "stable"). The app then shows its SVG fallback
     // (design_2.md §7), so that path is exercised too.
     launchOptions: { args: ['--disable-webgl', '--disable-webgl2', '--disable-3d-apis'] },
   },

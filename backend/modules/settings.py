@@ -7,6 +7,8 @@ import threading
 from contextvars import ContextVar
 from pathlib import Path
 
+from .llm_protocol import PRESETS
+
 ENV_FILE = Path(__file__).resolve().parents[1] / ".env"
 # Logins saved from the UI (modules/accounts). A separate file, because dev.sh restarts the backend
 # whenever .env changes, which would cut off answers in progress.
@@ -56,6 +58,16 @@ def settings() -> dict[str, str]:
     """
     return {**read_env_file(ENV_FILE), **read_env_file(ACCOUNTS_FILE), **read_env_file(LOCAL_FILE),
             **os.environ, **(overlay.get() or {})}
+
+
+def settings_int(name: str, default: int, *, minimum: int, config: dict[str, str] | None = None) -> int:
+    if config is None:
+        config = settings()
+    try:
+        value = int(config.get(name, str(default)))
+    except ValueError:
+        return default
+    return max(minimum, value)
 
 
 def read_local() -> dict[str, str]:
@@ -111,19 +123,50 @@ def source_of(key: str) -> tuple[str | None, bool]:
     return None, False
 
 
+def _model_fields(prefix: str) -> list[dict]:
+    label = "视觉模型" if prefix == "VISION" else "文本模型"
+
+    def choice(name, name_label, values, default, **extra):
+        return {"name": f"{prefix}_{name}", "label": name_label, "type": "select",
+                "options": [{"value": value, "label": title} for value, title in values.items()],
+                "default": default, **extra}
+
+    protocol = {"openai": "OpenAI 兼容", "ollama": "本机 Ollama"}
+    if prefix == "LLM":
+        protocol["deepseek"] = "DeepSeek（兼容旧配置）"
+    return [
+        choice("PROVIDER", label + "协议", protocol, "openai" if prefix == "VISION" else "deepseek"),
+        choice("PRESET", label + "服务预设", {name: row[0] for name, row in PRESETS.items()},
+               "custom" if prefix == "VISION" else "deepseek",
+               presets={name: {"url": row[1], "model": row[2]} for name, row in PRESETS.items()}),
+        {"name": f"{prefix}_BASE_URL", "label": "服务地址" if prefix == "LLM" else "视觉服务地址", "type": "url"},
+        {"name": f"{prefix}_MODEL", "label": "模型名" if prefix == "LLM" else "视觉模型名", "type": "text"},
+        {"name": f"{prefix}_API_KEY", "label": "API Key" if prefix == "LLM" else "视觉 API Key", "type": "secret",
+         "aliases": ["DEEPSEEK_API_KEY"] if prefix == "LLM" else [],
+         "hint": "留空保留当前密钥。选择本机 Ollama 无需填写。"},
+        choice("AUTH_STYLE", label + "鉴权", {"bearer": "Bearer", "api-key": "api-key 请求头"}, "bearer"),
+        choice("MAX_TOKENS_PARAM", label + "输出上限参数",
+               {"max_tokens": "max_tokens", "max_completion_tokens": "max_completion_tokens"}, "max_tokens"),
+        choice("SEND_TEMPERATURE", label + "发送采样温度", {"on": "发送", "off": "省略"}, "on"),
+        choice("STREAM_USAGE", label + "流式用量", {"on": "请求统计", "off": "省略"}, "on"),
+        choice("THINKING", label + "思考参数", {"auto": "自动", "on": "开启", "off": "关闭", "unsupported": "省略"}, "auto"),
+        {"name": f"{prefix}_EXTRA_HEADERS", "label": label + "自定义请求头（JSON）", "type": "secret"},
+        {"name": f"{prefix}_PROXY", "label": label + "代理地址", "type": "secret"},
+        {"name": f"{prefix}_CAPABILITIES", "label": label + "能力测试结果", "type": "text", "internal": True},
+    ]
+
+
 # What the Settings panel shows. `secret` fields are never echoed back: the API reports only whether
 # one is set. `aliases` let a secret be considered configured when any of them has a value.
 SETTINGS_GROUPS: list[dict] = [
     {"id": "model", "label": "模型与 API", "fields": [
-        {"name": "LLM_PROVIDER", "label": "模型服务", "type": "select",
-         "options": [{"value": "deepseek", "label": "DeepSeek / OpenAI 兼容"}, {"value": "ollama", "label": "本地 Ollama"}],
-         "default": "deepseek", "hint": "OpenAI 兼容的云端服务，或本机的 Ollama。"},
-        {"name": "LLM_BASE_URL", "label": "服务地址", "type": "url",
-         "hint": "DeepSeek 默认 https://api.deepseek.com；Ollama 默认 http://localhost:11434。"},
-        {"name": "LLM_MODEL", "label": "模型名", "type": "text",
-         "hint": "DeepSeek 用 deepseek-flash；Ollama 用 qwen3.5:9b（需支持图片）。"},
-        {"name": "LLM_API_KEY", "label": "API Key", "type": "secret", "aliases": ["DEEPSEEK_API_KEY"],
-         "hint": "Ollama 不需要。留空保留原值，清除只移除本地保存值，其他来源的密钥可能仍然生效。"},
+        *_model_fields("LLM"),
+        {"name": "VISION_MODE", "label": "视觉模式", "type": "select", "default": "same",
+         "options": [{"value": "same", "label": "与文本模型相同"}, {"value": "separate", "label": "独立视觉模型"},
+                     {"value": "off", "label": "仅文字"}]},
+        *_model_fields("VISION"),
+        {"name": "VISION_REUSE_KEY", "label": "复用文本密钥", "type": "select", "default": "off",
+         "options": [{"value": "off", "label": "关闭"}, {"value": "on", "label": "同服务复用"}]},
         {"name": "TAVILY_API_KEY", "label": "Tavily Key", "type": "secret",
          "hint": "联网搜索备用（tavily.com）。"},
         {"name": "OPENALEX_API_KEY", "label": "OpenAlex Key", "type": "secret",

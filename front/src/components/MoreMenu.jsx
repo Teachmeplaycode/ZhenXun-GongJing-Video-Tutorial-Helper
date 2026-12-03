@@ -1,4 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { animateWindowFrom, captureWindowOrigin } from '../lib/window-motion'
 
 // The top bar's 「更多」: the things used now and then (docs, settings, theme, one's accounts, the home
 // visual, the run id) in one menu, so the bar itself keeps only what is used all the time. Items are
@@ -8,6 +9,12 @@ export default function MoreMenu({ children, footer = null, label = '更多', cl
   const [open, setOpen] = useState(false)
   const root = useRef(null)
   const button = useRef(null)
+  const panel = useRef(null)
+  const origin = useRef(null)
+
+  useLayoutEffect(() => {
+    if (open) return animateWindowFrom(panel.current, origin.current, 160)
+  }, [open])
 
   useEffect(() => {
     if (!open) return undefined
@@ -31,11 +38,14 @@ export default function MoreMenu({ children, footer = null, label = '更多', cl
   return (
     <div className={`more-menu ${className}`} ref={root}>
       <button ref={button} type="button" className="btn btn--ghost btn--more" aria-haspopup="menu" aria-expanded={open}
-        aria-label={label} onClick={() => setOpen((v) => !v)}>
+        aria-label={label} onClick={(event) => {
+          if (!open) origin.current = captureWindowOrigin(event.currentTarget)
+          setOpen((v) => !v)
+        }}>
         {label === '更多' ? <>更多 <span aria-hidden="true">▾</span></> : <span aria-hidden="true">⋯</span>}
       </button>
       {open ? (
-        <div className="more-menu__panel" role="menu" aria-label={label}
+        <div ref={panel} className="more-menu__panel" role="menu" aria-label={label}
           onClick={(e) => { // a dialog opened from an item returns focus to 「更多」 when it closes
             const item = e.target.closest('[role^="menuitem"]')
             if (item && !item.hasAttribute('data-keep-open')) { setOpen(false); button.current?.focus() }
