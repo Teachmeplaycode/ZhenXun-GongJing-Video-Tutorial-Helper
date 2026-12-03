@@ -948,6 +948,9 @@ img { display: block; }
 .viz-view__strip img { width: 120px; height: 68px; }
 .viz-view__strip button { display: flex; flex-direction: column; gap: var(--sp-2); align-items: flex-start; color: var(--text-secondary); }
 .viz-view__strip button:hover { border-color: var(--mark-view); }
+.answer-observation .viz-view { margin-block-start: var(--sp-8); }
+.answer-observation .viz-view__strip { flex-wrap: wrap; padding-block-end: 0; }
+.answer-observation .viz-view__strip img { width: 96px; height: 54px; }
 
 /* Enlarged frame (FrameLightbox) */
 .lightbox {

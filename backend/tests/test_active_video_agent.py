@@ -546,6 +546,120 @@ def test_active_split_vision_progress_precedes_grounded_observation(tmp_path: Pa
         assert any(events[i]["call_id"] == "stage2a-vision" for i in progress)
 
 
+@pytest.mark.parametrize("opening_has_frames", [True, False])
+def test_observation_frames_belong_to_the_committed_window(tmp_path, monkeypatch, opening_has_frames):
+    monkeypatch.setenv("AGENT_MODE", "sequential")
+    monkeypatch.setenv("ACTIVE_STREAM_COT", "on")
+    job = make_video_job(tmp_path, duration=12, n_slots=12)
+
+    if not opening_has_frames:
+        for slot in job.slots[:4]:
+            slot.status = "missing"
+
+        async def no_source(*_):
+            return False
+
+        monkeypatch.setattr(AgentTools, "_grab_at", no_source)
+        monkeypatch.setattr(AgentTools, "_refresh", no_source)
+
+    responses = iter([
+        tool_call_sse("next", "step_forward", {"duration": 4, "observation": "[画面 00:01] 打开修改器面板。"}),
+        tool_call_sse("last", "step_forward", {"duration": 4, "observation": "[画面 00:06] 切换至属性区选择细分。"}),
+        text_sse("教程先打开面板，再选择细分。"),
+    ])
+    client = ChatClient(LLMConfig("mock://text", "test-text", "sk-test"),
+                        transport=httpx.MockTransport(lambda _: httpx.Response(200, text=next(responses))))
+    events = collect(with_evidence(run_agent(job, client, "总结这个视频的内容", web=False, papers=False), job))
+    observations = [event for event in events if event["type"] == "assistant.observation.completed"]
+    assert events[-1]["type"] == "run.completed"
+    assert len(observations) == 2 and all("evidence" in event for event in observations)
+
+    def ref(index):
+        return {"src": f"/api/link-jobs/{job.id}/frames/{index}.jpg", "time": job.slots[index].time}
+
+    if opening_has_frames:
+        assert observations[0]["frames"] == [ref(0), ref(3)]
+    else:
+        assert "frames" not in observations[0]
+    assert observations[1]["frames"] == [ref(4), ref(7)]
+
+
+def test_observation_does_not_use_new_frames_from_the_same_model_turn(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENT_MODE", "sequential")
+    monkeypatch.setenv("ACTIVE_STREAM_COT", "on")
+    job = make_video_job(tmp_path, duration=12, n_slots=12)
+    calls = []
+    for i, observation in enumerate(("[画面 00:01] 打开修改器面板。", "[画面 00:06] 切换至属性区选择细分。")):
+        calls.append({"index": i, "id": f"advance-{i}", "type": "function", "function": {
+            "name": "step_forward", "arguments": json.dumps({"duration": 4, "observation": observation}),
+        }})
+    responses = iter([
+        sse_body({"choices": [{"delta": {"tool_calls": calls}, "finish_reason": "tool_calls"}]}),
+        text_sse("教程先打开面板，再选择细分。"),
+    ])
+    client = ChatClient(LLMConfig("mock://text", "test-text", "sk-test"),
+                        transport=httpx.MockTransport(lambda _: httpx.Response(200, text=next(responses))))
+    events = collect(run_agent(job, client, "总结这个视频的内容", web=False, papers=False))
+    observations = [event for event in events if event["type"] == "assistant.observation.completed"]
+
+    assert len(observations) == 2
+    assert [frame["time"] for frame in observations[0]["frames"]] == [0.5, 3.5]
+    assert "frames" not in observations[1]
+
+
+def test_observation_omits_frames_evicted_before_the_first_model_request(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENT_MODE", "sequential")
+    monkeypatch.setenv("ACTIVE_STREAM_COT", "on")
+    job = make_video_job(tmp_path, duration=12, n_slots=12)
+
+    def evict_opening(messages, visual_turns, **_):
+        turn = visual_turns[0]
+        messages[turn.msg_idx] = {"role": "user", "content": "已从请求移除原图。"}
+        turn.evicted = True
+
+    monkeypatch.setattr("modules.agent.active_run.evict_transient_frames", evict_opening)
+    calls = 0
+
+    def reply(request):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            assert "image_url" not in request.content.decode()
+            return httpx.Response(200, text=tool_call_sse(
+                "skip", "fast_forward", {"to_sec": 12, "observation": "[原声 00:01] 先打开修改器面板。"},
+            ))
+        return httpx.Response(200, text=text_sse("先打开面板。"))
+
+    client = ChatClient(LLMConfig("mock://text", "test-text", "sk-test"), transport=httpx.MockTransport(reply))
+    events = collect(run_agent(job, client, "总结这个视频的内容", web=False, papers=False))
+    [observation] = [event for event in events if event["type"] == "assistant.observation.completed"]
+
+    assert events[-1]["type"] == "run.completed"
+    assert "frames" not in observation
+
+
+def test_saved_observation_accepts_only_owned_frames_with_real_times(tmp_path):
+    job = make_video_job(tmp_path, duration=12, n_slots=12)
+    state = VideoAgentState(video_id=job.id, video_duration=12, cursor_sec=4, watched_until_sec=4)
+    active = ActiveVideoTools(AgentTools(job), state)
+    owned = f"/api/link-jobs/{job.id}/frames/1.jpg"
+    images = [("读取画面", job.frame_path(i)) for i in (1, 1, 2, 3, 4)]
+    urls = [owned, owned, "https://example.com/frame.jpg", "/api/link-jobs/another/frames/3.jpg",
+            f"/api/link-jobs/{job.id}/frames/4.jpg"]
+    reads = state.remember_visuals(0, 4, images, urls, [1.5, 1.5, 2.5, 3.5, 4.5])
+    old = state.remember_visuals(0, 4, [("旧记录缺秒数", job.frame_path(5))], [f"/api/link-jobs/{job.id}/frames/5.jpg"])
+    assert state.observation_frames(0, 4, [*reads, *old]) == [{"src": owned, "time": 1.5}]
+
+    # Save after selecting a window limited to the frames present in this evidence item.
+    asyncio.run(active.save_evidence(0, 4, note="已确认是设置面板。"))
+    assert state.memory_chain[-1].frames == []
+    state.remember_visuals(0, 4, images[:1], [owned], [1.5])
+    asyncio.run(active.save_evidence(0, 4, note="复核选中正确控件。"))
+    assert state.memory_chain[-1].frames == [{"src": owned, "time": 1.5}]
+    asyncio.run(active.save_evidence(0, 4, note="仅保留文字信息。", attach_visual=False))
+    assert state.memory_chain[-1].frames == []
+
+
 @pytest.mark.parametrize("mode", ["sequential", "two_stage"])
 def test_active_waits_for_late_audio_and_retries_current_round(tmp_path: Path, monkeypatch, mode):
     monkeypatch.setenv("AGENT_MODE", mode)

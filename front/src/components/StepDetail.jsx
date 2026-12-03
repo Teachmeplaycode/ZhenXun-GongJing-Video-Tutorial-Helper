@@ -361,7 +361,7 @@ function Browse({ d }) {
 }
 
 // A closer look (补看 / 顺序观看 / 定格 / 局部放大): the frames read on demand, each one enlargeable.
-function ViewFrames({ d, onSeek, tag = '补看' }) {
+export function ViewFrames({ d, onSeek, tag = '补看' }) {
   const [zoom, setZoom] = useState(null)
   const secs = d.secs?.length ? d.secs : (d.timestamp != null ? [d.timestamp] : [])
   return (

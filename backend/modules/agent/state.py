@@ -16,7 +16,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict
 
 MAX_IMPRESSION_CHARS = 360
 MAX_OBSERVATION_CHARS = 280
@@ -128,6 +128,7 @@ class MemoryNode:
     confidence: float = 0.8
     source_tool: str = "step_forward"
     revised: bool = False
+    frames: list[ObservationFrame] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -141,6 +142,21 @@ class MemoryNode:
         }
 
 
+class ObservationFrame(TypedDict):
+    src: str
+    time: float
+
+
+@dataclass(frozen=True)
+class VisualRead:
+    start_sec: float
+    end_sec: float
+    label: str
+    path: Path
+    url: str
+    time: float | None
+
+
 @dataclass
 class EvidenceRecord:
     evidence_id: str
@@ -151,6 +167,7 @@ class EvidenceRecord:
     public_urls: list[str] = field(default_factory=list)
     calibration: dict[str, Any] | None = None
     confidence: float = 0.85
+    frames: list[ObservationFrame] = field(default_factory=list)
 
     def priority_key(self) -> tuple[int, float, float]:
         """Rank calibrated evidence and higher confidence first when pruning."""
@@ -258,6 +275,7 @@ class VideoAgentState:
     cursor_sec: float = 0.0
     watched_until_sec: float = 0.0
     last_step_window: tuple[float, float] | None = None
+    last_step_visuals: list[VisualRead] = field(default_factory=list)
 
     # ReViSe POHUR belief-state slots (`O` lives in `memory_chain`, `H` in `global_impression`)
     seen_spans: list[tuple[float, float]] = field(default_factory=list)       # P: visually inspected spans
@@ -274,7 +292,7 @@ class VideoAgentState:
     budget: ToolBudget = field(default_factory=ToolBudget)
 
     # Ephemeral buffers populated by inspection/scout tools
-    recent_visuals: list[tuple[float, float, str, Path, str]] = field(default_factory=list)  # (start, end, label, path, url)
+    recent_visuals: list[VisualRead] = field(default_factory=list)
     recent_calibrations: list[tuple[float, float, dict[str, Any]]] = field(default_factory=list)
     scout_candidates: list[dict[str, Any]] = field(default_factory=list)
 
@@ -430,7 +448,8 @@ class VideoAgentState:
         return False
 
     def append_memory(self, start_sec: float, end_sec: float, observation: str, *,
-                      confidence: float = 0.8, source_tool: str = "step_forward") -> MemoryNode | None:
+                      confidence: float = 0.8, source_tool: str = "step_forward",
+                      frames: list[ObservationFrame] | None = None) -> MemoryNode | None:
         cleaned = sanitize_objective_text(observation, limit=MAX_OBSERVATION_CHARS)
         if not cleaned:
             return None
@@ -468,24 +487,42 @@ class VideoAgentState:
             confidence=conf,
             source_tool=source_tool,
             revised=(source_tool != "step_forward"),
+            frames=frames or [],
         )
         self.memory_chain.append(node)
         self.memory_chain.sort(key=lambda n: (n.start_sec, n.end_sec, n.seq_id))
         return node
 
     def remember_visuals(self, start_sec: float, end_sec: float,
-                         images: list[tuple[str, Path]], urls: list[str] | None = None) -> None:
+                         images: list[tuple[str, Path]], urls: list[str] | None = None,
+                         times: list[float] | None = None) -> list[VisualRead]:
         pub = list(urls or [])
-        recorded_any = False
+        timeline = times or []
+        reads = []
         for idx, (label, path) in enumerate(images):
             if path.is_file():
-                recorded_any = True
                 u = pub[idx] if idx < len(pub) else ""
-                self.recent_visuals.append((start_sec, end_sec, label, path, u))
-        if recorded_any:
+                timestamp = timeline[idx] if idx < len(timeline) else None
+                reads.append(VisualRead(start_sec, end_sec, label, path, u, timestamp))
+        if reads:
+            self.recent_visuals.extend(reads)
             self.record_seen_span(start_sec, end_sec)
         if len(self.recent_visuals) > 32:
             self.recent_visuals = self.recent_visuals[-32:]
+        return reads
+
+    def observation_frames(self, start_sec: float, end_sec: float, reads: list[VisualRead]) -> list[ObservationFrame]:
+        """Keep at most two cached video frames consumed within an observation's time span."""
+        prefix = f"/api/link-jobs/{self.video_id}/"
+        routes = r"(?:frames/\d+|extra/\d{8}(?:-hd)?|replay/\d{7}-\d{7}-\d{3}/\d{2})\.jpg"
+        entries: dict[str, ObservationFrame] = {}
+        for read in reads:
+            if (read.time is not None and start_sec <= read.time <= end_sec
+                    and read.url.startswith(prefix) and re.fullmatch(routes, read.url[len(prefix):])
+                    and read.path.is_file()):
+                entries.setdefault(read.url, {"src": read.url, "time": read.time})
+        ordered = sorted(entries.values(), key=lambda frame: frame["time"])
+        return [ordered[0], ordered[-1]] if len(ordered) > 2 else ordered
 
     def remember_calibration(self, start_sec: float, end_sec: float, payload: dict[str, Any]) -> None:
         self.record_seen_span(start_sec, end_sec)
@@ -501,19 +538,21 @@ class VideoAgentState:
 
         picked_imgs: list[tuple[str, Path]] = []
         picked_urls: list[str] = []
+        picked_reads: list[VisualRead] = []
         if attach_visual:
             matching = [
-                (lbl, p, u) for s, e, lbl, p, u in reversed(self.recent_visuals)
-                if e >= a - 1.0 and s <= b + 1.0 and p.is_file()
+                read for read in reversed(self.recent_visuals)
+                if read.end_sec >= a - 1.0 and read.start_sec <= b + 1.0 and read.path.is_file()
             ]
             seen_paths: set[Path] = set()
-            for lbl, p, u in matching:
-                if p in seen_paths:
+            for read in matching:
+                if read.path in seen_paths:
                     continue
-                seen_paths.add(p)
-                picked_imgs.append((lbl, p))
-                if u:
-                    picked_urls.append(u)
+                seen_paths.add(read.path)
+                picked_reads.append(read)
+                picked_imgs.append((read.label, read.path))
+                if read.url:
+                    picked_urls.append(read.url)
                 if len(picked_imgs) >= max_per_item:
                     break
             picked_imgs.reverse()
@@ -534,6 +573,7 @@ class VideoAgentState:
             public_urls=picked_urls,
             calibration=calib,
             confidence=max(0.0, min(1.0, float(confidence))),
+            frames=self.observation_frames(a, b, picked_reads),
         )
         self.evidence_pool.append(ev)
         return ev

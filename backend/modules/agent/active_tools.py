@@ -420,10 +420,13 @@ class ActiveVideoTools:
                     conf_val = float(confidence) if confidence is not None else 0.8
                 except (TypeError, ValueError):
                     conf_val = 0.8
-                node = self.state.append_memory(prev_a, prev_b, str(observation), confidence=conf_val, source_tool="step_forward")
+                frames = self.state.observation_frames(prev_a, prev_b, self.state.last_step_visuals)
+                node = self.state.append_memory(prev_a, prev_b, str(observation), confidence=conf_val,
+                                                source_tool="step_forward", frames=frames)
                 if node:
                     committed_note = f"已蒸馏归档上一段 [{fine_clock(prev_a)}–{fine_clock(prev_b)}] 观察记录。"
             self.state.last_step_window = None
+            self.state.last_step_visuals = []
         if impression and not rejected:
             self.state.update_impression(str(impression))
         if uncertainties is not None and not rejected:
@@ -565,9 +568,8 @@ class ActiveVideoTools:
         self.state.cursor_sec = b
         self.state.watched_until_sec = max(self.state.watched_until_sec, b)
         self.state.last_step_window = (a, b)
+        self.state.last_step_visuals = self.state.remember_visuals(a, b, chosen_images, chosen_urls, chosen_secs)
         self.state.budget.record_step()
-        if chosen_images:
-            self.state.remember_visuals(a, b, chosen_images, chosen_urls)
 
         window_cuts = _shot_cuts_in_window(self.job.root, a, b)
         text_lines = _window_text_slice(self.base, a, b)
@@ -682,7 +684,7 @@ class ActiveVideoTools:
         kind = "缓存关键帧" if cached_frame else "定格帧"
         label = f"{kind} · {fine_clock(frame_time)}"
         self.state.budget.record_inspect("pause_at", max(0.0, t - 0.25), t + 0.25, param_key=pkey, summary=f"定格 {fine_clock(t)}")
-        self.state.remember_visuals(frame_time, frame_time, [(label, hd_path)], [public_url])
+        self.state.remember_visuals(frame_time, frame_time, [(label, hd_path)], [public_url], [frame_time])
 
         lines = ([f"请求在 {fine_clock(t)} 定格。未取到对应帧，返回 {fine_clock(frame_time)} 的附近缓存关键帧。"]
                  if cached_frame else [f"【已暂停在 {fine_clock(t)}】定格帧见下一条消息。"])
@@ -768,7 +770,7 @@ class ActiveVideoTools:
         self.state.budget.record_step()
         if landing_imgs:
             # Record ONLY the landing instant in `P` (`seen_spans`), NOT the skipped interval!
-            self.state.remember_visuals(landing_t, landing_t, landing_imgs, landing_urls)
+            self.state.remember_visuals(landing_t, landing_t, landing_imgs, landing_urls, landing_secs)
 
         lines = []
         if committed_note:
@@ -989,7 +991,7 @@ class ActiveVideoTools:
             fallback = await self.base.view_frames(start=a, end=b, count=6)
             if not fallback.error:
                 self.state.budget.record_inspect("rewind_and_slowmo", a, b, fps=rate, summary=fallback.summary)
-                self.state.remember_visuals(a, b, fallback.images, fallback.data.get("frames"))
+                self.state.remember_visuals(a, b, fallback.images, fallback.data.get("frames"), fallback.data.get("secs"))
                 return fallback
             return res
 
@@ -997,7 +999,7 @@ class ActiveVideoTools:
         actual_b = float(res.data.get("end", b))
         actual_fps = float(res.data.get("fps", rate))
         self.state.budget.record_inspect("rewind_and_slowmo", actual_a, actual_b, fps=actual_fps, summary=res.summary)
-        self.state.remember_visuals(actual_a, actual_b, res.images, res.data.get("frames"))
+        self.state.remember_visuals(actual_a, actual_b, res.images, res.data.get("frames"), res.data.get("times"))
         return ToolResult(
             res.text + "\n（若已看清关键事实，请调用 save_evidence 存入证据池并消解对应盲点 U。）",
             res.summary,
@@ -1267,7 +1269,8 @@ class ActiveVideoTools:
 
         ev = self.state.add_evidence(a, b, str(note or ""), confidence=conf_val, attach_visual=bool(attach_visual))
         if note:
-            self.state.append_memory(a, b, str(note), confidence=conf_val, source_tool="save_evidence")
+            self.state.append_memory(a, b, str(note), confidence=conf_val,
+                                     source_tool="save_evidence", frames=ev.frames)
         if resolved_uncertainty:
             self.state.resolve_uncertainty(str(resolved_uncertainty))
         if remaining_uncertainties is not None:

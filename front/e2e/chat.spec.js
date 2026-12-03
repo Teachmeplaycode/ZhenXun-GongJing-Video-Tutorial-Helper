@@ -498,6 +498,60 @@ test('active viewing preserves observations, fallback frames and fractional cita
   if (process.env.VIDEO_READING_QA_DIR) await page.screenshot({ path: `${process.env.VIDEO_READING_QA_DIR}/active-crop-zoom.png` })
 })
 
+test('completed sequential findings show and restore their own frames without empty or duplicate previews', async ({ page }) => {
+  const first = { src: '/api/link-jobs/job1/extra/00000625.jpg', time: 6.25 }
+  const second = { src: '/api/link-jobs/job1/crops/00000675-0123456789.jpg', time: 6.75 }
+  const complete = { type: 'assistant.observation.completed', id: 'shown', status: 'done', frames: [
+    first, first, { src: '/api/link-jobs/job1/extra/../bad.jpg', time: 8 }, second,
+    { src: '/api/link-jobs/job1/frames/2.jpg', time: 12 },
+  ] }
+  await start(page, (api) => api.runs.push([
+    { type: 'assistant.observation.delta', id: 'shown', title: '顺序观看发现', delta: '对照了两处画面。' },
+    complete, complete,
+    { type: 'assistant.observation.delta', id: 'old', title: '没有配图的发现', delta: '这里只保留阶段结论。' },
+    { type: 'assistant.observation.completed', id: 'old', status: 'done' },
+    { type: 'assistant.message.delta', delta: '这是完整总结。' },
+    { type: 'run.completed', elapsed_ms: 2000 },
+  ]))
+  await enterChat(page)
+  await ask(page, '顺序观看这段视频')
+  await expect(lastAnswer(page).locator('.msg-footer')).toBeVisible()
+  const finding = page.getByRole('region', { name: '顺序观看发现', exact: true })
+  const others = page.getByRole('region', { name: '没有配图的发现', exact: true })
+  const thumbnails = finding.locator('img[loading="lazy"]')
+  const checkFinding = async () => {
+    await expect(finding).toHaveCount(1)
+    await expect(finding).toContainText('对照了两处画面。')
+    await expect(thumbnails).toHaveCount(2)
+    await expect(thumbnails.nth(0)).toHaveAttribute('src', first.src)
+    await expect(thumbnails.nth(1)).toHaveAttribute('src', second.src)
+    await expect(others.locator('.viz-view')).toHaveCount(0)
+    await expect(lastAnswer(page).locator('.bubble--assistant > .streaming-text')).toHaveText('这是完整总结。')
+  }
+  await checkFinding()
+  await expect(page.locator('.tl-sheet.is-extra')).toHaveCount(0)
+  await finding.getByRole('button', { name: '放大 00:06.25' }).click()
+  const lightbox = page.getByRole('dialog', { name: '放大查看 00:06.25' })
+  await expect(lightbox.locator('img')).toHaveAttribute('src', first.src)
+  await expect.poll(() => lightbox.locator('img').evaluate((node) => node.naturalWidth)).toBeGreaterThan(0)
+  await lightbox.getByRole('button', { name: '下一帧' }).click()
+  const secondLightbox = page.getByRole('dialog', { name: '放大查看 00:06.75' })
+  await expect(secondLightbox.locator('img')).toHaveAttribute('src', second.src)
+  if (process.env.VIDEO_READING_QA_DIR) {
+    await page.screenshot({ path: `${process.env.VIDEO_READING_QA_DIR}/observation-frame-lightbox.png` })
+  }
+  await secondLightbox.getByRole('button', { name: '在时间轴上定位' }).click()
+  await expect(secondLightbox).toHaveCount(0)
+
+  await page.reload()
+  await page.locator('.btn--history').click()
+  await page.locator('.history .session-item__open').click()
+  await checkFinding()
+  if (process.env.VIDEO_READING_QA_DIR) {
+    await finding.screenshot({ path: `${process.env.VIDEO_READING_QA_DIR}/restored-observation-frames.png` })
+  }
+})
+
 test('timeline marks shot changes and the times answers cite', async ({ page }) => {
   await start(page)
   await enterChat(page)

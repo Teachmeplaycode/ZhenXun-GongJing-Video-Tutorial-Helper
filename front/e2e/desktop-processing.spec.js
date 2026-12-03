@@ -111,6 +111,7 @@ test('a learning question keeps one turn open between the first finding, evidenc
   const observation = page.getByRole('region', { name: '首批素材的阶段发现' })
   await expect(observation).toContainText('先听大意')
   await expect(observation.locator('.streaming-text__cursor')).toBeVisible()
+  await expect(observation.locator('img')).toHaveCount(0)
   await expect(page.locator('.import-activity__source')).toContainText('画面 4/20')
   await expect.soft(page.locator('.timeline-tray__meta')).toContainText('4/20 帧', { timeout: 1500 })
   await expect(page.getByRole('button', { name: '停止', exact: true })).toBeVisible()
@@ -118,11 +119,13 @@ test('a learning question keeps one turn open between the first finding, evidenc
 
   await assistantEvents([
     { type: 'assistant.observation.delta', id: 'observe-0', title: '首批素材的阶段发现', delta: ' 第一遍只记下场景和主题。' },
-    { type: 'assistant.observation.completed', id: 'observe-0', status: 'done' },
+    { type: 'assistant.observation.completed', id: 'observe-0', status: 'done',
+      frames: [{ src: '/api/link-jobs/job1/frames/3.jpg', time: 6.75 }] },
     { type: 'tool_call.started', call_id: 'read-1', tool_name: 'video.read' },
     { type: 'tool_call.input', call_id: 'read-1', input: { kind: 'params', params: { material: '画面 4/20', waiting: '关键帧、语音转写' } } },
   ])
   await expect(observation).toContainText('第一遍只记下场景和主题。')
+  await expect(observation.locator('img')).toHaveAttribute('src', '/api/link-jobs/job1/frames/3.jpg')
   await expect(page.locator('.step-group[data-working]')).toContainText('读取视频素材')
   await expect.soft(page.locator('.step-group[data-working]')).toContainText('等待关键帧、语音转写', { timeout: 1500 })
   await expect(page.locator('.msg-footer')).toHaveCount(0)
