@@ -950,12 +950,15 @@ img { display: block; }
 .viz-view__strip button:hover { border-color: var(--mark-view); }
 .viz-view__figures {
   display: grid;
-  gap: var(--sp-16);
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: var(--sp-12);
   list-style: none;
   margin: var(--sp-12) 0 0;
   padding: 0;
 }
 .viz-view__figure { margin: 0; }
+.viz-view__figure .viz-replay__stage { max-width: none; }
 .viz-view__figure figcaption { margin-block-start: var(--sp-4); }
 
 /* Enlarged frame (FrameLightbox) */

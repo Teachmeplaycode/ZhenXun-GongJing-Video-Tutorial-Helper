@@ -528,6 +528,10 @@ test('completed sequential findings show and restore their own frames without em
     await expect(figures.nth(1).locator('figcaption')).toHaveText('00:06.75')
     await expect(images.nth(0)).toHaveAttribute('src', first.src)
     await expect(images.nth(1)).toHaveAttribute('src', second.src)
+    const [left, right] = await images.evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().toJSON()))
+    expect(left.top).toBe(right.top)
+    expect(left.width).toBeCloseTo(right.width, 0)
+    expect(right.left).toBeGreaterThan(left.right)
     await expect(others.locator('.viz-view')).toHaveCount(0)
     await expect(lastAnswer(page).locator('.bubble--assistant > .streaming-text')).toHaveText('这是完整总结。')
   }
