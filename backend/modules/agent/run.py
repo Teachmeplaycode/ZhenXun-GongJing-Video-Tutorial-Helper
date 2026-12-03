@@ -11,7 +11,8 @@ from pathlib import Path
 import os
 import re
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
+from contextlib import aclosing
 
 from modules.frames import FrameJob
 from modules.llm import ChatClient, LLMError, OllamaClient, ToolCall, Usage, assistant_message, tool_message
@@ -515,7 +516,7 @@ async def wait_for_material(job: FrameJob, sleep=None, *, requested=None, images
 async def run_agent(job: FrameJob, client: ChatClient | OllamaClient, question: str, *,
                     frames: list[int] | None = None, history: list[dict] | None = None, decider=None,
                     web: bool = True, papers: bool = True, framed: list[tuple[float, float]] | None = None,
-                    images: list | None = None, command: str | None = None) -> AsyncIterator[dict]:
+                    images: list | None = None, command: str | None = None) -> AsyncGenerator[dict, None]:
     """`web` / `papers`: the composer's switches for this question (both still subject to LLM_WEB).
     `framed`: stretches the user replayed by hand on the timeline right before asking (oldest first)."""
     """Yield §9.2 events. Errors end the stream with `run.error` instead of raising."""
@@ -532,11 +533,13 @@ async def run_agent(job: FrameJob, client: ChatClient | OllamaClient, question: 
         and not text_only
         and rounds > 0
     ):
-        async for ev in run_active_agent(
+        active_events = run_active_agent(
             job, client, question, mode=mode, frames=frames, history=history,
             decider=decider, web=web, papers=papers, framed=framed, images=images, command=command,
-        ):
-            yield ev
+        )
+        async with aclosing(active_events):
+            async for event in active_events:
+                yield event
         return
 
     started = time.perf_counter()

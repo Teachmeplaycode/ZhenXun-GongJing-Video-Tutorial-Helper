@@ -356,7 +356,7 @@ export class MockApi {
     }
     m = path.match(/^\/api\/link-jobs\/(\w+)\/events$/)
     if (m) return stream(this.jobEvents().filter((e) => e.seq >= Number(url.searchParams.get('since') || 0)))
-    m = path.match(/^\/api\/link-jobs\/(\w+)\/(frames\/\d+|replay\/[\d-]+\/\d{2}|extra\/\d{8})\.jpg$/)
+    m = path.match(/^\/api\/link-jobs\/(\w+)\/(frames\/\d+|replay\/[\d-]+\/\d{2}|extra\/\d{8}|crops\/\d{8}-[0-9a-f]{10})\.jpg$/)
     if (m) return route.fulfill({ status: 200, contentType: 'image/jpeg', body: FRAME })
     m = path.match(/^\/api\/link-jobs\/(\w+)\/notes(\/board|\/export)?$/)
     if (m) {

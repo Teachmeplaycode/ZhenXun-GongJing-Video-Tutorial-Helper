@@ -198,6 +198,9 @@ export default function MessageBubble({ message, onStop, onTime = null, duration
   }
   const streaming = message.status === 'running'
   const parts = message.parts
+  const latest = parts.at(-1)
+  const showPending = !latest || (latest.kind === 'observation' && latest.status !== 'running') ||
+    (latest.kind === 'steps' && latest.calls.length > 0 && latest.calls.every((call) => !isVisibleStep(call)))
   const lastText = parts.map((p) => p.kind).lastIndexOf('text')
   const settled = message.status !== 'running'
   const [cites, setCites] = useCiteChips()
@@ -207,7 +210,7 @@ export default function MessageBubble({ message, onStop, onTime = null, duration
       <div className={`bubble bubble--assistant${cites ? '' : ' bubble--cites-off'}`}>
         {parts.map((part, i) => (part.kind === 'observation' ? (
           <section key={part.id} className="answer-observation" aria-label={part.title}>
-            <p className="answer-observation__title">{part.title}{part.status === 'partial' ? ' · 未写完' : ''}</p>
+            <p className="answer-observation__title">{part.title}{part.status === 'partial' ? ' · 部分发现' : ''}</p>
             <StreamingText text={part.text} streaming={streaming && part.status === 'running'}
               onTime={part.evidence ? onTime : null} duration={duration} pictures={pictures} evidence={part.evidence} />
           </section>
@@ -222,7 +225,7 @@ export default function MessageBubble({ message, onStop, onTime = null, duration
           <StreamingText key={`t${i}`} text={part.text} streaming={streaming && i === lastText && i === parts.length - 1}
             onTime={onTime} duration={duration} pictures={pictures} evidence={message.evidence} />
         )))}
-        {streaming && !parts.length ? (
+        {streaming && showPending ? (
           <StepGroup part={{ id: 'pending', calls: [], from: null, to: null }} working progress={message.progress?.step} />
         ) : null}
         {message.browser ? <BrowserViewport session={message.browser} onStop={onStop} /> : null}

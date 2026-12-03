@@ -457,6 +457,8 @@ function Raw({ call }) {
 export default function StepDetail({ call, onSeek }) {
   const ref = useRef(null)
   const d = call.data || {}
+  const rewind = call.tool === 'player.rewind_slowmo'
+  const stillFrames = call.tool === 'frames.view' || (rewind && !d.fps)
   useEntrance(ref, [call.status])
   let body
   if (call.tool === 'decision.intent' && d.probabilities && Object.keys(d.probabilities).length) {
@@ -479,7 +481,7 @@ export default function StepDetail({ call, onSeek }) {
     body = <Motion d={d} onSeek={onSeek} />
   } else if (call.tool === 'perception.calibrate' && d.ocr_lines?.length) {
     body = <PlayerInspect d={d} tag="OCR校准" onSeek={onSeek} />
-  } else if ((call.tool === 'frames.replay' || call.tool === 'player.rewind_slowmo') && d.frames) {
+  } else if ((call.tool === 'frames.replay' || (rewind && d.fps)) && d.frames?.length) {
     body = <Replay d={d} onSeek={onSeek} />
   } else if (call.tool === 'timeline.scout' && d.candidates) {
     body = <ScoutCandidates d={d} onSeek={onSeek} />
@@ -499,9 +501,9 @@ export default function StepDetail({ call, onSeek }) {
     body = <Papers papers={d.papers} />
   } else if (call.tool === 'transcript.search' && d.hits) {
     body = <Hits hits={d.hits} onSeek={onSeek} />
-  } else if (call.tool === 'frames.view' && d.frames?.length) {
+  } else if (stillFrames && d.frames?.length) {
     body = <ViewFrames d={d} onSeek={onSeek} />
-  } else if (call.tool === 'frames.view' && d.times) {
+  } else if (stillFrames && d.times) {
     body = (
       <div className="viz-times" data-row>
         {d.fallback ? <span className="mono-sm muted">原视频已不可读，用的是已有关键帧：</span> : null}

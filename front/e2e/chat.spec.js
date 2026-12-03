@@ -444,6 +444,59 @@ test('replayed and closer-look frames: on the timeline in their colours, enlarge
   await expect(box).toHaveCount(0)
 })
 
+test('active viewing preserves observations, fallback frames and fractional citations on reopening', async ({ page }) => {
+  const first = '[画面 00:06.25]'
+  const second = '[画面 00:06.75]'
+  const finding = '先读到菜单项。'
+  const final = `两处画面相互印证${first}${second}。`
+  const crop = '/api/link-jobs/job1/crops/00000675-0123456789.jpg'
+  const mock = await start(page, (api) => api.runs.push([
+    { type: 'assistant.observation.delta', id: 'obs1', title: '观看发现', delta: finding },
+    { type: 'assistant.observation.completed', id: 'obs1', status: 'done' },
+    { type: 'tool_call.started', call_id: 'rewind', tool_name: 'player.rewind_slowmo' },
+    { type: 'tool_call.output', call_id: 'rewind', exit_code: 0, data: {
+      start: 6, end: 7, times: ['00:06'], secs: [6.25], frames: ['/api/link-jobs/job1/extra/00000625.jpg'],
+    } },
+    { type: 'tool_call.completed', call_id: 'rewind', result_count: 1 },
+    { type: 'tool_call.started', call_id: 'crop', tool_name: 'player.crop_zoom' },
+    { type: 'tool_call.output', call_id: 'crop', exit_code: 0, data: { timestamp: 6.75, frames: [crop] } },
+    { type: 'tool_call.completed', call_id: 'crop', result_count: 1 },
+    { type: 'assistant.message.delta', delta: final },
+    { type: 'evidence.checked', items: [first, second].map((marker) => ({ marker, kind: 'frame', ok: true })),
+      summary: { counts: { frame: 2 }, failed: 0, total: 2 } },
+    { type: 'run.completed', elapsed_ms: 2000 },
+  ]))
+  await enterChat(page)
+  await ask(page, '核对 6 秒处的菜单')
+  await expect(lastAnswer(page).locator('.msg-footer')).toBeVisible()
+  const observation = lastAnswer(page).getByRole('region', { name: '观看发现' })
+  await expect(observation).toContainText(finding)
+  await expect(lastAnswer(page).locator('.bubble--assistant > .streaming-text')).not.toContainText(finding)
+  expect(mock.sessions[0].detail.messages.at(-1).content).toBe(final)
+
+  await page.reload()
+  await page.locator('.btn--history').click()
+  await page.locator('.history .session-item__open').click()
+  await expect(observation).toContainText(finding)
+  await lastAnswer(page).getByRole('button', { name: '显示时间标签' }).click()
+  await expect(lastAnswer(page).getByRole('button', { name: '画面 00:06.75' })).toBeVisible()
+  const openTimeline = page.getByRole('button', { name: '展开时间轴' })
+  if (await openTimeline.isVisible()) await openTimeline.click()
+  await expect(page.getByRole('button', { name: '回答提到的时间 00:06.25' })).toHaveCount(1)
+  await expect(page.getByRole('button', { name: '回答提到的时间 00:06.75' })).toHaveCount(1)
+  await expect(page.locator('.tl-sheet.is-extra[data-kind="view"]')).toHaveCount(2)
+
+  await lastAnswer(page).locator('.step-group .thought-line__head').click()
+  await lastAnswer(page).locator('.step__row', { hasText: '回溯补看' }).click()
+  await expect(lastAnswer(page).getByRole('button', { name: '放大 00:06.25' })).toBeVisible()
+  await lastAnswer(page).locator('.step__row', { hasText: '局部放大' }).click()
+  await lastAnswer(page).getByRole('button', { name: '放大 00:06.75' }).click()
+  const image = page.locator('.lightbox img').first()
+  await expect(image).toHaveAttribute('src', crop)
+  await expect.poll(() => image.evaluate((node) => node.naturalWidth)).toBeGreaterThan(0)
+  if (process.env.VIDEO_READING_QA_DIR) await page.screenshot({ path: `${process.env.VIDEO_READING_QA_DIR}/active-crop-zoom.png` })
+})
+
 test('timeline marks shot changes and the times answers cite', async ({ page }) => {
   await start(page)
   await enterChat(page)

@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import math
+import re
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -39,6 +40,22 @@ MAX_STEP_FPS = 3.0
 MAX_EVIDENCE_POOL_CAP = 12
 MIN_CROP_TARGET_WIDTH = 480
 MAX_CROP_TARGET_WIDTH = 960
+OBSERVATION_TIME = r"\d+:\d{2}(?::\d{2})?(?:\.\d+)?"
+OBSERVATION_PREFIX = re.compile(
+    rf"^\s*(?:[-*]\s+)?({OBSERVATION_TIME})(?:\s*[-–—~～至到]\s*({OBSERVATION_TIME}))?(?=\s|[：:]|$)"
+)
+
+
+def observation_in_window(text: str, start: float, end: float) -> bool:
+    from .evidence import parse, seconds
+
+    prefix = OBSERVATION_PREFIX.match(text)
+    stamps = [seconds(stamp) for stamp in prefix.groups() if stamp] if prefix else []
+    for citation in parse(text):
+        if citation["kind"] in {"frame", "speech", "screentext", "moment"}:
+            stamps.extend((citation["start"], citation["end"]))
+    # Evidence labels can round a sample time to a whole second.
+    return all(stamp is not None and start - 0.75 <= stamp <= end + 0.75 for stamp in stamps)
 
 
 def default_step_duration(video_duration: float) -> float:
@@ -119,7 +136,7 @@ ACTIVE_VIDEO_DEFINITIONS = [
             "type": "object",
             "properties": {
                 "timestamp": {"type": ["number", "string"], "description": "暂停定格的时间点（秒数如 4.2 或 mm:ss，须在当前已看进度内）"},
-                "run_ocr": {"type": "boolean", "description": "是否同时对该定格高清帧做本机文字与文本框识别，默认 true"},
+                "run_ocr": {"type": "boolean", "description": "需要定位文字时可对该定格帧做本机文字与文本框识别，默认 false"},
                 "observation": {"type": "string", "description": "可选：顺带把上一段未归档的客观画面观察蒸馏入链"},
                 "target_uncertainty": {"type": "string", "description": "R/U：本次暂停定格拟核实的具体盲点或疑问"},
             },
@@ -392,9 +409,13 @@ class ActiveVideoTools:
     ) -> str:
         """Archive pending observation `O`, impression `H`, uncertainties `U`, and reason `R`."""
         committed_note = ""
+        rejected = False
         if self.state.last_step_window is not None:
             prev_a, prev_b = self.state.last_step_window
-            if observation:
+            rejected = bool(observation and not observation_in_window(str(observation), prev_a, prev_b))
+            if rejected:
+                committed_note = f"观察的时间超出已读范围 {fine_clock(prev_a)}–{fine_clock(prev_b)}，未归档。"
+            elif observation:
                 try:
                     conf_val = float(confidence) if confidence is not None else 0.8
                 except (TypeError, ValueError):
@@ -402,12 +423,10 @@ class ActiveVideoTools:
                 node = self.state.append_memory(prev_a, prev_b, str(observation), confidence=conf_val, source_tool="step_forward")
                 if node:
                     committed_note = f"已蒸馏归档上一段 [{fine_clock(prev_a)}–{fine_clock(prev_b)}] 观察记录。"
-            else:
-                self.state.append_memory(prev_a, prev_b, "（常规推进，无特殊异常记录）", confidence=0.6, source_tool="step_forward")
             self.state.last_step_window = None
-        if impression:
+        if impression and not rejected:
             self.state.update_impression(str(impression))
-        if uncertainties is not None:
+        if uncertainties is not None and not rejected:
             self.state.update_uncertainties(uncertainties)
         if next_reason:
             self.state.update_next_reason(str(next_reason))
@@ -515,7 +534,7 @@ class ActiveVideoTools:
                 "已到结尾",
                 0,
                 data={"start": vid_dur, "end": vid_dur, "finished": True,
-                      "committed_observation": str(observation or ""), "impression": self.state.global_impression},
+                      "impression": self.state.global_impression},
             )
 
         a = self.state.cursor_sec
@@ -586,13 +605,12 @@ class ActiveVideoTools:
                 "frames": chosen_urls,
                 "cursor_sec": self.state.cursor_sec,
                 "finished": self.state.finished_watching,
-                "committed_observation": str(observation or ""),
                 "impression": self.state.global_impression,
                 "open_uncertainties": list(self.state.open_uncertainties),
             },
         )
 
-    async def pause_at(self, timestamp=0, run_ocr: bool = True, observation: str = "",
+    async def pause_at(self, timestamp=0, run_ocr: bool = False, observation: str = "",
                        target_uncertainty: str = "") -> "ToolResult":
         """Pause at an exact watched moment to inspect a full-resolution frame and optional OCR boxes."""
         from modules.screentext import ocr
@@ -621,6 +639,8 @@ class ActiveVideoTools:
         hd_name = f"{int(round(t * 100)):08d}-hd.jpg"
         hd_path = extra_dir / hd_name
         public_url = f"/api/link-jobs/{self.job.id}/extra/{hd_name}"
+        frame_time = t
+        cached_frame = False
 
         got_frame = hd_path.is_file() or await self.base.sharp(t, hd_path, DETAIL_WIDTH)
         if not got_frame:
@@ -629,18 +649,21 @@ class ActiveVideoTools:
             if reg_path.is_file() or await self.base._grab_at(t, reg_path):
                 hd_path, public_url, got_frame = reg_path, f"/api/link-jobs/{self.job.id}/extra/{reg_name}", True
             else:
-                ok_slots = [s for s in self.job.in_time_order() if s.status == "ok" and self.job.frame_path(s.index).is_file()]
+                ok_slots = [s for s in self.job.in_time_order() if s.status == "ok"
+                            and self.job.frame_path(s.index).is_file()
+                            and not self._check_causal_range(s.time, s.time, "pause_at")]
                 nearest = min(ok_slots, key=lambda s: abs(s.time - t), default=None)
                 if nearest is not None and abs(nearest.time - t) <= 3.0:
                     hd_path = self.job.frame_path(nearest.index)
                     public_url = f"/api/link-jobs/{self.job.id}/frames/{nearest.index}.jpg"
-                    got_frame = True
+                    frame_time = nearest.time
+                    got_frame = cached_frame = True
 
         if not got_frame or not hd_path.is_file():
             return ToolResult(f"无法在 {fine_clock(t)} 定格读取画面。", "读取失败", error=True)
 
-        if observation:
-            self.state.append_memory(t, t, str(observation), confidence=0.85, source_tool="pause_at")
+        if not cached_frame and observation and observation_in_window(str(observation), t - 1.5, t + 1.5):
+            self.state.append_memory(frame_time, frame_time, str(observation), confidence=0.85, source_tool="pause_at")
 
         ocr_lines: list[str] = []
         if run_ocr and ocr.available():
@@ -652,14 +675,17 @@ class ActiveVideoTools:
                         f"bbox=[{ln.x:.2f},{ln.y:.2f},{ln.x + ln.w:.2f},{ln.y + ln.h:.2f}]）"
                     )
             if ocr_lines:
-                self.state.remember_calibration(t, t, {"start": t, "end": t, "mode": "pause_ocr", "ocr_lines": ocr_lines[:20]})
+                self.state.remember_calibration(frame_time, frame_time,
+                                                {"start": frame_time, "end": frame_time, "mode": "pause_ocr", "ocr_lines": ocr_lines[:20]})
 
-        nearby_speech = _window_text_slice(self.base, max(0.0, t - 1.5), t + 1.5, max_chars=600)
-        label = f"暂停定格高清帧 · {fine_clock(t)}"
+        nearby_speech = _window_text_slice(self.base, max(0.0, frame_time - 1.5), frame_time + 1.5, max_chars=600)
+        kind = "缓存关键帧" if cached_frame else "定格帧"
+        label = f"{kind} · {fine_clock(frame_time)}"
         self.state.budget.record_inspect("pause_at", max(0.0, t - 0.25), t + 0.25, param_key=pkey, summary=f"定格 {fine_clock(t)}")
-        self.state.remember_visuals(t, t, [(label, hd_path)], [public_url])
+        self.state.remember_visuals(frame_time, frame_time, [(label, hd_path)], [public_url])
 
-        lines = [f"【已暂停在 {fine_clock(t)}】完整高清定格帧见下一条消息。"]
+        lines = ([f"请求在 {fine_clock(t)} 定格。未取到对应帧，返回 {fine_clock(frame_time)} 的附近缓存关键帧。"]
+                 if cached_frame else [f"【已暂停在 {fine_clock(t)}】定格帧见下一条消息。"])
         if ocr_lines:
             lines.append(f"当前画面识别到 {len(ocr_lines)} 处文字（可据此直接读取或用 bbox 调 crop_and_zoom 放大）：\n" + "\n".join(ocr_lines[:18]))
         if nearby_speech:
@@ -668,10 +694,11 @@ class ActiveVideoTools:
 
         return ToolResult(
             "\n".join(lines),
-            f"定格 {fine_clock(t)}" + (f" · {len(ocr_lines)} 处字" if ocr_lines else ""),
+            f"{kind} {fine_clock(frame_time)}" + (f" · {len(ocr_lines)} 处字" if ocr_lines else ""),
             1,
             [(label, hd_path)],
-            data={"timestamp": t, "start": t, "end": t, "frames": [public_url], "ocr_lines": ocr_lines[:20]},
+            data={"timestamp": frame_time, "start": frame_time, "end": frame_time,
+                  "requested_timestamp": t, "cached_frame": cached_frame, "frames": [public_url], "ocr_lines": ocr_lines[:20]},
         )
 
     async def fast_forward(self, to_sec=None, skip_seconds=None, reason: str = "",
@@ -769,7 +796,6 @@ class ActiveVideoTools:
                 "cursor_sec": self.state.cursor_sec,
                 "finished": self.state.finished_watching,
                 "reason": why,
-                "committed_observation": str(observation or ""),
                 "impression": self.state.global_impression,
             },
         )
@@ -1231,6 +1257,8 @@ class ActiveVideoTools:
         causal_err = self._check_causal_range(a, b, "save_evidence")
         if causal_err:
             return ToolResult(causal_err, "越界入池已拦截", error=True)
+        if note and not observation_in_window(str(note), a, b):
+            return ToolResult("观察的时间超出申请归档的范围。", "证据时间不符", error=True)
 
         try:
             conf_val = float(confidence) if confidence is not None else 0.85

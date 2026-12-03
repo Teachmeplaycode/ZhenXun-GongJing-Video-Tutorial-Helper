@@ -20,8 +20,8 @@ const host = (url) => {
   }
 }
 
-// Model rounds are the thinking between steps, not steps (as in Claude / Codex): kept out of the list.
-export const isVisibleStep = (call) => !call.tool?.startsWith('vision.')
+// Hide internal model rounds. Independent visual reading has its own observable batches.
+export const isVisibleStep = (call) => call.tool === 'vision.describe' || !call.tool?.startsWith('vision.')
 
 const RISK = { high: '高', medium: '中', low: '低' }
 
@@ -34,7 +34,8 @@ export function stepKind(call) {
   if (t.startsWith('audience.')) return 'audience'
   if (t.startsWith('transcript.') || t === 'timeline.scout') return 'speech'
   if (t.startsWith('screentext.') || t === 'knowledge.lookup' || t === 'chapters.read') return 'text'
-  if (t.startsWith('frames.') || t.startsWith('video.') || t.startsWith('player.') || t === 'perception.calibrate' || t === 'evidence.save' || t === 'screenshot.locate') return 'look'
+  if (t.startsWith('frames.') || t.startsWith('video.') || t.startsWith('player.')) return 'look'
+  if (['perception.calibrate', 'evidence.save', 'screenshot.locate', 'vision.describe'].includes(t)) return 'look'
   if (t === 'data.wait') return 'wait'
   return 'think'
 }
@@ -50,8 +51,18 @@ export function describeStep(call) {
   const n = call.resultCount
   const done = call.status === 'done'
   switch (call.tool) {
-    case 'video.read':
-      return { verb: '读取视频素材', target: p.material || '', meta: d.timed_out ? '素材暂未更新' : '' }
+    case 'video.read': {
+      const legacy = firstLine(call.stdout).split('。', 1)[0]
+      const material = d.material || (legacy.startsWith('画面 ') ? legacy : p.material) || ''
+      const waiting = call.status === 'running' && p.waiting ? `等待${p.waiting}` : ''
+      return { verb: '读取视频素材', target: material, meta: d.timed_out ? '素材暂未更新' : waiting }
+    }
+    case 'vision.describe': {
+      const described = d.done ?? p.done
+      const total = d.total ?? p.total
+      const count = Number.isInteger(described) && Number.isInteger(total) && total > 0 ? `${described}/${total} 张` : ''
+      return { verb: '识读画面', target: [d.model || p.model, count].filter(Boolean).join(' · ') }
+    }
     case 'video.observe':
       return { verb: '理解已读素材', target: p.label || '' }
     case 'data.wait': // backend modules/agent/run.py wait_for_material: asked while the import was still reading
@@ -164,8 +175,8 @@ export function describeStep(call) {
         meta: done ? `${n ?? 0} 个候选窗 · 0 帧` : '',
       }
     case 'player.rewind_slowmo': {
-      const fps = d.fps ?? p.fps
-      return { verb: '回溯慢放', target: span(p, d), meta: done ? `${n ?? 0} 帧${fps ? ` · 每秒 ${fps} 帧` : ''}` : '' }
+      const verb = done && !d.fps ? '回溯补看' : '回溯慢放'
+      return { verb, target: span(p, d), meta: done ? `${n ?? 0} 帧${d.fps ? ` · 每秒 ${d.fps} 帧` : ''}` : '' }
     }
     case 'player.crop_zoom': {
       const box = d.bbox || p.bbox

@@ -150,10 +150,40 @@ test('a learning question keeps one turn open between the first finding, evidenc
   await emit(page, [...frames(9, 11), { type: 'transcript', status: 'done', count: 12 }, done(20)], 0, true)
   await assistantEvents([
     { type: 'tool_call.completed', call_id: 'read-2', result_count: 20 },
+    { type: 'tool_call.started', call_id: 'model0', tool_name: 'vision.deepseek-flash' },
+    { type: 'tool_call.started', call_id: 'describe-0', tool_name: 'vision.describe' },
+    { type: 'tool_call.input', call_id: 'describe-0', input: { kind: 'params', params: { model: 'qwen3-vl-plus', done: 0, total: 3 } } },
+  ])
+  const live = page.locator('.step-group[data-working]')
+  await expect(live).toContainText('识读画面 qwen3-vl-plus · 0/3 张')
+  await expect(live).not.toContainText('vision.deepseek-flash')
+  await assistantEvents([
+    { type: 'tool_call.input', call_id: 'describe-0', input: { kind: 'params', params: { model: 'qwen3-vl-plus', done: 2, total: 3 } } },
+  ])
+  await expect(live).toContainText('识读画面 qwen3-vl-plus · 2/3 张')
+  if (process.env.VIDEO_READING_QA_DIR) await page.screenshot({ path: `${process.env.VIDEO_READING_QA_DIR}/vision-batch-progress.png` })
+
+  const synthesis = '核对已读证据并整理最终回答'
+  await assistantEvents([
+    { type: 'tool_call.output', call_id: 'describe-0', data: { model: 'qwen3-vl-plus', done: 3, total: 3 }, exit_code: 0 },
+    { type: 'tool_call.completed', call_id: 'describe-0', result_count: 3 },
+    { type: 'tool_call.completed', call_id: 'model0', result_count: 3 },
+    { type: 'assistant.observation.delta', id: 'observe-2', title: '全片复查后的阶段发现', delta: '最后一段会把字幕和语音对照。' },
+    { type: 'assistant.observation.completed', id: 'observe-2', status: 'done' },
+    { type: 'progress.update', step: synthesis },
+    { type: 'tool_call.started', call_id: 'model1', tool_name: 'vision.deepseek-flash' },
+  ])
+  await expect(page.getByRole('region', { name: '全片复查后的阶段发现' })).toContainText('字幕和语音对照')
+  await expect(live).toContainText(synthesis)
+  await expect(page.locator('.bubble--assistant > .streaming-text')).toHaveCount(0)
+
+  await assistantEvents([
+    { type: 'tool_call.completed', call_id: 'model1', result_count: 3 },
     { type: 'assistant.message.delta', delta: '第一遍只记场景和主题。第二遍记人物和地点。最后对照字幕回听没听清的句子。' },
     { type: 'run.completed', elapsed_ms: 12000 },
   ], true)
   await expect(page.locator('.msg--assistant')).toHaveCount(1)
+  await expect(live).toHaveCount(0)
   await expect(page.locator('.msg--assistant .streaming-text').last()).toHaveText('第一遍只记场景和主题。第二遍记人物和地点。最后对照字幕回听没听清的句子。')
   await expect(observation).toContainText('第一遍只记下场景和主题。')
   await expect(page.locator('.msg-footer')).toBeVisible()

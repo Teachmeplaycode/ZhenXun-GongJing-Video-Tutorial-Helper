@@ -1,7 +1,9 @@
-export const fmtTime = (s) => {
+export const CLOCK_STAMP = /(\d{1,2}:\d{2}(?::\d{2})?(?:\.\d{1,3})?)/
+export const toSeconds = (stamp) => stamp.split(':').reduce((acc, n) => acc * 60 + Number(n), 0)
+export const fmtTime = (s, decimals = 1) => {
   if (s == null || Number.isNaN(s)) return '--:--.-'
   const m = Math.floor(s / 60)
-  return `${String(m).padStart(2, '0')}:${(s - m * 60).toFixed(1).padStart(4, '0')}`
+  return `${String(m).padStart(2, '0')}:${(s - m * 60).toFixed(decimals).padStart(3 + decimals, '0')}`
 }
 export const fmtClock = (s) => {
   const t = Math.max(0, Math.floor(s || 0))

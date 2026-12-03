@@ -1,6 +1,8 @@
 """Typed citations in answers, and the check every one of them passes before an answer is final."""
 import asyncio
 
+import pytest
+
 from modules.agent import evidence
 from modules.frames import FrameJob
 from modules.screentext.merge import Caption
@@ -86,3 +88,49 @@ def test_an_answer_without_citations_adds_no_event(tmp_path):
     async def run():
         return [e["type"] async for e in evidence.with_evidence(answer(), job(tmp_path))]
     assert asyncio.run(run()) == ["assistant.message.delta", "run.completed"]
+
+
+def test_closing_the_evidence_stream_closes_its_source(tmp_path):
+    closed = False
+
+    async def answer():
+        nonlocal closed
+        try:
+            yield {"type": "progress.update"}
+        finally:
+            closed = True
+
+    async def run():
+        events = evidence.with_evidence(answer(), job(tmp_path))
+        await anext(events)
+        await events.aclose()
+        assert closed
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(("tool", "exit_code", "result", "accepted"), [
+    ("player.pause_at", 1, {}, []),
+    ("player.step_forward", 0, {"start": 30, "end": 40, "frames": []}, []),
+    ("evidence.save", 0, {"start": 30, "end": 40, "evidence": {"note": "蓝色按钮"}}, []),
+    ("player.fast_forward", 0, {"start": 30, "end": 40, "frames": ["frame.jpg"], "secs": [40]}, [40]),
+    ("player.rewind_slowmo", 0, {"start": 30, "end": 35, "frames": ["frame.jpg"]}, [30, 35]),
+])
+def test_active_frame_citations_use_actual_tool_results(tmp_path, tool, exit_code, result, accepted):
+    j = job(tmp_path)
+    for slot in j.slots:
+        slot.status = "missing"
+    timestamps = [30, 35, 40]
+
+    async def answer():
+        yield {"type": "tool_call.started", "call_id": "tool1", "tool_name": tool}
+        yield {"type": "tool_call.input", "call_id": "tool1", "input": {"params": {"start_sec": 30, "end_sec": 40}}}
+        yield {"type": "tool_call.output", "call_id": "tool1", "exit_code": exit_code, "data": result}
+        yield {"type": "assistant.message.delta", "delta": " ".join(f"[画面 00:{t}]" for t in timestamps)}
+        yield {"type": "run.completed"}
+
+    async def run():
+        return [e async for e in evidence.with_evidence(answer(), j) if e["type"] == "evidence.checked"]
+
+    checked, = asyncio.run(run())
+    assert [t for t, item in zip(timestamps, checked["items"]) if item["ok"]] == accepted

@@ -10,7 +10,7 @@ import shutil
 import time
 import uuid
 from urllib.parse import quote
-from contextlib import asynccontextmanager
+from contextlib import aclosing, asynccontextmanager
 from pathlib import Path
 
 import httpx
@@ -1596,13 +1596,12 @@ async def agent_run(body: AgentRequest):
 
     async def stream():
         answering.add(run_id)
-        inner = answer()
         try:
-            async for chunk in inner:
-                yield chunk
+            async with aclosing(answer()) as inner:
+                async for chunk in inner:
+                    yield chunk
         finally:
             answering.discard(run_id)
-            await inner.aclose()  # a stop closes it now, so what arrived is saved (answer()'s finally)
 
     async def answer():
         job = find_job(body.video_id)
@@ -1640,29 +1639,31 @@ async def agent_run(body: AgentRequest):
         calls: dict[str, dict] = {}  # call_id → {name, start, ok, count, ms}
         final: dict = {}
         try:
-            async for event in with_evidence(run_agent(job, client, question, frames=frames, history=history, decider=get_decider(),
-                                         web=body.web, papers=body.papers, framed=framed,
-                                         images=[DATA_DIR / job.id / "attachments" / f"{i}.jpg" for i in attached],
-                                         **({"command": body.command} if body.command else {})), job, question):
-                event = {**event, "t": round(time.perf_counter() - started, 2)}
-                if event["type"] in ("assistant.message.delta", "assistant.observation.delta"):
-                    if event["type"] == "assistant.message.delta":
-                        text.append(event["delta"])
-                    if events and events[-1]["type"] == event["type"] and events[-1].get("id") == event.get("id"):
-                        events[-1] = {**events[-1], "delta": events[-1]["delta"] + event["delta"]}
+            agent_events = run_agent(job, client, question, frames=frames, history=history, decider=get_decider(),
+                                     web=body.web, papers=body.papers, framed=framed,
+                                     images=[DATA_DIR / job.id / "attachments" / f"{i}.jpg" for i in attached],
+                                     **({"command": body.command} if body.command else {}))
+            async with aclosing(with_evidence(agent_events, job, question)) as checked:
+                async for event in checked:
+                    event = {**event, "t": round(time.perf_counter() - started, 2)}
+                    if event["type"] in ("assistant.message.delta", "assistant.observation.delta"):
+                        if event["type"] == "assistant.message.delta":
+                            text.append(event["delta"])
+                        if events and events[-1]["type"] == event["type"] and events[-1].get("id") == event.get("id"):
+                            events[-1] = {**events[-1], "delta": events[-1]["delta"] + event["delta"]}
+                        else:
+                            events.append(event)
+                    elif event["type"] == "browser.frame":
+                        # Screenshots are large: a saved answer keeps only each browse's latest one.
+                        events = [e for e in events if not (e["type"] == "browser.frame" and e.get("call_id") == event.get("call_id"))]
+                        events.append(event)
                     else:
                         events.append(event)
-                elif event["type"] == "browser.frame":
-                    # Screenshots are large: a saved answer keeps only each browse's latest one.
-                    events = [e for e in events if not (e["type"] == "browser.frame" and e.get("call_id") == event.get("call_id"))]
-                    events.append(event)
-                else:
-                    events.append(event)
-                    if event["type"] in ("run.completed", "run.error"):
-                        status = "done" if event["type"] == "run.completed" else "error"
-                        final = event
-                    track(calls, event)
-                yield sse({"run_id": run_id, **event})
+                        if event["type"] in ("run.completed", "run.error"):
+                            status = "done" if event["type"] == "run.completed" else "error"
+                            final = event
+                        track(calls, event)
+                    yield sse({"run_id": run_id, **event})
         except Exception as exc:
             log.error("answer", exc, run_id=run_id, job_id=job.id)
             status, final = "error", {"code": "internal", "message": str(exc)[:200]}
@@ -1681,10 +1682,10 @@ async def agent_run(body: AgentRequest):
                       known_prompt_tokens=usage.get("known_prompt", usage.get("prompt")),
                       known_completion_tokens=usage.get("known_completion", usage.get("completion")),
                       usage_complete=usage.get("complete", usage.get("prompt") is not None and usage.get("completion") is not None),
-                      rounds=sum(1 for c in calls.values() if c["name"].startswith("vision.")),
+                      rounds=sum(1 for c in calls.values() if c["name"].startswith("vision.") and c["name"] != "vision.describe"),
                       web=body.web, papers=body.papers, scope="frames" if frames else "all",
                       tools=[{k: c[k] for k in ("name", "ms", "ok", "count")} for c in calls.values()
-                             if not c["name"].startswith("vision.") and "ms" in c])
+                             if "ms" in c and (c["name"] == "vision.describe" or not c["name"].startswith("vision."))])
 
     return StreamingResponse(stream(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
 

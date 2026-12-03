@@ -19,7 +19,8 @@ import json
 import math
 import re
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
+from contextlib import aclosing
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -28,7 +29,9 @@ from modules.frames import images as picture_sets
 from modules.llm import ChatClient, LLMError, OllamaClient, Usage, assistant_message, exact, tool_message
 from modules.settings import settings
 
+from . import progressive
 from .active_tools import ACTIVE_TRACE_NAMES, ActiveVideoTools, default_step_duration
+from .model_steps import stream_with_model_steps
 from .state import (
     DEFAULT_EARLY_STOP_MIN_DURATION,
     VideoAgentState,
@@ -37,7 +40,6 @@ from .state import (
     normalize_observation_fingerprint,
     observation_similarity,
     requires_full_video_pass,
-    sanitize_objective_text,
 )
 from .tools import TRACE_NAMES, AgentTools
 
@@ -46,7 +48,7 @@ ALL_TRACE_NAMES = {**TRACE_NAMES, **ACTIVE_TRACE_NAMES}
 ANSWER_CHOICE_RE = re.compile(r"答案\s*[:：]\s*\**\s*([A-F])(?![a-zA-Z0-9])", re.IGNORECASE)
 ANSWER_LINE_STRIP_RE = re.compile(r"(?:^|\n)\s*答案\s*[:：]\s*\**\s*[A-F]\**\s*(?=\n|$)", re.IGNORECASE)
 JSON_BLOCK_RE = re.compile(r"\{[\s\S]*\}")
-THINK_TAG_RE = re.compile(r"^\s*(?:<think>([\s\S]*?)</think>|【思考过程】([\s\S]*?)【初版结论】)\s*", re.IGNORECASE)
+THINK_TAG_RE = re.compile(r"^\s*<(think|analysis)>([\s\S]*?)(?:</\1>|$)\s*", re.IGNORECASE)
 
 DEFAULT_STAGE2_GLOBAL_FRAMES = 12
 STAGE2_MAX_TRANSCRIPT_CHARS = 12000
@@ -65,11 +67,11 @@ ONLINE_SYSTEM_PROMPT = """你是帧寻的主动视频感知智能体。你正在
 
 核心工作纪律：
 1. **维护 POHUR 五元组增量状态（Summary-as-State）与先蒸馏后释放**：
-   - 在每一轮调用工具前，先用一两句简短文字写出**当前最新画面与字幕相对于上一段的新变化**（实时展示给用户，切勿在中间过程写“答案：X”，严禁套用固定句式复读上一段相同的描述；若连续处于同一静态标题/过场，请直接调用 `fast_forward` 跳至下一切镜点或调用 `scout_timeline` 探路）；
-   - 每次调用 `step_forward` 或 `fast_forward` 时，必须把刚看过的画面事实蒸馏进 `observation`（O），更新滚动全局印象 `impression`（H），用 `uncertainties`（U）明确列出**当前仍未看清或待验证的具体盲点**，并用 `next_reason`（R）说明下一步意图；只有完成蒸馏的旧画面才会从上下文安全释放。
+   - 调用 `step_forward` 或 `fast_forward` 时，用 `observation`（O）记录上一段已读画面或语音的一两句可核实发现，标注实际时间。若上一段没有新发现，可以省略。下一步计划写入 `next_reason`（R）。
+   - 用 `impression`（H）更新全局印象，用 `uncertainties`（U）列出仍待验证的具体问题。连续静止时可调用 `scout_timeline` 查找下一处有用证据。
 2. **围绕待确认盲点 U 精准调用播放器与感知校准工具**：
    - `step_forward`：按时间顺序向后看下一段；
-   - `pause_at`：看到关键界面、公式或定格瞬间时**按下暂停**，拉取高清完整原帧与文字坐标；
+   - `pause_at`：看到关键界面、公式或定格瞬间时**按下暂停**，拉取高清完整原帧；
    - `scout_timeline`：零图像开销在全片或指定时段的语音转写、屏幕字幕、章节与切镜点中检索关键词或概览结构（长视频定位具体话题/步骤时优先先用它探路拿到精确秒数，再配合 `fast_forward` 空降看画面）；
    - `fast_forward`：跳过明显无关的片头寒暄或纯等待画面，或直达 `scout_timeline` 探出的目标时段（返回切镜与语音速览摘要，发现关键线索可随时回溯）；
    - `rewind_and_slowmo`：遇到模糊、一闪而过或先后顺序难辨的动作时**倒回并提高帧率慢放**；
@@ -81,27 +83,28 @@ ONLINE_SYSTEM_PROMPT = """你是帧寻的主动视频感知智能体。你正在
    - 每个关键结论后必须标明依据：`[画面 mm:ss]`、`[画面 mm:ss-mm:ss]`、`[原声 mm:ss]`、`[画面文字 mm:ss]`、`[知识]` 或 `[推断]`；时间戳统一写整秒 `mm:ss`，不要写带小数的裸时间前缀（如 `01:05.6-01:22.0:`）；
    - 若题目要求在末尾给出单选格式（如“答案：X”），仅在最终正式结论的最后一行严格写出。"""
 
-STAGE1_WRAPUP_PROMPT = """你已经完成了视频的第一遍主动感知取证，并积累了分段记忆链与全局“印象”。
+STAGE1_WRAPUP_PROMPT = """第一遍主动取证已结束。请依据实际读到的分段画面和语音回答，明确说明影响结论的证据缺口。
 请不要再调用任何工具，基于你逐步观看形成的印象与证据给出第一遍初版总结：
-1. 先写 `【思考过程】` 串联关键时间点的因果推导链；
+1. 先写 `【证据摘要】` 列出支持结论的关键时间点；
 2. 再写 `【初版结论】` 给出完整正式回答（保留 `[画面 mm:ss]` / `[原声 mm:ss]` 等引用标记；若原问题要求末尾单独一行写 `答案：X`，必须在最后一行严格写出）。"""
 
-BLIND_FULL_REVIEW_SYSTEM_PROMPT = """你是帧寻的第二遍全局完整复习审阅员（Stage 2A Holistic Reviewer）。
-在第一遍逐步取证过程中，系统已经收集齐了关键细节的局部高清放大图、慢放帧与感知校准仪器读数。现在请你**把整段视频从头到尾完整复习通览一遍**：
-你手头同时拥有：
-1. **整段视频按时间顺序均匀抽取的全局关键帧序列**（保证全片无死角通览，防止第一遍局部观看或早停漏掉后文修正）；
-2. **完整的全片语音转写、画面文字时间轴与镜头切分点**；
-3. **第一遍采集的客观分段观察记录（`memory_chain`）与高精度证据池（`evidence_pool`：含慢放/定格/放大图及感知校准仪器的量化统计读数）**。
+BLIND_FULL_REVIEW_SYSTEM_PROMPT = """你是帧寻的第二遍全局复习审阅员（Stage 2A Holistic Reviewer）。
+请按时间对照本轮可用证据：
+1. **在整段视频中按时间选取的代表帧**；
+2. **可用的语音转写、画面文字与镜头切分点**，较长文本会按时间摘取；
+3. **第一遍保存的分段观察和已有的局部证据**。
+此前对话用于理解用户指代，事实以本次提供的画面和文字为准。证据缺失时说明影响。
 
 注意：为防止先入为主的锚定偏差，你不会看到第一遍的主观初版结论与印象。请你结合全局画面通览与证据池的精细校准数据，**独立做出完整的全局复习总结**：
 - 动作先后顺序严格对齐全局时间戳序列；重复次数、镜头运动方向优先采信感知校准仪器的量化换算并与画面核对；
 - 每个关键结论后标注 `[画面 mm:ss]`、`[原声 mm:ss]`、`[画面文字 mm:ss]` 或 `[推断]`，不使用 emoji；
-- 先写 `【思考过程】` 按时间线完整复盘全片证据，再写 `【初版结论】` 给出正式回答（若问题要求最后一行写 `答案：X`，必须在最后单独一行严格写出 `答案：X`）。"""
+- 先写 `【证据摘要】` 列出支持结论的关键时间点，再写 `【初版结论】` 给出正式回答（若问题要求最后一行写 `答案：X`，必须在最后单独一行严格写出 `答案：X`）。"""
 
 CONFLICT_LOCATOR_PROMPT = """你是两阶段视频推理的差异对照器（Stage 2B Diff Detector）。
 下面给出了针对同一视频问题的两次兜底总结：
 - **Stage 1（第一遍逐步观看积累的“印象”初稿）**
-- **Stage 2A（第二遍结合全局关键帧 + 完整时间轴 + 证据池的独立“完整复习”总结）**
+- **Stage 2A（第二遍用全局关键帧、可用时间轴和证据池生成的独立复习总结）**
+此前对话用于理解用户指代。
 
 请对照两份回答在**核心事实结论（如选项字母、动作先后顺序、重复次数、目标位置或关键操作步骤）**上是否一致，并只输出一个合法 JSON 对象：
 ```json
@@ -125,7 +128,7 @@ CONFLICT_LOCATOR_PROMPT = """你是两阶段视频推理的差异对照器（Sta
 ARBITRATOR_SYSTEM_PROMPT = """你是帧寻的终局裁决器（Stage 2B Final Arbitrator）。
 此前第一遍逐步观看的“印象总结”与第二遍完整证据通览的“复习总结”在局部细节上存在差异，系统已对分歧时间段强制执行了一次高精度定点复看/感知仪器复核。
 
-请以**本次最新定点复核的直接画面与校准仪器读数为最高准则**，综合两次兜底分析给出面向用户的最终总结回答（正文自然流畅，不暴露内部阶段代号）：
+请基于本次复核的可用证据整理最终回答。此前对话用于理解用户指代，事实以本轮画面和文字为准：
 - 保留准确的 `[画面 mm:ss]`、`[原声 mm:ss]`、`[画面文字 mm:ss]` 依据标记，不使用 emoji；
 - 若用户问题要求最后单独一行写 `答案：X`，必须在回答末尾单独一行严格写出 `答案：X`。"""
 
@@ -153,7 +156,7 @@ def active_mode() -> str:
 
 
 def stream_cot_enabled() -> bool:
-    """Whether Online step-by-step CoT & watching notes stream live into the chat response."""
+    """Whether evidence notes stream separately from the final answer."""
     raw = (settings().get("ACTIVE_STREAM_COT") or "on").strip().lower()
     return raw not in ("off", "0", "false", "no")
 
@@ -232,6 +235,7 @@ def sanitize_live_cot(text: str, tool_markup_re: re.Pattern) -> str:
     """Clean interim step-by-step CoT before streaming so tool markup or premature '答案：X' never leaks."""
     if not text:
         return ""
+    text = THINK_TAG_RE.sub("", text, count=1)
     if tool_markup_re.search(text):
         text = tool_markup_re.split(text)[0]
     cleaned = ANSWER_LINE_STRIP_RE.sub("", text)
@@ -240,18 +244,14 @@ def sanitize_live_cot(text: str, tool_markup_re: re.Pattern) -> str:
 
 
 def split_cot_and_answer(raw: str) -> tuple[str, str]:
-    """Separate explicit `【思考过程】...【初版结论】` or `<think>...</think>` from the user-facing answer."""
+    """Separate a labeled evidence summary and remove private tagged text."""
     text = (raw or "").strip()
+    text = THINK_TAG_RE.sub("", text, count=1)
     if "【初版结论】" in text:
         before, _, after = text.partition("【初版结论】")
-        cot = before.replace("【思考过程】", "").strip()
-        ans = after.strip()
-        return cot, (ans or text)
-    m = THINK_TAG_RE.match(text)
-    if m:
-        cot = (m.group(1) or m.group(2) or "").strip()
-        ans = text[m.end():].strip()
-        return cot, (ans or text)
+        return before.replace("【证据摘要】", "").replace("【思考过程】", "").strip(), after.strip()
+    if text.startswith(("【证据摘要】", "【思考过程】")):
+        return "", ""
     return "", text
 
 
@@ -362,35 +362,22 @@ def _fallback_conflict_window(state: VideoAgentState, text_a: str, text_b: str) 
     return round(max(0.0, mid - 2.0), 2), round(min(dur, mid + 2.0), 2)
 
 
-async def _complete_once(client: ChatClient | OllamaClient, messages: list[dict], *,
-                         max_tokens: int = 2048, tools: list[dict] | None = None,
-                         force_exact: bool = False) -> tuple[str, Usage]:
-    usage = Usage()
-    chunks: list[str] = []
-    if force_exact:
-        with exact():
-            async for delta in client.stream(messages, usage, max_tokens=max_tokens, tools=tools):
-                chunks.append(delta)
-    else:
-        async for delta in client.stream(messages, usage, max_tokens=max_tokens, tools=tools):
-            chunks.append(delta)
-    return "".join(chunks), usage
-
-
 def _build_blind_full_review_messages(
     job: FrameJob,
     state: VideoAgentState,
     question: str,
     *,
     attachments: list[dict],
+    history: list[dict] | None = None,
 ) -> tuple[list[dict], int, int]:
     """Construct Stage 2A Holistic Review messages:
     1) Chronological full-video keyframes (`global_pairs`) so the reviewer re-watches the entire video;
-    2) Complete timed speech transcript, on-screen captions, and shot cuts;
+    2) Time-balanced speech and on-screen text, and shot cuts;
     3) Objective `memory_chain` + high-res calibrated `evidence_pool` (`detail_pairs`);
     4) Strictly ZERO `stage1_draft_answer`, `stage1_reasoning`, `open_uncertainties`, or `global_impression`.
     """
-    from .run import clock as fmt_clock, frame_no, image_message, pick_screentext, pick_transcript, speech_warning, spread
+    from .response_plan import balanced_lines, rows
+    from .run import clock as fmt_clock, frame_no, image_message, max_screen_chars, max_transcript_chars, speech_warning, spread
 
     video = job.video
     coverage = job.coverage()
@@ -411,11 +398,6 @@ def _build_blind_full_review_messages(
     if cut_rec.get("status") == "done" and cut_rec.get("cuts"):
         cut_stamps = "、".join(fine_clock(float(c)) for c in (cut_rec["cuts"] or [])[:30])
         meta.append(f"全片镜头切换时刻（共 {len(cut_rec['cuts'])} 处）：{cut_stamps}")
-
-    speech_lines, speech_note = pick_transcript(job, None, summary=False)
-    speech_text = "\n".join(speech_lines)[:STAGE2_MAX_TRANSCRIPT_CHARS]
-    screen_lines, screen_note = pick_screentext(job, None, summary=False)
-    screen_text = "\n".join(screen_lines)[:STAGE2_MAX_SCREEN_CHARS]
 
     # 1. Chronological full-video keyframes (even spread from 00:00 to end)
     ok_slots = [s for s in job.in_time_order() if s.status == "ok" and job.frame_path(s.index).is_file()]
@@ -439,14 +421,20 @@ def _build_blind_full_review_messages(
                 detail_pairs.append((f"证据池细节 [{ev.evidence_id}] {lbl}", p))
 
     content: list[dict] = [{"type": "text", "text": "\n".join(meta)}]
-    if speech_text:
-        content.append({"type": "text", "text": f"全片完整语音转写（{speech_note}）：\n{speech_text}"})
-    if screen_text:
-        content.append({"type": "text", "text": f"全片画面文字时间轴（{screen_note}）：\n{screen_text}"})
+    timelines = (
+        (job.transcript, "语音转写时间轴", min(STAGE2_MAX_TRANSCRIPT_CHARS, max_transcript_chars())),
+        (job.screentext, "全片画面文字时间轴", min(STAGE2_MAX_SCREEN_CHARS, max_screen_chars())),
+    )
+    for material, title, budget in timelines:
+        lines = [f"[{fine_clock(start)}] {text}" for start, _, text in rows(material)]
+        if lines:
+            sampled = balanced_lines(lines, budget)
+            note = f"共 {len(lines)} 条" if sampled == lines else f"共 {len(lines)} 条，按时间均匀摘取 {len(sampled)} 条"
+            content.append({"type": "text", "text": f"{title}（{note}）：\n" + "\n".join(sampled)})
     content.append({"type": "text", "text": timeline_fact_sheet})
 
     if global_pairs:
-        content.append({"type": "text", "text": f"三、整段视频按时间顺序排列的 {len(global_pairs)} 张全局通览关键帧（从头到尾完整复习）："})
+        content.append({"type": "text", "text": f"三、跨全片按时间顺序抽取的 {len(global_pairs)} 张全局通览关键帧："})
         content.extend(image_message(global_pairs)["content"])
     if detail_pairs:
         content.append({"type": "text", "text": f"四、第一遍针对重点时段采集的 {len(detail_pairs)} 张精细取证画面（慢放/定格/局部放大/运动热力图）："})
@@ -457,6 +445,7 @@ def _build_blind_full_review_messages(
 
     return [
         {"role": "system", "content": BLIND_FULL_REVIEW_SYSTEM_PROMPT},
+        *(history or []),
         {"role": "user", "content": content},
     ], len(global_pairs), len(detail_pairs)
 
@@ -465,6 +454,8 @@ async def _detect_conflict(
     client: ChatClient | OllamaClient,
     question: str,
     state: VideoAgentState,
+    *,
+    history: list[dict] | None = None,
 ) -> dict:
     """Compare Stage 1 impression draft vs Stage 2A holistic review and locate conflict window if they diverge."""
     choice1 = extract_choice(state.stage1_draft_answer)
@@ -497,9 +488,13 @@ async def _detect_conflict(
 
     messages = [
         {"role": "system", "content": CONFLICT_LOCATOR_PROMPT},
+        *(history or []),
         {"role": "user", "content": prompt},
     ]
-    raw, usage = await _complete_once(client, messages, max_tokens=512, force_exact=True)
+    usage = Usage()
+    with exact():
+        async with aclosing(client.stream(messages, usage, max_tokens=512)) as stream:
+            raw = "".join([delta async for delta in stream])
     parsed: dict = {}
     m = JSON_BLOCK_RE.search(raw)
     if m:
@@ -509,7 +504,9 @@ async def _detect_conflict(
             parsed = {}
 
     forced_disagree = bool(choice1 and choice2 and choice1 != choice2)
-    agree = False if forced_disagree else bool(parsed.get("agree", False))
+    agree = False if forced_disagree else parsed.get("agree")
+    if not isinstance(agree, bool):
+        return {"agree": None, "usage": usage}
 
     dur = max(1.0, float(state.video_duration or 10.0))
     try:
@@ -518,7 +515,7 @@ async def _detect_conflict(
     except (TypeError, ValueError):
         a, b = 0.0, 0.0
 
-    if not agree and (b <= a or a < 0 or b > dur + 1.0):
+    if not agree and (not math.isfinite(a) or not math.isfinite(b) or b <= a or a < 0 or b > dur + 1.0):
         a, b = _fallback_conflict_window(state, state.stage1_draft_answer, state.stage2_blind_answer)
     elif not agree:
         a = max(0.0, min(a, dur - 0.5))
@@ -555,30 +552,6 @@ def _is_repetitive_step_note(candidate: str, recent_notes: list[str]) -> bool:
     )
 
 
-def _format_live_step_cot(
-    prev_window: tuple[float, float] | None,
-    round_prose: str,
-    committed_obs: str,
-    impression: str,
-    uncertainties: list[str] | None = None,
-) -> str:
-    """Format a scannable live CoT note streamed into chat as the agent watches step-by-step."""
-    span_tag = f"{clock(prev_window[0])}–{clock(prev_window[1])} " if prev_window else ""
-    prose = round_prose.strip().replace("\n", " ")
-    body = prose or (sanitize_objective_text(committed_obs, limit=180) if committed_obs else "")
-    tag_kind = "边看边想" if prose else "边看边记"
-    if not body and not impression and not uncertainties:
-        return ""
-    parts = []
-    if body:
-        parts.append(f"> **[{span_tag}{tag_kind}]** {body}")
-    if impression:
-        parts.append(f"> **当前印象**：{impression}")
-    if uncertainties:
-        parts.append(f"> **待确认盲点**：{'；'.join(uncertainties[:3])}")
-    return "\n".join(parts) + "\n\n"
-
-
 async def run_active_agent(
     job: FrameJob,
     client: ChatClient | OllamaClient,
@@ -593,7 +566,7 @@ async def run_active_agent(
     framed: list[tuple[float, float]] | None = None,
     images: list | None = None,
     command: str | None = None,
-) -> AsyncIterator[dict]:
+) -> AsyncGenerator[dict, None]:
     """Execute Online Sequential ReAct Perception (+ Offline Holistic Full-Video Review when `mode == 'two_stage'`)."""
     from .run import (
         CONTINUE,
@@ -607,7 +580,10 @@ async def run_active_agent(
         locate_shots,
         located_text,
         max_output,
+        pick_screentext,
+        pick_transcript,
         speech_warning,
+        spread,
         wait_for_material,
     )
 
@@ -616,13 +592,41 @@ async def run_active_agent(
     tool_calls = 0
     model = client.config.model
     output_limit = max_output()
-    live_cot = stream_cot_enabled()
+    live_observations = stream_cot_enabled()
     min_early_dur = early_stop_min_duration()
     is_global_q = requires_full_video_pass(question)
-    streamed_any_cot = False
-
     def tool_ev(call_id: str, kind: str, **payload) -> dict:
         return {"type": f"tool_call.{kind}", "call_id": call_id, **payload}
+
+    def playback_output(call_id, result, *, text=None):
+        stdout = result.text if text is None else text
+        fields = {"stdout": stdout.partition("【POHUR 状态面板】")[0].strip(), "data": result.data,
+                  "exit_code": int(result.error)}
+        if result.error:
+            fields["warning"] = "这一步未取得可用证据，保留已有观察"
+        return tool_ev(call_id, "output", **fields)
+
+    def new_observations(after):
+        if live_observations:
+            for node in state.memory_chain:
+                if node.seq_id <= after or node.source_tool not in {"step_forward", "save_evidence"}:
+                    continue
+                note = sanitize_live_cot(node.observation, TOOL_MARKUP)
+                if note:
+                    observe_id = f"active-observe-{node.seq_id}"
+                    title = f"顺序观看发现 · {fine_clock(node.start_sec)}–{fine_clock(node.end_sec)}"
+                    yield {"type": "assistant.observation.delta", "id": observe_id, "title": title, "delta": note}
+                    yield {"type": "assistant.observation.completed", "id": observe_id, "status": "done"}
+
+    async def collect_model(messages, usage, call_id, chunks, *, tools=None):
+        async with aclosing(stream_with_model_steps(
+            client, messages, usage, call_id=call_id, max_tokens=output_limit, tools=tools,
+        )) as stream:
+            async for item in stream:
+                if isinstance(item, str):
+                    chunks.append(item)
+                else:
+                    yield item
 
     prompt_tokens = completion_tokens = cached_tokens = 0
     usage_complete = {"prompt": True, "completion": True}
@@ -649,6 +653,7 @@ async def run_active_agent(
             "complete": all(usage_complete.values()),
         }
 
+    initial_material = progressive.Material.from_job(job)
     async for event in wait_for_material(job, requested=frames, images=images):
         yield event
 
@@ -701,7 +706,7 @@ async def run_active_agent(
         )
 
     scope_hint = (
-        "问题类型判定：全局统计/顺序/总结类问题（必须完整看至视频结尾，不可中途早停）"
+        "问题类型判定：全局统计/顺序/总结类问题。未取得可用画面的区间尚未核实，报告证据范围内的结论。"
         if is_global_q else
         "问题类型判定：局部/定位类问题（若已通过 save_evidence 保存高置信度直接证据且将 uncertainties 清零为 []，可提前结束观看）"
     )
@@ -754,7 +759,7 @@ async def run_active_agent(
     yield tool_ev(init_cid, "started", tool_name=ALL_TRACE_NAMES["step_forward"])
     yield tool_ev(init_cid, "input", input={"kind": "params", "params": init_args})
     init_res = await active_tools.step_forward(duration=init_dur)
-    yield tool_ev(init_cid, "output", stdout=init_res.text, data=init_res.data, exit_code=1 if init_res.error else 0)
+    yield playback_output(init_cid, init_res)
     yield tool_ev(init_cid, "completed", result_count=init_res.count)
 
     online_messages.append({"role": "user", "content": f"【播放器初始片段】\n{init_res.text}"})
@@ -772,16 +777,18 @@ async def run_active_agent(
     # ==================== Phase 1: Online Sequential ReAct Loop ====================
     auto_advances = 0
     stage1_raw_text = ""
+    stage1_raw_usage = None
     recent_step_notes: list[str] = []
     repeat_streak = 0
     consecutive_no_tool = 0
+    stalled_rounds = 0
 
     for round_idx in range(max_rounds):
         evict_transient_frames(online_messages, transient_visual_turns, state=state, keep_recent=1)
         pct = min(65, 20 + round((state.cursor_sec / max(1.0, vid_dur)) * 42))
         yield {
             "type": "progress.update",
-            "step": f"边看边思考（{clock(state.cursor_sec)} / {clock(vid_dur)}）",
+            "step": f"逐段读取视频（{clock(state.cursor_sec)} / {clock(vid_dur)}）",
             "percent": pct,
         }
         steps += 1
@@ -793,25 +800,30 @@ async def run_active_agent(
             "open_uncertainties": len(state.open_uncertainties),
         }})
 
-        streamed_this_round = False
-        usage = Usage()
-        round_chunks: list[str] = []
-        prev_window_snapshot = state.last_step_window
-        try:
-            async for delta in client.stream(online_messages, usage, max_tokens=output_limit, tools=tool_defs):
-                round_chunks.append(delta)
-            if not round_chunks and not usage.tool_calls and usage.finish_reason is None:
-                raise LLMError("empty", "模型没有返回任何内容，请稍后重试", True)
-        except LLMError as err:
+        for attempt in range(2):
+            usage = Usage()
+            round_chunks: list[str] = []
+            stream_id = m_cid if attempt == 0 else f"{m_cid}-retry"
+            try:
+                async with aclosing(collect_model(online_messages, usage, stream_id, round_chunks, tools=tool_defs)) as events:
+                    async for event in events:
+                        yield event
+                round_text = "".join(round_chunks)
+                if not split_cot_and_answer(round_text)[1] and not usage.tool_calls:
+                    raise LLMError("empty", "模型没有返回可用内容", True)
+            except LLMError as err:
+                add_usage(usage.prompt_tokens, usage.completion_tokens, usage.cached_tokens)
+                if err.retryable and err.code != "rate_limited" and attempt == 0:
+                    yield {"type": "progress.update", "step": "模型响应中断，重试当前观看步骤", "percent": pct}
+                    continue
+                yield tool_ev(m_cid, "output", stderr=err.message, exit_code=1)
+                yield tool_ev(m_cid, "completed", result_count=0)
+                yield {"type": "run.error", "code": err.code, "message": err.message,
+                       "retryable": err.retryable, "model": model, "usage": total_usage()}
+                return
             add_usage(usage.prompt_tokens, usage.completion_tokens, usage.cached_tokens)
-            yield tool_ev(m_cid, "output", stderr=err.message, exit_code=1)
-            yield tool_ev(m_cid, "completed", result_count=0)
-            yield {"type": "run.error", "code": err.code, "message": err.message,
-                   "retryable": err.retryable, "model": model, "usage": total_usage()}
-            return
+            break
 
-        add_usage(usage.prompt_tokens, usage.completion_tokens, usage.cached_tokens)
-        round_text = "".join(round_chunks)
         asked = usage.tool_calls
         yield tool_ev(
             m_cid,
@@ -821,6 +833,7 @@ async def run_active_agent(
                 + (f"请求工具：{'、'.join(c.name for c in asked)}" if asked else f"finish_reason={usage.finish_reason}")
             ),
             exit_code=0,
+            **({"warning": "重试后恢复观看"} if attempt else {}),
         )
         yield tool_ev(m_cid, "completed", result_count=len(asked))
 
@@ -830,14 +843,9 @@ async def run_active_agent(
             if not state.finished_watching and can_stop:
                 state.early_stopped = True
                 state.early_stop_reason = stop_reason
-                if state.last_step_window is not None and not state.has_distilled_record_for(*state.last_step_window):
-                    pa, pb = state.last_step_window
-                    state.append_memory(pa, pb, round_text[:220] or "局部问题已取证确认", confidence=0.85, source_tool="early_stop")
-                    state.last_step_window = None
-                if live_cot:
-                    yield {"type": "assistant.message.delta", "delta": f"> **[POHUR 置信早停]** {stop_reason}\n\n"}
-                    streamed_any_cot = True
+                yield {"type": "progress.update", "step": "已取得局部问题所需证据", "percent": pct}
                 stage1_raw_text = round_text
+                stage1_raw_usage = usage
                 break
 
             if not state.finished_watching and auto_advances < max_auto_advances:
@@ -849,11 +857,6 @@ async def run_active_agent(
                 elif safe_no_tool:
                     repeat_streak = 0
                     recent_step_notes.append(safe_no_tool)
-                    if live_cot and "【初版结论】" not in round_text:
-                        note = _format_live_step_cot(prev_window_snapshot, safe_no_tool, "", "")
-                        if note:
-                            yield {"type": "assistant.message.delta", "delta": note}
-                            streamed_any_cot = True
 
                 # Circuit breaker: stop baby-stepping if model repeats observations or refuses tool calls twice
                 if repeat_streak >= MAX_CONSECUTIVE_REPEATS or consecutive_no_tool >= MAX_CONSECUTIVE_NO_TOOL:
@@ -867,7 +870,7 @@ async def run_active_agent(
                         "start_sec": a_tail, "to_sec": vid_dur, "reason": ff_reason,
                     }})
                     ff_res = await active_tools.fast_forward(to_sec=vid_dur, reason=ff_reason)
-                    yield tool_ev(ff_cid, "output", stdout=ff_res.text, data=ff_res.data, exit_code=1 if ff_res.error else 0)
+                    yield playback_output(ff_cid, ff_res)
                     yield tool_ev(ff_cid, "completed", result_count=ff_res.count)
                     online_messages.append({"role": "user", "content": f"【循环熔断自动通览】\n{ff_res.text}"})
                     stage1_raw_text = ""
@@ -890,11 +893,8 @@ async def run_active_agent(
                 }
                 yield tool_ev(f_cid, "started", tool_name=ALL_TRACE_NAMES["step_forward"])
                 yield tool_ev(f_cid, "input", input={"kind": "params", "params": f_params})
-                f_res = await active_tools.step_forward(
-                    duration=step_d,
-                    observation=(round_text[:200] if (round_text.strip() and not is_rep_nt) else "继续向后顺序观看"),
-                )
-                yield tool_ev(f_cid, "output", stdout=f_res.text, data=f_res.data, exit_code=1 if f_res.error else 0)
+                f_res = await active_tools.step_forward(duration=step_d)
+                yield playback_output(f_cid, f_res)
                 yield tool_ev(f_cid, "completed", result_count=f_res.count)
                 online_messages.append({
                     "role": "user",
@@ -915,21 +915,16 @@ async def run_active_agent(
                     ))
                 continue
 
-            if state.last_step_window is not None and not state.has_distilled_record_for(*state.last_step_window):
-                prev_a, prev_b = state.last_step_window
-                state.append_memory(prev_a, prev_b, round_text[:220] or "完成结尾段观看", confidence=0.8, source_tool="wrapup")
-                state.last_step_window = None
-            stage1_raw_text = round_text
+            stage1_raw_text = round_text if state.finished_watching else ""
+            stage1_raw_usage = usage
             break
 
         consecutive_no_tool = 0
-        safe_prose = sanitize_live_cot(round_text, TOOL_MARKUP) if round_text.strip() else ""
-        raw_obs_arg = next(
+        candidate_note = next(
             (str((c.arguments or {}).get("observation") or "")
              for c in asked if c.name in ("step_forward", "fast_forward") and (c.arguments or {}).get("observation")),
             "",
         )
-        candidate_note = safe_prose or raw_obs_arg
         is_rep_turn = _is_repetitive_step_note(candidate_note, recent_step_notes)
         if is_rep_turn:
             repeat_streak += 1
@@ -937,20 +932,13 @@ async def run_active_agent(
             repeat_streak = 0
             if normalize_observation_fingerprint(candidate_note):
                 recent_step_notes.append(candidate_note)
-            if live_cot and safe_prose:
-                note = _format_live_step_cot(prev_window_snapshot, safe_prose, "", "")
-                if note:
-                    yield {"type": "assistant.message.delta", "delta": note}
-                    streamed_this_round = True
-                    streamed_any_cot = True
 
         online_messages.append(assistant_message("" if is_rep_turn else round_text, asked, usage.reasoning))
         batch_images: list[tuple[str, Path]] = []
         batch_labels: list[str] = []
         batch_spans: list[tuple[float, float, str]] = []
-        committed_obs_this_turn = ""
-        impression_updated_this_turn = ""
-        uncertainties_updated_this_turn: list[str] = []
+        cursor_before = state.cursor_sec
+        useful_result = False
 
         for call in asked:
             tool_calls += 1
@@ -962,13 +950,22 @@ async def run_active_agent(
                 exec_args.pop("observation", None)
             if call.name == "step_forward":
                 t_args.setdefault("start_sec", round(state.cursor_sec, 2))
-                est_end = min(vid_dur, state.cursor_sec + float(t_args.get("duration") or default_step_duration(vid_dur)))
+                duration = default_step_duration(vid_dur)
+                try:
+                    duration = float(t_args.get("duration") or duration)
+                except (TypeError, ValueError):
+                    pass  # The playback tool uses its default when the requested duration is invalid.
+                est_end = min(vid_dur, state.cursor_sec + duration)
                 t_args.setdefault("end_sec", round(est_end, 2))
             elif call.name == "fast_forward":
                 t_args.setdefault("start_sec", round(state.cursor_sec, 2))
             yield tool_ev(tid, "started", tool_name=ALL_TRACE_NAMES.get(call.name, call.name))
-            yield tool_ev(tid, "input", input={"kind": "params", "params": t_args})
+            visible_args = {key: val for key, val in t_args.items()
+                            if key not in {"observation", "note", "impression", "uncertainties", "remaining_uncertainties"}}
+            yield tool_ev(tid, "input", input={"kind": "params", "params": visible_args})
+            memory_count = len(state.memory_chain)
             res = await active_tools.run(call.name, exec_args)
+            useful_result |= not res.error and bool(res.count)
 
             # If POHUR early-stop just became satisfied after `save_evidence` / `step_forward`, inform the agent
             post_can_stop, post_stop_why = state.can_early_stop(question, min_duration=min_early_dur)
@@ -981,8 +978,10 @@ async def run_active_agent(
                     "请只记录当前新片段中新出现的画面/字幕信息；若该章节画面静止未变，请直接调用 fast_forward 跳至下一章节/切镜点，或调用 scout_timeline 探路。"
                 )
 
-            yield tool_ev(tid, "output", stdout=tool_reply_text, data=res.data, exit_code=1 if res.error else 0)
+            yield playback_output(tid, res, text=tool_reply_text)
             yield tool_ev(tid, "completed", result_count=res.count)
+            for event in new_observations(memory_count):
+                yield event
             online_messages.append(tool_message(call, tool_reply_text))
             if res.images:
                 batch_images.extend(res.images)
@@ -991,29 +990,6 @@ async def run_active_agent(
                 d_end = float((res.data or {}).get("end", d_start))
                 t_kind = "step" if call.name in ("step_forward", "fast_forward") else "inspect"
                 batch_spans.append((d_start, max(d_start, d_end), t_kind))
-            if call.name in ("step_forward", "fast_forward") and not is_rep_turn:
-                committed_obs_this_turn = str((res.data or {}).get("committed_observation") or "")
-                if t_args.get("impression"):
-                    impression_updated_this_turn = state.global_impression
-            if "uncertainties" in t_args or "remaining_uncertainties" in t_args or "resolved_uncertainty" in t_args:
-                uncertainties_updated_this_turn = list(state.open_uncertainties)
-
-        if live_cot and not is_rep_turn and not streamed_this_round and (
-            committed_obs_this_turn or impression_updated_this_turn or uncertainties_updated_this_turn
-        ):
-            fallback_cot = _format_live_step_cot(
-                prev_window_snapshot, "", committed_obs_this_turn, impression_updated_this_turn, uncertainties_updated_this_turn
-            )
-            if fallback_cot:
-                yield {"type": "assistant.message.delta", "delta": fallback_cot}
-                streamed_any_cot = True
-        elif live_cot and not is_rep_turn and streamed_this_round and (impression_updated_this_turn or uncertainties_updated_this_turn):
-            extra_lines = []
-            if impression_updated_this_turn:
-                extra_lines.append(f"> **当前印象**：{impression_updated_this_turn}")
-            if uncertainties_updated_this_turn:
-                extra_lines.append(f"> **待确认盲点**：{'；'.join(uncertainties_updated_this_turn[:3])}")
-            yield {"type": "assistant.message.delta", "delta": "\n".join(extra_lines) + "\n\n"}
 
         if batch_images:
             online_messages.append(image_message(batch_images))
@@ -1042,7 +1018,7 @@ async def run_active_agent(
                     "start_sec": a_tail, "to_sec": vid_dur, "reason": ff_reason,
                 }})
                 ff_res = await active_tools.fast_forward(to_sec=vid_dur, reason=ff_reason)
-                yield tool_ev(ff_cid, "output", stdout=ff_res.text, data=ff_res.data, exit_code=1 if ff_res.error else 0)
+                yield playback_output(ff_cid, ff_res)
                 yield tool_ev(ff_cid, "completed", result_count=ff_res.count)
                 online_messages.append({"role": "user", "content": f"【循环熔断自动通览】\n{ff_res.text}"})
             stage1_raw_text = ""
@@ -1063,7 +1039,7 @@ async def run_active_agent(
                 "duration": step_d, "start_sec": a_next, "end_sec": b_next, "reason": "连续局部查看后自动推进游标",
             }})
             f_res = await active_tools.step_forward(duration=step_d)
-            yield tool_ev(f_cid, "output", stdout=f_res.text, data=f_res.data, exit_code=1 if f_res.error else 0)
+            yield playback_output(f_cid, f_res)
             yield tool_ev(f_cid, "completed", result_count=f_res.count)
             online_messages.append({"role": "user", "content": f"【自动推进游标】\n{f_res.text}"})
             if f_res.images:
@@ -1077,69 +1053,127 @@ async def run_active_agent(
                     distilled=False,
                 ))
 
+        if useful_result or state.cursor_sec > cursor_before:
+            stalled_rounds = 0
+        else:
+            stalled_rounds += 1
+            if stalled_rounds >= 2:
+                yield {"type": "progress.update", "step": "连续补看未取得新证据，开始核对已有材料", "percent": pct}
+                break
+
     # ==================== Stage 1: Impression Draft Conclusion ====================
     evict_transient_frames(online_messages, transient_visual_turns, state=state, keep_recent=1)
 
-    if mode == "sequential":
-        yield {"type": "progress.update", "step": "基于完整印象生成结论", "percent": 85}
-        header = "## 最终结论\n\n" if streamed_any_cot else ""
-        if stage1_raw_text and not TOOL_MARKUP.search(stage1_raw_text):
-            cot, clean_ans = split_cot_and_answer(stage1_raw_text)
-            state.stage1_reasoning, state.stage1_draft_answer = cot, clean_ans
-            state.final_answer = clean_ans
-            if live_cot and cot:
-                safe_cot = sanitize_live_cot(cot, TOOL_MARKUP)
-                if safe_cot:
-                    yield {"type": "assistant.message.delta", "delta": f"> **[收尾推导]** {safe_cot}\n\n"}
-                    header = "## 最终结论\n\n"
-            yield {"type": "assistant.message.delta", "delta": header + clean_ans}
-        else:
-            online_messages.append({"role": "user", "content": STAGE1_WRAPUP_PROMPT})
-            steps += 1
-            s1_usage = Usage()
-            buf: list[str] = []
-            try:
-                async for delta in client.stream(online_messages, s1_usage, max_tokens=output_limit, tools=None):
-                    buf.append(delta)
-            except LLMError as err:
-                add_usage(s1_usage.prompt_tokens, s1_usage.completion_tokens, s1_usage.cached_tokens)
-                yield {"type": "run.error", "code": err.code, "message": err.message,
-                       "retryable": err.retryable, "model": model, "usage": total_usage()}
-                return
+    two_stage = mode == "two_stage"
+    if progressive.Material.from_job(job).waiting:
+        reading = progressive.Reading()
+        async with aclosing(progressive.read_video(
+            job, client, reading, lambda _: None, base_tools, image_message, [],
+        )) as events:
+            async for event in events:
+                yield event
+        steps += reading.steps
+        if reading.remaining:
+            yield {"type": "run.error", "code": "material_stalled", "retryable": True, "model": model,
+                   "message": "、".join(reading.remaining) + "长时间未更新，已保留阶段发现。素材处理完成后可以重新生成。",
+                   "usage": total_usage()}
+            return
+
+    if initial_material.waiting and not two_stage:
+        from .response_plan import balanced_lines
+
+        final_material = progressive.Material.from_job(job)
+        parts = []
+        if final_material.speech > initial_material.speech:
+            speech, note = pick_transcript(job, None, summary=True)
+            parts.append({"type": "text", "text": f"已到齐的语音转写（{note}）：\n"
+                          + "\n".join(balanced_lines(speech, 3000))})
+        if final_material.screen > initial_material.screen:
+            captions, note = pick_screentext(job, None, summary=True)
+            parts.append({"type": "text", "text": f"补读的画面文字（{note}）：\n"
+                          + "\n".join(balanced_lines(captions, 1200))})
+        if final_material.frames > initial_material.frames:
+            slots = [s for s in job.in_time_order() if s.status == "ok" and job.frame_path(s.index).is_file()]
+            if slots:
+                pairs = [(f"补读关键帧 · {fine_clock(s.time)}", job.frame_path(s.index)) for s in spread(slots, 6)]
+                parts.extend(image_message(pairs)["content"])
+        if parts:
+            online_messages.append({"role": "user", "content": parts})
+            stage1_raw_text = ""
+
+    incomplete_visual_pass = is_global_q and vid_dur > 0 and not any(
+        start <= 0.5 and end >= vid_dur - 0.5 for start, end in state.seen_spans
+    )
+    if incomplete_visual_pass or (not state.finished_watching and not state.early_stopped):
+        online_messages.append({"role": "user", "content": (
+            f"可用取证轮次已结束，播放游标为 {fine_clock(state.cursor_sec)} / {fine_clock(vid_dur)}。"
+            "总结需明确哪些时间区间尚未核实，避免把游标位置当作画面覆盖。"
+        )})
+    label = "汇总第一遍逐步观看证据" if two_stage else "根据已读视频证据生成总结"
+    yield {"type": "progress.update", "step": label, "percent": 70 if two_stage else 85}
+    if two_stage:
+        yield tool_ev("stage1", "started", tool_name="review.stage1_draft")
+        yield tool_ev("stage1", "input", input={"kind": "params", "params": {
+            "memory_nodes": len(state.memory_chain),
+            "evidence_items": len(state.evidence_pool),
+            "early_stopped": state.early_stopped,
+        }})
+
+    s1_usage = stage1_raw_usage if stage1_raw_text else None
+    s1_summary, s1_ans = split_cot_and_answer(stage1_raw_text)
+    if not s1_ans or TOOL_MARKUP.search(s1_ans):
+        online_messages.append({"role": "user", "content": STAGE1_WRAPUP_PROMPT})
+        steps += 1
+        s1_usage, chunks = Usage(), []
+        try:
+            with exact():
+                async with aclosing(collect_model(online_messages, s1_usage, "stage1", chunks)) as events:
+                    async for event in events:
+                        yield event
+            s1_summary, s1_ans = split_cot_and_answer("".join(chunks))
+            if not s1_ans:
+                raise LLMError("empty", "模型未生成可用总结，已保留阶段观察", True)
+            if TOOL_MARKUP.search(s1_ans):
+                s1_ans = LEAKED
+        except LLMError as err:
             add_usage(s1_usage.prompt_tokens, s1_usage.completion_tokens, s1_usage.cached_tokens)
-            raw_s1 = "".join(buf)
-            if TOOL_MARKUP.search(raw_s1):
-                raw_s1 = LEAKED
-            cot, clean_ans = split_cot_and_answer(raw_s1)
-            state.stage1_reasoning, state.stage1_draft_answer = cot, clean_ans
-            state.final_answer = clean_ans
-            if live_cot and cot:
-                safe_cot = sanitize_live_cot(cot, TOOL_MARKUP)
-                if safe_cot:
-                    yield {"type": "assistant.message.delta", "delta": f"> **[收尾推导]** {safe_cot}\n\n"}
-                    header = "## 最终结论\n\n"
-            yield {"type": "assistant.message.delta", "delta": header + clean_ans}
+            if two_stage:
+                yield tool_ev("stage1", "output", stderr=err.message, exit_code=1)
+                yield tool_ev("stage1", "completed", result_count=0)
+            yield {"type": "run.error", "code": err.code, "message": err.message,
+                   "retryable": err.retryable, "model": model, "usage": total_usage()}
+            return
+        add_usage(s1_usage.prompt_tokens, s1_usage.completion_tokens, s1_usage.cached_tokens)
 
-            for _ in range(CONTINUATIONS):
-                if s1_usage.finish_reason != "length" or not buf:
-                    break
-                online_messages.append({"role": "assistant", "content": "".join(buf)})
-                online_messages.append({"role": "user", "content": CONTINUE})
-                s1_usage, buf = Usage(), []
-                try:
-                    async for delta in client.stream(online_messages, s1_usage, max_tokens=output_limit):
-                        buf.append(delta)
-                        state.final_answer += delta
-                        yield {"type": "assistant.message.delta", "delta": delta}
-                except LLMError:
-                    add_usage(s1_usage.prompt_tokens, s1_usage.completion_tokens, s1_usage.cached_tokens)
-                    break
+    state.stage1_reasoning = s1_summary
+    state.stage1_draft_answer = s1_ans
+    if not two_stage:
+        coverage_note = "部分时段的画面尚未核实。以下回答基于已经取得的证据。\n\n" if incomplete_visual_pass else ""
+        state.final_answer = coverage_note + s1_ans
+        yield {"type": "assistant.message.delta", "delta": state.final_answer}
+        previous = s1_ans
+        for index in range(CONTINUATIONS):
+            if s1_usage is None or s1_usage.finish_reason != "length" or not previous:
+                break
+            online_messages.append({"role": "assistant", "content": previous})
+            online_messages.append({"role": "user", "content": CONTINUE})
+            s1_usage, chunks = Usage(), []
+            try:
+                async with aclosing(collect_model(online_messages, s1_usage, f"stage1-continue-{index}", chunks)) as events:
+                    async for event in events:
+                        yield event
+            except LLMError:
                 add_usage(s1_usage.prompt_tokens, s1_usage.completion_tokens, s1_usage.cached_tokens)
-
+                break
+            add_usage(s1_usage.prompt_tokens, s1_usage.completion_tokens, s1_usage.cached_tokens)
+            _, previous = split_cot_and_answer("".join(chunks))
+            if previous and not TOOL_MARKUP.search(previous):
+                state.final_answer += previous
+                yield {"type": "assistant.message.delta", "delta": previous}
+            else:
+                break
         totals = total_usage()
-        shown_p = totals["prompt"] if totals["prompt"] is not None else prompt_tokens
-        shown_c = totals["completion"] if totals["completion"] is not None else completion_tokens
-        stop_tag = "（POHUR 早停）" if state.early_stopped else ""
+        stop_tag = "（局部证据足够）" if state.early_stopped else ""
         yield {
             "type": "run.completed",
             "steps": steps,
@@ -1149,61 +1183,21 @@ async def run_active_agent(
             "tool_calls": tool_calls,
             "agent_state": state.as_summary_dict(),
             "summary": (
-                f"顺序增量观看 {len(state.memory_chain)} 段{stop_tag} · 证据池 {len(state.evidence_pool)} 条"
-                f" · 调用工具 {tool_calls} 次 · {model} · 输入 {shown_p} · 输出 {shown_c} tokens"
+                f"顺序观看 {len(state.memory_chain)} 条观察{stop_tag} · 证据池 {len(state.evidence_pool)} 条"
+                f" · 调用工具 {tool_calls} 次 · {model}"
             ),
         }
         return
 
-    # In `two_stage` mode: finalize Stage 1 impression draft & emit trace card
-    yield {"type": "progress.update", "step": "汇总第一遍逐步观看印象（Stage 1）", "percent": 70}
     steps += 1
-    yield tool_ev("stage1", "started", tool_name="review.stage1_draft")
-    yield tool_ev("stage1", "input", input={"kind": "params", "params": {
-        "memory_nodes": len(state.memory_chain),
-        "evidence_items": len(state.evidence_pool),
-        "early_stopped": state.early_stopped,
-        "impression": state.global_impression[:120],
-    }})
-    if not stage1_raw_text or TOOL_MARKUP.search(stage1_raw_text):
-        online_messages.append({"role": "user", "content": STAGE1_WRAPUP_PROMPT})
-        try:
-            stage1_raw_text, s1_u = await _complete_once(client, online_messages, max_tokens=output_limit, force_exact=True)
-            add_usage(s1_u.prompt_tokens, s1_u.completion_tokens, s1_u.cached_tokens)
-        except LLMError as err:
-            yield tool_ev("stage1", "output", stderr=err.message, exit_code=1)
-            yield tool_ev("stage1", "completed", result_count=0)
-            yield {"type": "run.error", "code": err.code, "message": err.message,
-                   "retryable": err.retryable, "model": model, "usage": total_usage()}
-            return
-
-    if state.last_step_window is not None and not state.memory_chain:
-        pa, pb = state.last_step_window
-        state.append_memory(pa, pb, stage1_raw_text[:220] or "全程顺序观看记录", confidence=0.75)
-
-    s1_cot, s1_ans = split_cot_and_answer(stage1_raw_text)
-    state.stage1_reasoning = s1_cot
-    state.stage1_draft_answer = s1_ans
-    if live_cot and s1_cot:
-        safe_s1_cot = sanitize_live_cot(s1_cot, TOOL_MARKUP)
-        if safe_s1_cot:
-            yield {"type": "assistant.message.delta", "delta": f"> **[第一遍印象串联]** {safe_s1_cot}\n\n"}
-            streamed_any_cot = True
-
-    yield tool_ev(
-        "stage1",
-        "output",
-        stdout=(f"【思考链】{s1_cot[:400]}\n" if s1_cot else "") + f"【初版印象结论】\n{s1_ans[:800]}",
-        data={"choice": extract_choice(s1_ans), "impression": state.global_impression, "early_stopped": state.early_stopped},
-        exit_code=0,
-    )
+    yield tool_ev("stage1", "output", stdout="已汇总第一遍的阶段观察与证据", exit_code=0)
     yield tool_ev("stage1", "completed", result_count=1)
 
     # ==================== Stage 2A: Holistic Full-Video Blind Review ====================
     yield {"type": "progress.update", "step": "结合全片顺序关键帧与证据池完整复习（Stage 2A）", "percent": 80}
     steps += 1
     blind_messages, global_img_n, detail_img_n = _build_blind_full_review_messages(
-        job, state, question, attachments=attachments
+        job, state, question, attachments=attachments, history=past
     )
     yield tool_ev("stage2a", "started", tool_name="review.stage2a_blind")
     yield tool_ev("stage2a", "input", input={"kind": "params", "params": {
@@ -1212,15 +1206,22 @@ async def run_active_agent(
         "evidence_images": detail_img_n,
         "memory_nodes": len(state.memory_chain),
     }})
+    s2_u, stage2_chunks = Usage(), []
     try:
-        stage2_raw, s2_u = await _complete_once(client, blind_messages, max_tokens=output_limit, force_exact=True)
-        add_usage(s2_u.prompt_tokens, s2_u.completion_tokens, s2_u.cached_tokens)
+        with exact():
+            async with aclosing(collect_model(blind_messages, s2_u, "stage2a", stage2_chunks)) as events:
+                async for event in events:
+                    yield event
+        s2_summary, s2_ans = split_cot_and_answer("".join(stage2_chunks))
+        if not s2_ans or TOOL_MARKUP.search(s2_ans):
+            raise LLMError("empty", "复核模型未返回可用总结", True)
     except LLMError as err:
-        yield tool_ev("stage2a", "output", stderr=err.message, exit_code=1)
+        add_usage(s2_u.prompt_tokens, s2_u.completion_tokens, s2_u.cached_tokens)
+        yield tool_ev("stage2a", "output", stderr=err.message, exit_code=1,
+                      warning="全片复核未完成，使用第一遍的观察结果")
         yield tool_ev("stage2a", "completed", result_count=0)
         state.final_answer = state.stage1_draft_answer
-        header = "## 最终结论\n\n" if streamed_any_cot else ""
-        yield {"type": "assistant.message.delta", "delta": header + state.final_answer}
+        yield {"type": "assistant.message.delta", "delta": state.final_answer}
         yield {
             "type": "run.completed",
             "steps": steps,
@@ -1233,14 +1234,14 @@ async def run_active_agent(
         }
         return
 
-    s2_cot, s2_ans = split_cot_and_answer(stage2_raw)
-    state.stage2_blind_reasoning = s2_cot
+    add_usage(s2_u.prompt_tokens, s2_u.completion_tokens, s2_u.cached_tokens)
+    state.stage2_blind_reasoning = s2_summary
     state.stage2_blind_answer = s2_ans
     yield tool_ev(
         "stage2a",
         "output",
-        stdout=(f"【全片复习思考链】{s2_cot[:400]}\n" if s2_cot else "") + f"【完整复习结论】\n{s2_ans[:800]}",
-        data={"choice": extract_choice(s2_ans), "global_frames": global_img_n, "evidence_images": detail_img_n},
+        stdout="已逐段核对全片代表帧与可用语音证据",
+        data={"global_frames": global_img_n, "evidence_images": detail_img_n},
         exit_code=0,
     )
     yield tool_ev("stage2a", "completed", result_count=1)
@@ -1250,30 +1251,35 @@ async def run_active_agent(
     steps += 1
     yield tool_ev("stage2b", "started", tool_name="review.stage2b_arbitrate")
     yield tool_ev("stage2b", "input", input={"kind": "params", "params": {
-        "stage1_choice": extract_choice(state.stage1_draft_answer),
-        "stage2a_choice": extract_choice(state.stage2_blind_answer),
+        "phases": "顺序取证、全片复核",
     }})
     try:
-        diff = await _detect_conflict(client, question, state)
+        diff = await _detect_conflict(client, question, state, history=past)
         if diff.get("usage"):
             u_diff: Usage = diff["usage"]
             add_usage(u_diff.prompt_tokens, u_diff.completion_tokens, u_diff.cached_tokens)
     except LLMError:
-        diff = {"agree": True, "reason": "差异检测超时，采用双阶段共识输出"}
+        c1 = extract_choice(state.stage1_draft_answer)
+        c2 = extract_choice(state.stage2_blind_answer)
+        if c1 and c2 and c1 != c2:
+            a, b = _fallback_conflict_window(state, state.stage1_draft_answer, state.stage2_blind_answer)
+            diff = {"agree": False, "start_sec": a, "end_sec": b, "tool": "rewind_and_slowmo",
+                    "calib_mode": "auto", "reason": "两遍得出不同结论，按已有证据定位复核区间"}
+        else:
+            diff = {"agree": None}
 
-    state.stages_agreed = bool(diff["agree"])
-    if state.stages_agreed:
-        yield tool_ev("stage2b", "output", stdout=f"两次兜底对照一致：{diff['reason']}", data={"agree": True}, exit_code=0)
-        yield tool_ev("stage2b", "completed", result_count=1)
+    state.stages_agreed = diff["agree"]
+    if state.stages_agreed is not False:
+        compared = state.stages_agreed is True
+        note = "两遍证据复核的核心结论一致" if compared else "差异对照未完成，保留全片复核结果"
+        yield tool_ev("stage2b", "output", stdout=note, data={"agree": state.stages_agreed},
+                      exit_code=int(not compared), **({"warning": note} if not compared else {}))
+        yield tool_ev("stage2b", "completed", result_count=int(compared))
         c1, c2 = extract_choice(state.stage1_draft_answer), extract_choice(state.stage2_blind_answer)
         chosen_ans = state.stage2_blind_answer if (state.stage2_blind_answer and (c2 or not c1)) else state.stage1_draft_answer
         state.final_answer = chosen_ans
-        if live_cot:
-            yield {"type": "assistant.message.delta", "delta": "> **[复盘对照]** 第一遍逐步观看印象与第二遍全片完整复习结论一致。\n\n"}
-            streamed_any_cot = True
-        header = "## 最终结论\n\n" if streamed_any_cot else ""
         yield {"type": "progress.update", "step": "输出最终核验结论", "percent": 95}
-        yield {"type": "assistant.message.delta", "delta": header + chosen_ans}
+        yield {"type": "assistant.message.delta", "delta": chosen_ans}
     else:
         c_start, c_end = float(diff["start_sec"]), float(diff["end_sec"])
         state.conflict_window = (c_start, c_end)
@@ -1284,20 +1290,13 @@ async def run_active_agent(
             "stage2b",
             "output",
             stdout=(
-                f"检测到两次总结存在分歧：{state.conflict_reason}\n"
+                "检测到两次总结存在分歧。\n"
                 f"定位冲突区间：{fine_clock(c_start)}–{fine_clock(c_end)}，强制触发定点复核（{rec_tool}）"
             ),
-            data={"agree": False, "conflict_window": [c_start, c_end], "tool": rec_tool, "reason": state.conflict_reason},
+            data={"agree": False, "conflict_window": [c_start, c_end], "tool": rec_tool},
             exit_code=0,
         )
         yield tool_ev("stage2b", "completed", result_count=1)
-
-        if live_cot:
-            yield {
-                "type": "assistant.message.delta",
-                "delta": f"> **[复盘对照]** 逐步印象与全片复习在 `{clock(c_start)}–{clock(c_end)}` 存在细节分歧，正在对该区间做定点复核……\n\n",
-            }
-            streamed_any_cot = True
 
         yield {"type": "progress.update", "step": f"定点复核冲突区间 {clock(c_start)}–{clock(c_end)}", "percent": 92}
         tie_state = VideoAgentState(video_id=job.id, video_duration=vid_dur, cursor_sec=vid_dur, watched_until_sec=vid_dur)
@@ -1314,21 +1313,21 @@ async def run_active_agent(
             yield tool_ev(tcid, "started", tool_name=ALL_TRACE_NAMES["run_perception_calibration"])
             yield tool_ev(tcid, "input", input={"kind": "params", "params": t_params})
             cal_res = await tie_tools.run_perception_calibration(start_sec=c_start, end_sec=c_end, mode=calib_mode)
-            yield tool_ev(tcid, "output", stdout=cal_res.text, data=cal_res.data, exit_code=1 if cal_res.error else 0)
+            yield playback_output(tcid, cal_res)
             yield tool_ev(tcid, "completed", result_count=cal_res.count)
             tie_texts.append(cal_res.text)
             tie_images.extend(cal_res.images)
 
-        if rec_tool == "pause_at":
+        elif rec_tool == "pause_at":
             mid_t = round((c_start + c_end) / 2.0, 2)
             tool_calls += 1
             steps += 1
             tcid = f"tool{tool_calls}"
-            t_params = {"timestamp": mid_t, "run_ocr": True, "reason": "Stage 2B 冲突定格高清复核"}
+            t_params = {"timestamp": mid_t, "reason": "定格高清复核"}
             yield tool_ev(tcid, "started", tool_name=ALL_TRACE_NAMES["pause_at"])
             yield tool_ev(tcid, "input", input={"kind": "params", "params": t_params})
-            p_res = await tie_tools.pause_at(timestamp=mid_t, run_ocr=True)
-            yield tool_ev(tcid, "output", stdout=p_res.text, data=p_res.data, exit_code=1 if p_res.error else 0)
+            p_res = await tie_tools.pause_at(timestamp=mid_t)
+            yield playback_output(tcid, p_res)
             yield tool_ev(tcid, "completed", result_count=p_res.count)
             tie_texts.append(p_res.text)
             tie_images.extend(p_res.images)
@@ -1341,7 +1340,7 @@ async def run_active_agent(
             yield tool_ev(tcid, "started", tool_name=ALL_TRACE_NAMES["crop_and_zoom"])
             yield tool_ev(tcid, "input", input={"kind": "params", "params": t_params})
             z_res = await tie_tools.crop_and_zoom(timestamp=mid_t, bbox=diff["bbox"])
-            yield tool_ev(tcid, "output", stdout=z_res.text, data=z_res.data, exit_code=1 if z_res.error else 0)
+            yield playback_output(tcid, z_res)
             yield tool_ev(tcid, "completed", result_count=z_res.count)
             tie_texts.append(z_res.text)
             tie_images.extend(z_res.images)
@@ -1353,7 +1352,7 @@ async def run_active_agent(
             yield tool_ev(tcid, "started", tool_name=ALL_TRACE_NAMES["rewind_and_slowmo"])
             yield tool_ev(tcid, "input", input={"kind": "params", "params": t_params})
             sl_res = await tie_tools.rewind_and_slowmo(start_sec=c_start, end_sec=c_end, fps=10.0)
-            yield tool_ev(tcid, "output", stdout=sl_res.text, data=sl_res.data, exit_code=1 if sl_res.error else 0)
+            yield playback_output(tcid, sl_res)
             yield tool_ev(tcid, "completed", result_count=sl_res.count)
             tie_texts.append(sl_res.text)
             tie_images.extend(sl_res.images[:12])
@@ -1376,27 +1375,26 @@ async def run_active_agent(
 
         arb_messages = [
             {"role": "system", "content": ARBITRATOR_SYSTEM_PROMPT},
+            *past,
             {"role": "user", "content": arb_content},
         ]
         yield {"type": "progress.update", "step": "基于定点复核证据生成终局裁决", "percent": 96}
-        if streamed_any_cot:
-            yield {"type": "assistant.message.delta", "delta": "## 最终结论\n\n"}
         arb_usage = Usage()
         arb_chunks: list[str] = []
         try:
             with exact():
-                async for delta in client.stream(arb_messages, arb_usage, max_tokens=output_limit, tools=None):
-                    arb_chunks.append(delta)
-                    yield {"type": "assistant.message.delta", "delta": delta}
+                async with aclosing(collect_model(arb_messages, arb_usage, "arbitrate", arb_chunks)) as events:
+                    async for event in events:
+                        yield event
         except LLMError:
-            add_usage(arb_usage.prompt_tokens, arb_usage.completion_tokens, arb_usage.cached_tokens)
-            if not arb_chunks:
-                fallback_ans = state.stage2_blind_answer or state.stage1_draft_answer
-                arb_chunks.append(fallback_ans)
-                yield {"type": "assistant.message.delta", "delta": fallback_ans}
-        else:
-            add_usage(arb_usage.prompt_tokens, arb_usage.completion_tokens, arb_usage.cached_tokens)
-        state.final_answer = "".join(arb_chunks)
+            arb_chunks.clear()
+        add_usage(arb_usage.prompt_tokens, arb_usage.completion_tokens, arb_usage.cached_tokens)
+        _, arb_answer = split_cot_and_answer("".join(arb_chunks))
+        if not arb_answer or TOOL_MARKUP.search(arb_answer):
+            yield {"type": "progress.update", "step": "定点复核总结未完成，保留全片复核结果", "percent": 98}
+            arb_answer = state.stage2_blind_answer or state.stage1_draft_answer
+        state.final_answer = arb_answer
+        yield {"type": "assistant.message.delta", "delta": arb_answer}
 
     totals = total_usage()
     shown_p = totals["prompt"] if totals["prompt"] is not None else prompt_tokens
@@ -1407,7 +1405,7 @@ async def run_active_agent(
     elif state.conflict_window:
         verdict_tag = f"冲突复核裁决（{fine_clock(state.conflict_window[0])}–{fine_clock(state.conflict_window[1])}）"
     else:
-        verdict_tag = "冲突复核裁决"
+        verdict_tag = "差异对照未完成"
     yield {
         "type": "run.completed",
         "steps": steps,

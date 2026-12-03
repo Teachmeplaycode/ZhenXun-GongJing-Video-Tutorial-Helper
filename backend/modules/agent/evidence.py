@@ -20,7 +20,8 @@ it as "缺少可回看的证据" instead of a link, so an invented citation neve
 from __future__ import annotations
 
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
+from contextlib import aclosing
 
 from ..frames import FrameJob
 from .state import EvidenceRecord, MemoryNode, ToolBudget, VideoAgentState
@@ -44,18 +45,15 @@ SPAN = re.compile(rf"({STAMP})(?:\s*[-–—~至到]\s*({STAMP}))?")
 URL = re.compile(r"https?://[^\s<>()（）\[\]，。；、\"'“”]+")
 KINDS = {"画面": "frame", "原声": "speech", "画面文字": "screentext", "资料": "source", "知识": "knowledge", "推断": "inference"}
 NAMES = {v: k for k, v in KINDS.items()} | {"moment": "时间点"}
-LOOKED = {
-    "frames.view",
-    "frames.replay",
-    "frames.motion",
+LOOKED = {"frames.view", "frames.replay", "frames.motion"}
+ACTIVE_LOOKED = {
     "player.step_forward",
     "player.pause_at",
     "player.fast_forward",
     "player.rewind_slowmo",
     "player.crop_zoom",
     "perception.calibrate",
-    "evidence.save",
-}  # tools that look at a stretch again
+}
 SLACK = 1.5          # seconds a text citation may sit outside the recognised segment
 MIN_FRAME_SLACK = 2.0
 
@@ -152,7 +150,21 @@ def summary(checked: list[dict]) -> dict:
     return {"counts": counts, "failed": sum(not i["ok"] for i in checked), "total": len(checked)}
 
 
-async def with_evidence(events: AsyncIterator[dict], job: FrameJob, question: str = "") -> AsyncIterator[dict]:
+def _active_frame_span(name: str, event: dict) -> tuple[float, float] | None:
+    data = event.get("data") or {}
+    frames = data.get("images" if name == "perception.calibrate" else "frames")
+    if event.get("exit_code") != 0 or not frames:
+        return None
+    if name == "player.fast_forward":
+        # Fast-forward only returns the landing image, which may be an existing nearby keyframe.
+        times = data.get("secs") or []
+        time = parse_time(times[0]) if times else None
+        return (time, time) if time is not None else None
+    a, b = parse_time(data.get("start")), parse_time(data.get("end"))
+    return (a, b) if a is not None and b is not None and a <= b else None
+
+
+async def with_evidence(events: AsyncGenerator[dict, None], job: FrameJob, question: str = "") -> AsyncGenerator[dict, None]:
     """Pass an answer's events through; just before it completes, check its citations and say how
     they fared (an `evidence.checked` event: {items, summary})."""
     text: list[str] = []
@@ -161,29 +173,31 @@ async def with_evidence(events: AsyncIterator[dict], job: FrameJob, question: st
     looked: list[tuple[float, float]] = []
     urls: set[str] = {m.group(0).rstrip(".,;:") for m in URL.finditer(question or "")}
     urls.add(job.video.canonical_url)
-    async for event in events:
-        kind = event.get("type")
-        if kind == "assistant.message.delta":
-            text.append(event.get("delta", ""))
-        elif kind == "assistant.observation.delta":
-            observations.setdefault(event["id"], []).append(event["delta"])
-        elif kind == "assistant.observation.completed":
-            draft = "".join(observations.pop(event["id"], []))
-            items = check(job, parse(draft), looked, urls)
-            event = {**event, "evidence": {"items": items, "summary": summary(items)}}
-        elif kind == "tool_call.started":
-            started[event.get("call_id", "")] = event.get("tool_name", "")
-        elif kind == "tool_call.input" and started.get(event.get("call_id", "")) in LOOKED:
-            params = (event.get("input") or {}).get("params") or {}
-            raw_a = params.get("start") if params.get("start") is not None else params.get("start_sec", params.get("timestamp"))
-            raw_b = params.get("end") if params.get("end") is not None else params.get("end_sec", raw_a)
-            a, b = parse_time(raw_a), parse_time(raw_b)
-            if a is not None:
-                looked.append((a, b if b is not None and b >= a else a))
-        elif kind == "tool_call.output":
-            urls |= {m.group(0).rstrip(".,;:") for m in URL.finditer(event.get("stdout") or "")}
-        if kind == "run.completed":
-            items = check(job, parse("".join(text)), looked, urls)
-            if items:
-                yield {"type": "evidence.checked", "items": items, "summary": summary(items)}
-        yield event
+    async with aclosing(events):
+        async for event in events:
+            kind = event.get("type")
+            name = started.get(event.get("call_id", ""), "")
+            if kind == "assistant.message.delta":
+                text.append(event.get("delta", ""))
+            elif kind == "assistant.observation.delta":
+                observations.setdefault(event["id"], []).append(event["delta"])
+            elif kind == "assistant.observation.completed":
+                draft = "".join(observations.pop(event["id"], []))
+                items = check(job, parse(draft), looked, urls)
+                event = {**event, "evidence": {"items": items, "summary": summary(items)}}
+            elif kind == "tool_call.started":
+                started[event.get("call_id", "")] = event.get("tool_name", "")
+            elif kind == "tool_call.input" and name in LOOKED:
+                params = (event.get("input") or {}).get("params") or {}
+                a, b = parse_time(params.get("start")), parse_time(params.get("end"))
+                if a is not None:
+                    looked.append((a, b if b is not None and b >= a else a))
+            elif kind == "tool_call.output":
+                urls |= {m.group(0).rstrip(".,;:") for m in URL.finditer(event.get("stdout") or "")}
+                if name in ACTIVE_LOOKED and (span := _active_frame_span(name, event)) is not None:
+                    looked.append(span)
+            if kind == "run.completed":
+                items = check(job, parse("".join(text)), looked, urls)
+                if items:
+                    yield {"type": "evidence.checked", "items": items, "summary": summary(items)}
+            yield event
