@@ -1290,8 +1290,13 @@ async def job_related(job_id: str):
     except ResolveError as exc:
         return {"status": "failed", "items": [], "message": exc.message}
     mine_words = locate.words(job.video.title)
-    have = {(s.get("video_id") or "") for s in store.list(200, owner=visitors.current.get() if visitors.enabled() else None,
-                                                         include_attached=True)}
+    # The comparison picker can select recent standalone sessions and sources of this conversation.
+    history = (await list_sessions())["sessions"]
+    have = {s["video_id"] for s in history if s["kind"] != "images"}
+    root_id = store.conversation_id(job_id) or job_id
+    if mine(root_id):
+        have.update(source.video.video_id for source_id in [root_id, *store.children(root_id)]
+                    if (source := find_job(source_id)) and not images.is_images(source.video))
     for it in items:
         it["shared"] = len(mine_words & locate.words(it["title"]))
         it["imported"] = it["url"].rstrip("/").rsplit("/", 1)[-1] in have
