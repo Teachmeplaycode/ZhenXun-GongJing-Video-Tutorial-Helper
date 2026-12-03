@@ -2,13 +2,17 @@
 from __future__ import annotations
 
 import asyncio
+import atexit
 import json
 import math
 import platform
 import re
+import shutil
 import sys
+import tempfile
 import wave
 from functools import lru_cache
+from importlib import import_module
 from importlib.util import find_spec
 from pathlib import Path
 from threading import Event
@@ -113,6 +117,57 @@ def available(config: dict[str, str] | None = None) -> bool:
     return _configuration(settings() if config is None else config) is not None
 
 
+def _ascii_windows_path(path: Path) -> Path | None:
+    if str(path).isascii():
+        return path
+    import ctypes
+    from ctypes import wintypes
+
+    short_name = ctypes.WinDLL("kernel32").GetShortPathNameW
+    short_name.argtypes = (wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD)
+    short_name.restype = wintypes.DWORD
+    size = short_name(str(path), None, 0)
+    if not size:
+        return None
+    buffer = ctypes.create_unicode_buffer(size)
+    if 0 < short_name(str(path), buffer, size) < size and buffer.value.isascii():
+        return Path(buffer.value)
+    return None
+
+
+def _prepare_windows_nagisa() -> None:
+    # Qwen's aligner eagerly imports nagisa. DyNet opens its Japanese model with a narrow path.
+    if sys.platform != "win32" or "nagisa" in sys.modules:
+        return
+    installed = find_spec("nagisa")
+    if installed is None or installed.origin is None or installed.origin.isascii():
+        return
+    package = Path(installed.origin).parent
+    compatible = _ascii_windows_path(package)
+    temporary = None
+    try:
+        if compatible is None:
+            # 8.3 names may be disabled on the installation volume.
+            temporary = tempfile.TemporaryDirectory(prefix="frameseek-nagisa-")
+            directory = _ascii_windows_path(Path(temporary.name))
+            if directory is None:
+                raise LocalASRError("Windows 本机千问需要英文临时目录，请将 TEMP 指向英文路径后重启")
+            compatible = directory / "nagisa"
+            shutil.copytree(package, compatible)
+        search_path = str(compatible.parent)
+        sys.path.insert(0, search_path)
+        try:
+            import_module("nagisa")
+        finally:
+            sys.path.remove(search_path)
+    except BaseException:
+        if temporary is not None:
+            temporary.cleanup()
+        raise
+    if temporary is not None:
+        atexit.register(temporary.cleanup)
+
+
 @lru_cache(maxsize=1)
 def _recognizer(runtime: str, model: Path, aligner: Path, threads: int):
     if runtime == "mlx":
@@ -136,6 +191,8 @@ def _recognizer(runtime: str, model: Path, aligner: Path, threads: int):
         return recognize
 
     import torch
+
+    _prepare_windows_nagisa()
     from qwen_asr import Qwen3ASRModel
 
     torch.set_num_threads(threads)
