@@ -79,9 +79,11 @@ def main():
                 movie = tmp / '中文 测试视频.mp4'
                 subprocess.run(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'color=c=blue:s=160x120:r=4', '-t', '2', '-an', '-c:v', 'mpeg4', str(movie)], check=True, timeout=20)
                 with movie.open('rb') as stream:
-                    response = client.post('/api/videos', files={'file': (movie.name, stream, 'video/mp4')}, data={'sampling': json.dumps({'frames': 8, 'shots': False, 'ocr_fps': 0})})
+                    response = client.post('/api/videos', files={'file': (movie.name, stream, 'video/mp4')},
+                                           data={'sampling': json.dumps({'frames': 8, 'shots': False})})
                 response.raise_for_status()
                 job = response.json()
+                assert job['screentext']['status'] == 'disabled'
                 job_id = job.get('job_id') or job.get('id')
                 assert job_id, 'upload did not return an ID'
                 from modules.cv_compat import imread

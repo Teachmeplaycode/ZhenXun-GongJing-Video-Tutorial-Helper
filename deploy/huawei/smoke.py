@@ -9,7 +9,6 @@ import httpx
 parser = argparse.ArgumentParser()
 parser.add_argument("video", type=Path)
 parser.add_argument("--base", default="http://127.0.0.1:17080")
-parser.add_argument("--expect-text", help="Case-insensitive OCR text expected in at least one segment")
 args = parser.parse_args()
 with httpx.Client(base_url=args.base, timeout=30) as client:
     health = client.get("/api/health")
@@ -19,9 +18,11 @@ with httpx.Client(base_url=args.base, timeout=30) as client:
     assert client.get("/api/unknown-smoke-route").status_code == 404
     with args.video.open("rb") as video:
         response = client.post("/api/videos", files={"file": (args.video.name, video, "video/mp4")},
-                               data={"task": "合成素材部署验证：红色圆形向右移动，文字 GONGJING TEST 123，测试音无口播。"})
+                               data={"task": "合成素材部署验证"})
     response.raise_for_status()
-    job_id = response.json()["job_id"]
+    job = response.json()
+    assert job["screentext"]["status"] == "disabled", job["screentext"]
+    job_id = job["job_id"]
     print("JOB", job_id, flush=True)
     for _ in range(120):
         response = client.get(f"/api/link-jobs/{job_id}")
@@ -41,13 +42,10 @@ with httpx.Client(base_url=args.base, timeout=30) as client:
     assert frame.status_code == 200 and frame.content.startswith(b"\xff\xd8")
     captions = client.get(f"/api/link-jobs/{job_id}/screentext").json()
     print("CAPTIONS", json.dumps(captions, ensure_ascii=False), flush=True)
-    assert captions["status"] == "done" and captions["segments"], "OCR did not produce captions"
-    if args.expect_text:
-        expected = args.expect_text.casefold()
-        assert any(expected in segment["text"].casefold() for segment in captions["segments"]), captions
+    assert captions["status"] == "disabled" and not captions["segments"], captions
     with client.stream("GET", f"/api/link-jobs/{job_id}/events") as events:
         assert events.status_code == 200 and "text/event-stream" in events.headers["content-type"]
         assert any(line.startswith("data:") for line in events.iter_lines()), "no SSE events"
     sessions = client.get("/api/sessions").text
     assert job_id in sessions
-    print("PASS: page, API, upload, frames, OCR, SSE and saved session. ASR status above; speech accuracy not tested.", flush=True)
+    print("PASS: page, API, upload, frames, OCR disabled, SSE and saved session. ASR status above.", flush=True)
