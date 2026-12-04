@@ -2,7 +2,7 @@ import React, { useRef, useState } from 'react'
 import BrowserViewport from './BrowserViewport'
 import StreamingText from './StreamingText'
 import StepGroup, { SkillBlock } from './StepGroup'
-import { Replay } from './StepDetail'
+import { Replay, ViewFrames } from './StepDetail'
 import Glyph from './Glyph'
 import { IconCheck, IconCopy, IconRefresh } from './Icons'
 import { fmtElapsed, fmtTime, frameNo } from '../lib/format'
@@ -213,6 +213,10 @@ export default function MessageBubble({ message, onStop, onTime = null, duration
             <p className="answer-observation__title">{part.title}{part.status === 'partial' ? ' · 部分发现' : ''}</p>
             <StreamingText text={part.text} streaming={streaming && part.status === 'running'}
               onTime={part.evidence ? onTime : null} duration={duration} pictures={pictures} evidence={part.evidence} />
+            {part.frames?.length ? (
+              <ViewFrames d={{ frames: part.frames.map(({ src }) => src), secs: part.frames.map(({ time }) => time) }}
+                onSeek={onTime} tag="顺序观看" layout="article" />
+            ) : null}
           </section>
         ) : part.kind === 'steps' ? (
           <React.Fragment key={part.id}>

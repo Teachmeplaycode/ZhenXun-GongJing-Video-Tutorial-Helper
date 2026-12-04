@@ -49,6 +49,30 @@ test('regenerating an old single-source answer still sends it to that source', a
   await expect.poll(() => api.runsSent()).toMatchObject([{ video_id: 'primary', question: '原有问题' }])
 })
 
+test('seeking from an observation frame opens the answer’s source within its conversation', async ({ page }) => {
+  const api = await openPrimary(page)
+  api.batch = {}
+  await send(page, LINKS[0])
+  await expect(page.locator('.import-activity__source', { hasText: '教程1' })).toContainText('解析完成')
+  await openSource(page, '教程1')
+  const frame = '/api/link-jobs/multi1/frames/2.jpg'
+  api.runs.push([
+    { type: 'assistant.observation.delta', id: 'other', title: '顺序观看发现', delta: '第二条视频里的开场步骤。' },
+    { type: 'assistant.observation.completed', id: 'other', status: 'done', frames: [{ src: frame, time: 37.5 }] },
+    { type: 'assistant.message.delta', delta: '确定了附加教程的开场步骤。' },
+    { type: 'run.completed', elapsed_ms: 500 },
+  ])
+  await send(page, '这个教程开场做了什么？')
+  const finding = page.getByRole('region', { name: '顺序观看发现', exact: true })
+  await expect(finding.locator('img')).toBeVisible()
+  await openSource(page, PRIMARY)
+  await expect(finding.locator('img')).toHaveAttribute('src', frame)
+  await finding.getByRole('button', { name: '放大 00:37.50' }).click()
+  await page.getByRole('dialog', { name: '放大查看 00:37.50' }).getByRole('button', { name: '在时间轴上定位' }).click()
+  await expect(page.getByRole('heading', { name: '教程1', exact: true })).toBeVisible()
+  await expect(sidebar(page).locator('[data-current]')).toContainText(PRIMARY)
+})
+
 test('a screenshot draft stays with the source that owns its upload', async ({ page }) => {
   const api = await openPrimary(page)
   api.batch = {}

@@ -143,6 +143,7 @@ class TransientVisualTurn:
     kind: str = "step"        # "step" | "inspect"
     distilled: bool = False
     evicted: bool = False
+    frames: tuple[tuple[str, float], ...] = ()
 
 
 def active_mode() -> str:
@@ -602,7 +603,7 @@ async def run_active_agent(
             fields["warning"] = "这一步未取得可用证据，保留已有观察"
         return tool_ev(call_id, "output", **fields)
 
-    def new_observations(after):
+    def new_observations(after, seen_frames):
         if live_observations:
             for node in state.memory_chain:
                 if node.seq_id <= after or node.source_tool not in {"step_forward", "save_evidence"}:
@@ -612,7 +613,11 @@ async def run_active_agent(
                     observe_id = f"active-observe-{node.seq_id}"
                     title = f"顺序观看发现 · {fine_clock(node.start_sec)}–{fine_clock(node.end_sec)}"
                     yield {"type": "assistant.observation.delta", "id": observe_id, "title": title, "delta": note}
-                    yield {"type": "assistant.observation.completed", "id": observe_id, "status": "done"}
+                    event = {"type": "assistant.observation.completed", "id": observe_id, "status": "done"}
+                    frames = [frame for frame in node.frames if (frame["src"], frame["time"]) in seen_frames]
+                    if frames:
+                        event["frames"] = frames
+                    yield event
 
     async def collect_model(messages, usage, call_id, chunks, *, tools=None):
         async with aclosing(stream_with_model_steps(
@@ -746,6 +751,17 @@ async def run_active_agent(
         {"role": "user", "content": user_opening},
     ]
     transient_visual_turns: list[TransientVisualTurn] = []
+    seen_frames: set[tuple[str, float]] = set()
+
+    def add_visual_turn(images, label, start, end, *, kind="step", distilled=False):
+        online_messages.append(image_message(images))
+        paths = {path for _, path in images}
+        frames = tuple((read.url, read.time) for read in state.recent_visuals
+                       if read.time is not None and read.path in paths)
+        transient_visual_turns.append(TransientVisualTurn(
+            msg_idx=len(online_messages) - 1, label=label, start_sec=start, end_sec=end,
+            kind=kind, distilled=distilled, frames=frames,
+        ))
 
     # Kickoff Step 0: auto-advance the opening window [0.0, init_span]
     init_dur = default_step_duration(vid_dur)
@@ -763,15 +779,9 @@ async def run_active_agent(
 
     online_messages.append({"role": "user", "content": f"【播放器初始片段】\n{init_res.text}"})
     if init_res.images:
-        online_messages.append(image_message(init_res.images))
-        transient_visual_turns.append(TransientVisualTurn(
-            msg_idx=len(online_messages) - 1,
-            label=init_res.summary,
-            start_sec=float((init_res.data or {}).get("start", 0.0)),
-            end_sec=float((init_res.data or {}).get("end", init_end)),
-            kind="step",
-            distilled=False,
-        ))
+        add_visual_turn(init_res.images, init_res.summary,
+                        float((init_res.data or {}).get("start", 0.0)),
+                        float((init_res.data or {}).get("end", init_end)))
 
     # ==================== Phase 1: Online Sequential ReAct Loop ====================
     auto_advances = 0
@@ -823,6 +833,11 @@ async def run_active_agent(
             add_usage(usage.prompt_tokens, usage.completion_tokens, usage.cached_tokens)
             break
 
+        # A retrieved image can be evicted before its first model request. Only completed
+        # requests carrying the image, or its separately routed description, count as viewed.
+        for turn in transient_visual_turns:
+            if not turn.evicted:
+                seen_frames.update(turn.frames)
         asked = usage.tool_calls
         yield tool_ev(
             m_cid,
@@ -903,15 +918,9 @@ async def run_active_agent(
                     ),
                 })
                 if f_res.images:
-                    online_messages.append(image_message(f_res.images))
-                    transient_visual_turns.append(TransientVisualTurn(
-                        msg_idx=len(online_messages) - 1,
-                        label=f_res.summary,
-                        start_sec=float((f_res.data or {}).get("start", a_next)),
-                        end_sec=float((f_res.data or {}).get("end", b_next)),
-                        kind="step",
-                        distilled=False,
-                    ))
+                    add_visual_turn(f_res.images, f_res.summary,
+                                    float((f_res.data or {}).get("start", a_next)),
+                                    float((f_res.data or {}).get("end", b_next)))
                 continue
 
             stage1_raw_text = round_text if state.finished_watching else ""
@@ -979,7 +988,7 @@ async def run_active_agent(
 
             yield playback_output(tid, res, text=tool_reply_text)
             yield tool_ev(tid, "completed", result_count=res.count)
-            for event in new_observations(memory_count):
+            for event in new_observations(memory_count, seen_frames):
                 yield event
             online_messages.append(tool_message(call, tool_reply_text))
             if res.images:
@@ -991,18 +1000,11 @@ async def run_active_agent(
                 batch_spans.append((d_start, max(d_start, d_end), t_kind))
 
         if batch_images:
-            online_messages.append(image_message(batch_images))
             span_a = min(s[0] for s in batch_spans) if batch_spans else state.cursor_sec
             span_b = max(s[1] for s in batch_spans) if batch_spans else state.cursor_sec
             dom_kind = "step" if any(s[2] == "step" for s in batch_spans) else "inspect"
-            transient_visual_turns.append(TransientVisualTurn(
-                msg_idx=len(online_messages) - 1,
-                label=" | ".join(batch_labels),
-                start_sec=span_a,
-                end_sec=span_b,
-                kind=dom_kind,
-                distilled=state.has_distilled_record_for(span_a, span_b, kind=dom_kind),
-            ))
+            add_visual_turn(batch_images, " | ".join(batch_labels), span_a, span_b, kind=dom_kind,
+                            distilled=state.has_distilled_record_for(span_a, span_b, kind=dom_kind))
 
         # Repetition circuit breaker: break out if the model repeats the same observation despite warning
         if repeat_streak >= MAX_CONSECUTIVE_REPEATS:
@@ -1042,15 +1044,9 @@ async def run_active_agent(
             yield tool_ev(f_cid, "completed", result_count=f_res.count)
             online_messages.append({"role": "user", "content": f"【自动推进游标】\n{f_res.text}"})
             if f_res.images:
-                online_messages.append(image_message(f_res.images))
-                transient_visual_turns.append(TransientVisualTurn(
-                    msg_idx=len(online_messages) - 1,
-                    label=f_res.summary,
-                    start_sec=float((f_res.data or {}).get("start", a_next)),
-                    end_sec=float((f_res.data or {}).get("end", b_next)),
-                    kind="step",
-                    distilled=False,
-                ))
+                add_visual_turn(f_res.images, f_res.summary,
+                                float((f_res.data or {}).get("start", a_next)),
+                                float((f_res.data or {}).get("end", b_next)))
 
         if useful_result or state.cursor_sec > cursor_before:
             stalled_rounds = 0

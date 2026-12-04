@@ -22,7 +22,7 @@ async function openImport(page, { pictures = false } = {}) {
       const app = document.querySelector('.app')
       const wipe = app.querySelector('.wipe')
       const pixel = wipe.querySelector('.wipe__pixel:nth-child(81)')
-      const destination = pictures ? '.app--pictures .pics-stage' : '.app--chat .composer__input'
+      const destination = pictures ? '.app--pictures .composer__input' : '.app--chat .composer__input'
       // Observe the browser's actual layout changes so Node-side polling cannot miss the swap.
       const observer = new MutationObserver(() => {
         const isHome = app.classList.contains('app--idle')

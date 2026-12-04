@@ -26,7 +26,7 @@ export const WORKSPACE_CONTENT = {
     { title: '快速理解', description: '梳理主题、人物和主要事件', question: '总结这段视频的主要内容' },
     { title: '生成报告', description: '按时间顺序整理关键片段', question: '整理关键片段并写成分析报告' },
   ],
-  // The same three for a picture set (stages/PictureStage.jsx).
+  // The same three for a picture set.
   pictureSuggestions: [
     { title: '读懂这组图', description: '逐张说清每张图讲了什么', question: '逐张总结这组图片的内容' },
     { title: '核查说法', description: '图里的说法有没有依据、是否夸大', question: '核查图片里的说法是否属实' },

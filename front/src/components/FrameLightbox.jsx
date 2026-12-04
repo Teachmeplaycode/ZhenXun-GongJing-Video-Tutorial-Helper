@@ -4,6 +4,7 @@ import gsap from 'gsap'
 import { IconChevron, IconClose } from './Icons'
 import { prefersReducedMotion } from '../lib/motion'
 import { animateWindowFrom } from '../lib/window-motion'
+import { useEscape } from '../lib/useEscape'
 
 const fine = (t) => `${String(Math.floor(t / 60)).padStart(2, '0')}:${(t % 60).toFixed(2).padStart(5, '0')}`
 
@@ -54,10 +55,10 @@ export default function FrameLightbox({ items, at, onAt, onClose, onSeek = null,
     return () => { if (back && back.focus) back.focus() }
   }, [])
 
+  useEscape(onClose, Boolean(item))
   useEffect(() => {
     const onKey = (e) => {
-      if (e.key === 'Escape') { e.preventDefault(); onClose() }
-      else if (e.key === 'ArrowRight' && many) { e.preventDefault(); go(1) }
+      if (e.key === 'ArrowRight' && many) { e.preventDefault(); go(1) }
       else if (e.key === 'ArrowLeft' && many) { e.preventDefault(); go(-1) }
     }
     window.addEventListener('keydown', onKey)

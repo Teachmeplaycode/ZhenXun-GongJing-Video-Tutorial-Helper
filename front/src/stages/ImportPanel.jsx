@@ -152,11 +152,13 @@ export default function ImportPanel({ showDesktopDetails = true, active = true, 
     <section className="magazine-hero">
       {showDesktopDetails ? <><HomeMotifs active={active} /><HomePointerScan active={active} /></> : null}
       <div className="magazine-hero__brand" data-exit>
-        <div className="magazine-hero__imprint">
-          <strong>{BRAND.product}</strong>
-          <p>{WORKSPACE_CONTENT.evidence.map(line => <span key={line}>{line}</span>)}</p>
+        <div className="magazine-hero__brand-layout">
+          <div className="magazine-hero__imprint">
+            <strong>{BRAND.product}</strong>
+            <p>{WORKSPACE_CONTENT.evidence.map(line => <span key={line}>{line}</span>)}</p>
+          </div>
+          <div className="magazine-hero__lettering" aria-hidden="true"><Wordmark /></div>
         </div>
-        <div className="magazine-hero__lettering" aria-hidden="true"><Wordmark /></div>
       </div>
       <div className="home-intro" data-exit>
         <div>

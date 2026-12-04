@@ -361,26 +361,41 @@ function Browse({ d }) {
 }
 
 // A closer look (补看 / 顺序观看 / 定格 / 局部放大): the frames read on demand, each one enlargeable.
-function ViewFrames({ d, onSeek, tag = '补看' }) {
+export function ViewFrames({ d, onSeek, tag = '补看', layout = 'strip' }) {
   const [zoom, setZoom] = useState(null)
   const secs = d.secs?.length ? d.secs : (d.timestamp != null ? [d.timestamp] : [])
+  const items = d.frames.map((src, i) => ({ src: apiUrl(src), time: secs[i] ?? d.start ?? 0, tag, kind: 'view' }))
+  const article = layout === 'article'
   return (
     <div className="viz-view" data-row>
-      <ol className="viz-replay__strip viz-view__strip">
-        {d.frames.map((src, i) => (
-          <li key={src}>
-            <button type="button" onClick={(event) => setZoom({ at: i, entranceOrigin: captureWindowOrigin(event.currentTarget) })}
-              aria-label={`放大 ${fine(secs[i] ?? d.start ?? 0)}`}>
-              <img src={apiUrl(src)} alt="" loading="lazy" />
-              <span className="mono-sm">{fine(secs[i] ?? d.start ?? 0)}</span>
+      <ol className={article ? 'viz-view__figures' : 'viz-replay__strip viz-view__strip'}>
+        {items.map(({ src, time }, i) => {
+          const timestamp = fine(time)
+          const preview = (
+            <button type="button" className={article ? 'viz-replay__stage' : undefined} aria-label={`放大 ${timestamp}`}
+              onClick={(event) => setZoom({ at: i, entranceOrigin: captureWindowOrigin(event.currentTarget) })}>
+              <img src={src} alt="" loading="lazy" />
+              {article ? (
+                <span className="viz-replay__zoom" aria-hidden="true"><IconExpand size={16} /></span>
+              ) : <span className="mono-sm">{timestamp}</span>}
             </button>
-          </li>
-        ))}
+          )
+          return (
+            <li key={src}>
+              {article ? (
+                <figure className="viz-view__figure">
+                  {preview}
+                  <figcaption className="mono-sm muted">{timestamp}</figcaption>
+                </figure>
+              ) : preview}
+            </li>
+          )
+        })}
       </ol>
       {zoom ? (
         <FrameLightbox
           entranceOrigin={zoom.entranceOrigin}
-          items={d.frames.map((src, i) => ({ src: apiUrl(src), time: secs[i] ?? d.start ?? 0, tag, kind: 'view' }))}
+          items={items}
           at={zoom.at} onAt={(at) => setZoom((current) => ({ ...current, at }))} onClose={() => setZoom(null)} onSeek={onSeek}
         />
       ) : null}

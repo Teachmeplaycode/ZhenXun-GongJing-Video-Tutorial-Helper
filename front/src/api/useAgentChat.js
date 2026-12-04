@@ -14,6 +14,21 @@ const findCall = (parts, id, fn) => parts.map((p) => (p.kind === 'steps' && p.ca
   : p))
 const closeSteps = (parts, t) => parts.map((p) => (p.kind === 'steps' && p.to == null ? { ...p, to: t } : p))
 
+const OBSERVATION_FRAME = /^\/api\/link-jobs\/[A-Za-z0-9_-]+\/(?:frames|extra|crops|replay)\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]+\.jpg$/
+
+function observationFrames(frames) {
+  if (!Array.isArray(frames)) return undefined
+  const selected = []
+  for (const entry of frames) {
+    const { src, time } = entry || {}
+    if (typeof src !== 'string' || !OBSERVATION_FRAME.test(src) || !Number.isFinite(time) || time < 0) continue
+    if (selected.some((frame) => frame.src === src)) continue
+    selected.push({ src, time })
+    if (selected.length === 2) break
+  }
+  return selected.length ? selected : undefined
+}
+
 // Fold a §9.2 event into the assistant message it belongs to. `ev.t` is seconds since the question.
 export function applyEvent(msg, ev) {
   const parts = msg.parts
@@ -68,11 +83,13 @@ export function applyEvent(msg, ev) {
         : [...closeSteps(parts, t), { kind: 'observation', id: ev.id, title: ev.title, text: ev.delta, status: 'running' }]
       return { ...msg, parts: next }
     }
-    case 'assistant.observation.completed':
+    case 'assistant.observation.completed': {
+      const frames = ev.status === 'done' ? observationFrames(ev.frames) : undefined
       return {
         ...msg, parts: parts.map((part) => part.kind === 'observation' && part.id === ev.id
-          ? { ...part, status: ev.status, evidence: ev.evidence } : part),
+          ? { ...part, status: ev.status, evidence: ev.evidence, frames } : part),
       }
+    }
     case 'evidence.checked': // backend modules/agent/evidence.py: each citation, checked before the answer is final
       return { ...msg, evidence: { items: ev.items || [], summary: ev.summary || null } }
     case 'run.completed':
