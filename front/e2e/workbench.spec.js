@@ -51,7 +51,7 @@ test('the workbench folds out from the right edge with its tabs, and remembers w
 test('notes: generate, then open the editor; the Q&A export moved into the tab', async ({ page, context }) => {
   const mock = await enterChat(page)
   await openBench(page, '笔记')
-  await expect(page.getByRole('button', { name: '还没有问答' })).toBeDisabled()
+  await expect(page.getByRole('button', { name: '导出问答记录' })).toBeEnabled()
   await page.getByRole('button', { name: '整理整段视频' }).click()
   await expect(page.getByText('正在整理笔记…')).toBeVisible()
   await expect(page.locator('.notes-tab__title')).toHaveText('柚子与药物笔记', { timeout: 10_000 })

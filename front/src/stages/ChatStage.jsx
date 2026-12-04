@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import gsap from 'gsap'
 import MessageBubble from '../components/MessageBubble'
 import ImportActivity from '../components/ImportActivity'
-import { hasSourceIssue } from '../lib/importProgress'
+import { hasSourceIssue, VIDEO_IMPORT_OVERVIEW, videoImportOverview } from '../lib/importProgress'
 import Composer, { loadSwitches } from '../components/Composer'
 import ChaptersPanel from '../components/ChaptersPanel'
 import StepsTab from '../components/bench/StepsTab'
@@ -112,7 +112,7 @@ export default function ChatStage({
   // text are read; until then, and if they can't be made, the general ones.
   const [tailored, setTailored] = useState([])
   const conversationSelection = useConversationSelection(jobId ? conversationKey : null, primaryMessages)
-  const fresh = !messages.length
+  const fresh = !messages.some((message) => message.role === 'user' && message.text !== VIDEO_IMPORT_OVERVIEW)
   useEffect(() => {
     if (!jobId || !fresh) return undefined
     let stopped = false
@@ -250,21 +250,29 @@ export default function ChatStage({
     el.scrollTo({ top: el.scrollHeight, behavior: prefersReducedMotion() ? 'auto' : 'smooth' })
   }
 
-  // Start the requested question once the import has resolved its source IDs.
+  // Once source IDs resolve, start the requested question or the link's default overview.
   const seeded = useRef(null)
   useEffect(() => {
-    const sessionTask = importActivity?.task || video?.task
     if (!active || !video?.videoId || preparing || running) return
-    if (!sessionTask || messages.length || importActivity?.submitted || seeded.current === conversationKey) return
-    seeded.current = conversationKey
-    if (importActivity?.task || video.autoAsk) {
-      if (ask(sessionTask, { ...loadSwitches(), sourceIds: sources?.map((source) => source.id).filter(Boolean), imported: true })) {
+    if (messages.length || importActivity?.submitted || seeded.current === conversationKey) return
+    const task = importActivity?.task || video.task
+    const overview = !task && importActivity?.autoWatch ? videoImportOverview(sources) : null
+    const initial = task && (importActivity?.task || video.autoAsk) ? {
+      question: task, options: { ...loadSwitches(), sourceIds: sources?.map((source) => source.id).filter(Boolean) },
+    } : overview
+    if (initial) {
+      if (ask(initial.question, { ...initial.options, imported: true })) {
+        seeded.current = conversationKey
         onInitialQuestionSent?.()
       }
-    } else setDraft(sessionTask)
+    } else if (task) {
+      seeded.current = conversationKey
+      setDraft(task)
+    }
     // Wait only for a change in readiness or the queued question, never each streamed token.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, video?.videoId, conversationKey, preparing, running])
+  }, [active, video?.videoId, video?.task, conversationKey, preparing, running, messages.length,
+    importActivity?.task, importActivity?.autoWatch, importActivity?.submitted])
 
   // Suggested questions as pills above the input: the ones written for this video, else general ones,
   // less those already asked. They also seed the grey Tab completion, with the questions asked before.

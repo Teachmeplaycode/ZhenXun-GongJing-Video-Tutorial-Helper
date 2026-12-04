@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test'
 import { MockApi, video } from './mock-api.js'
 
-async function openProcessing(page, { total = 80, theme = 'light', title = 'Blender 地形建模：从轮廓到材质的完整操作流程与细节讲解', chapters } = {}) {
+async function openProcessing(page, { total = 80, theme = 'light', title = 'Blender 地形建模：从轮廓到材质的完整操作流程与细节讲解', chapters, question } = {}) {
   await page.addInitScript(theme => {
     localStorage.setItem('gongjing.theme', theme)
     const original = window.fetch.bind(window)
@@ -16,7 +16,7 @@ async function openProcessing(page, { total = 80, theme = 'light', title = 'Blen
   if (chapters) await page.route('**/api/link-jobs/job1/chapters', route => route.fulfill({ json: chapters }))
   await page.route('**/api/link-jobs', route => route.fulfill({ json: mock.snapshot('job1', { v: video({ title, duration: 180 }) }) }))
   await page.goto('/')
-  await page.locator('.import-control__link').fill('https://www.bilibili.com/video/BV1TEST00001')
+  await page.locator('.import-control__link').fill(['https://www.bilibili.com/video/BV1TEST00001', question].filter(Boolean).join('\n'))
   await page.locator('.import-control__submit').click()
   await expect(page.locator('.composer__input')).toBeVisible()
 }
@@ -80,7 +80,7 @@ test('a learning question keeps one turn open between the first finding, evidenc
     }
   })
   await openProcessing(page, {
-    total: 20, title: '听力练习：从大意到细节', theme: 'dark',
+    total: 20, title: '听力练习：从大意到细节', theme: 'dark', question: '教我学英语',
     chapters: {
       status: 'done',
       summary: '跟着视频完成一轮英语听力练习。',
@@ -91,9 +91,7 @@ test('a learning question keeps one turn open between the first finding, evidenc
       ],
     },
   })
-  const input = page.locator('.composer__input')
-  await input.fill('教我学英语')
-  await input.press('Enter')
+  await expect(page.locator('.msg--user .bubble__text')).toHaveText('教我学英语')
   await expect.poll(() => page.evaluate(() => Boolean(window.agentFeed))).toBe(true)
 
   const assistantEvents = (events, close = false) => page.evaluate(({ events, close }) => {
