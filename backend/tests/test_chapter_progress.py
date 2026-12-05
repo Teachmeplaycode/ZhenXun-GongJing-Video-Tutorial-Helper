@@ -56,14 +56,19 @@ def test_chapter_poll_caches_off_loop_and_evicts_idle_jobs(scenario, monkeypatch
 
     calls = []
     loop_thread = threading.get_ident()
-    prepare = service.inputs
+    prepare, quick_key = service.inputs, service._quick_key
 
-    def prepare_off_loop(item):
-        assert threading.get_ident() != loop_thread
-        calls.append(item.id)
-        return prepare(item)
+    def off_loop(function, record_call=False):
+        def wrapped(item):
+            assert threading.get_ident() != loop_thread
+            if record_call:
+                calls.append(item.id)
+            return function(item)
+        return wrapped
 
-    monkeypatch.setattr(service, 'inputs', prepare_off_loop)
+    monkeypatch.setattr(service, 'inputs', off_loop(prepare, record_call=True))
+    monkeypatch.setattr(service, '_quick_key', off_loop(quick_key))
+    monkeypatch.setattr('modules.chapters.router.load', off_loop(load))
     monkeypatch.setattr('modules.chapters.router.POLL_CACHE_SIZE', 1, raising=False)
     job.transcript.segments = [Segment(0, 60, '原字幕')]
 
@@ -81,8 +86,16 @@ def test_chapter_poll_caches_off_loop_and_evicts_idle_jobs(scenario, monkeypatch
     asyncio.run(run())
 
 
-def test_visual_chapters_are_visible_then_refresh_after_ocr(scenario):
+def test_visual_chapters_are_visible_then_refresh_after_ocr(scenario, monkeypatch):
     job, service, pending, calls = scenario
+    loop_thread = threading.get_ident()
+    prepare = service.inputs
+
+    def prepare_off_loop(item):
+        assert threading.get_ident() != loop_thread
+        return prepare(item)
+
+    monkeypatch.setattr(service, 'inputs', prepare_off_loop)
 
     async def run():
         # Bound the old implementation's indefinite speech wait.

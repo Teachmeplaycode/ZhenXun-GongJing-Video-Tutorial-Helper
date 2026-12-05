@@ -100,15 +100,16 @@ class ChapterService:
 
     async def poll_inputs(self, job) -> tuple[str, list[str]]:
         """Reuse the fingerprint between polls without retaining encoded chapter images."""
-        key = self._quick_key(job)
+        revision = self.revisions.get(job.id, 0)
+        key = await asyncio.to_thread(self._quick_key, job)
         hit = self._poll_cache.get(job.id)
-        if hit is not None and hit[0] == key:
+        if hit is not None and hit[0] == key and revision == self.revisions.get(job.id, 0):
             self._poll_cache.move_to_end(job.id)
             return hit[1], hit[2]
-        revision = self.revisions.get(job.id, 0)
         computed = await asyncio.to_thread(self.inputs, job)
         signature, pending = computed['signature'], computed['pending']
-        if job.id not in self.deleted and revision == self.revisions.get(job.id, 0) and key == self._quick_key(job):
+        key_unchanged = key == await asyncio.to_thread(self._quick_key, job)
+        if key_unchanged and job.id not in self.deleted and revision == self.revisions.get(job.id, 0):
             self._poll_cache[job.id] = (key, signature, pending)
             self._poll_cache.move_to_end(job.id)
             if len(self._poll_cache) > POLL_CACHE_SIZE:
@@ -139,7 +140,9 @@ class ChapterService:
                     self.spawn(self.ensure_cuts(job))
                     await asyncio.sleep(0)  # let it start and mark the job as cutting
                 await self.wait_inputs(job)
-                inputs = self.inputs(job)
+                inputs = await asyncio.to_thread(self.inputs, job)
+                if job.id in self.deleted or revision != self.revisions.get(job.id, 0):
+                    continue
                 previous = load(job.root) or {}
                 try:
                     client = self.get_client()
@@ -200,7 +203,7 @@ class ChapterService:
         job = self.get_job(job_id)
         if (job.video.extra or {}).get("kind") == "images":
             return {"status": "unavailable", "chapters": [], "message": "图集没有章节", "summary": ""}
-        record = load(job.root)
+        record = await asyncio.to_thread(load, job.root)
         if record is not None:
             signature, pending = await self.poll_inputs(job)
             stale = record.get('_inputs') != signature
