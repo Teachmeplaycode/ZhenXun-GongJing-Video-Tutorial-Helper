@@ -131,7 +131,7 @@ async def _transcribe(client: httpx.AsyncClient, url: str, model: str) -> dict:
             raise ParaformerError(f"识别失败：{failed.get('code') or status} {failed.get('message') or output.get('message') or ''}".strip())
         plain = _PLAIN_HTTP.get()
         if plain is not None:
-            return (await plain.get(result["transcription_url"])).json()
+            return (await plain.get(result["transcription_url"], timeout=60)).json()
         async with httpx.AsyncClient(timeout=60) as temp_plain:  # a pre-signed link
             return (await temp_plain.get(result["transcription_url"])).json()
     raise ParaformerError("识别超时")

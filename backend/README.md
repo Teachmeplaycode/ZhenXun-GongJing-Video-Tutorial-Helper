@@ -25,7 +25,7 @@ uv run python scripts/check_links.py # 用 ../datas 里的真实链接验证解�
 | --- | --- |
 | 问答与事实抽取 | `LLM_MAX_IMAGES`、`LLM_MAX_OUTPUT`、`LLM_TOOLS`、`LLM_MAX_TOOL_ROUNDS`、`LLM_MAX_TRANSCRIPT_CHARS`、`LLM_MAX_SCREEN_CHARS` |
 | 费用 | `LLM_PRICE`、`DAILY_BUDGET_YUAN`、`ASR_PRICE_PER_HOUR` |
-| 语音转写 | `ASR_BACKEND`、`ASR_MODEL`、`ASR_LANGUAGE`、`ASR_CPU_THREADS`、`QWEN_ASR_MODEL`、`QWEN_ASR_API_KEY`、`GROQ_ASR_MODEL`、`GROQ_ASR_API_KEY`、`DASHSCOPE_API_KEY`（别名 `Paraformer` / `PARAFORMER_API_KEY`）、`DASHSCOPE_BASE`、`PARAFORMER_MODEL` |
+| 语音转写 | `ASR_BACKEND`、`ASR_MODEL`、`ASR_LANGUAGE`、`ASR_CPU_THREADS`、`ASR_BEAM_SIZE`、`QWEN_ASR_MODEL`、`QWEN_ASR_API_KEY`、`GROQ_ASR_MODEL`、`GROQ_ASR_API_KEY`、`DASHSCOPE_API_KEY`（别名 `Paraformer` / `PARAFORMER_API_KEY`）、`DASHSCOPE_BASE`、`PARAFORMER_MODEL` |
 
 整数格式无效时使用默认值，低于既有最小值时取最小值。计费值必须是有限的非负数，`DAILY_BUDGET_YUAN=0` 可以关闭每日额度。
 
@@ -256,7 +256,7 @@ tests/                       解析器与抽帧任务的单元测试
 
 B 站自带字幕匿名拿不到（字幕列表为空或要求登录），所以不用。
 
-配置见[配置来源](#配置来源)。`ASR_MODEL` 在 mlx 上默认 `mlx-community/whisper-large-v3-turbo`，在 faster-whisper 上默认 `small`。`ASR_LANGUAGE` 控制本机识别语言，默认 `zh`，填 `auto` 自动识别。Qwen3-ASR 的粤语可填 `yue`。
+配置见[配置来源](#配置来源)。`ASR_MODEL` 在 mlx 上默认 `mlx-community/whisper-large-v3-turbo`，在 faster-whisper 上默认 `small`。`ASR_LANGUAGE` 控制本机识别语言，默认 `zh`，填 `auto` 自动识别。Qwen3-ASR 的粤语可填 `yue`。CPU faster-whisper 的 `ASR_BEAM_SIZE` 默认为 `2`，可在 `.env.local` 中设为 `5` 恢复原搜索宽度。识别过程中每处理 15 个片段，已清理的语音文本即可用于问答。
 
 实测（M5 Pro）：12 分钟口播视频，读音轨约 4 秒，识别约 19 秒，共 424 句，比抽帧（41 秒）先完成。有同音错字（如「边化」识别成「编画」），提示词要求模型保留原话并说明可能识别有误。
 

@@ -104,10 +104,14 @@ async def run_transcript(job: FrameJob, *, read: ReadAudio = read_audio, transcr
 
         job.emit({"type": "transcript", **state.summary(), "message": "正在识别语音"})
         loop = asyncio.get_running_loop()
+        publishing_partials = True
 
         def publish_partial(segs: list[Segment]) -> None:
+            if not publishing_partials:
+                return
+
             def _apply() -> None:
-                if state.status == "running":
+                if publishing_partials and state.status == "running":
                     state.segments = segs
                     job.emit({"type": "transcript", **state.summary(), "message": f"正在识别语音（已识别 {len(segs)} 句）"})
             loop.call_soon_threadsafe(_apply)
@@ -120,6 +124,8 @@ async def run_transcript(job: FrameJob, *, read: ReadAudio = read_audio, transcr
             return finish("failed", str(exc))
         except Exception as exc:  # model load / decode failures are reported, not raised
             return finish("failed", f"语音识别失败：{type(exc).__name__}")
+        finally:
+            publishing_partials = False
         partial = {"partial": f"；{result.detail}，后面没能读取", "gaps": f"；{result.detail}"}.get(result.kind, "")
         fallback = state.stages.get("asr_fallback")
         if fallback:

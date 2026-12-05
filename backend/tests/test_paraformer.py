@@ -1,6 +1,8 @@
 """Paraformer results become transcript segments; a failed call falls back to the local model."""
 import asyncio
 
+import httpx
+
 from modules.transcript import asr, paraformer
 
 
@@ -48,3 +50,34 @@ def test_the_cloud_result_is_cleaned_like_the_local_one(tmp_path, monkeypatch):
     monkeypatch.setattr(paraformer, "transcribe", fine)
     got = asyncio.run(asr.transcribe(tmp_path / "a.wav"))
     assert [s.text for s in got] == ["你好"]
+
+
+def test_paraformer_reuses_plain_pool_with_the_result_timeout(monkeypatch):
+    monkeypatch.setattr(paraformer, "POLL_INITIAL", 0)
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        if request.url.path == "/api/v1/services/audio/asr/transcription":
+            return httpx.Response(200, json={"output": {"task_id": "task"}})
+        if request.url.path == "/api/v1/tasks/task":
+            return httpx.Response(200, json={"output": {"task_status": "SUCCEEDED", "results": [
+                {"subtask_status": "SUCCEEDED", "transcription_url": "https://result.example/result.json"},
+            ]}})
+        return httpx.Response(200, json={"transcripts": []})
+
+    async def run():
+        transport = httpx.MockTransport(respond)
+        async with httpx.AsyncClient(transport=transport, base_url="https://asr.example",
+                                     headers={"Authorization": "Bearer test"}, timeout=60) as service:
+            async with httpx.AsyncClient(transport=transport, timeout=300) as plain:
+                token = paraformer._PLAIN_HTTP.set(plain)
+                try:
+                    assert await paraformer._transcribe(service, "oss://audio.opus", "paraformer-v2") == {"transcripts": []}
+                finally:
+                    paraformer._PLAIN_HTTP.reset(token)
+
+    asyncio.run(run())
+    assert len(requests) == 3 and requests[-1].url.host == "result.example"
+    assert requests[-1].extensions["timeout"]["read"] == 60
+    assert "Authorization" not in requests[-1].headers
