@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -71,3 +72,49 @@ async def grab_frame(stream: Stream, time_sec: float, out: Path, timeout: float 
     # Keep signed addresses out of logs and messages.
     detail = " ".join(w for w in text.split() if "://" not in w)[-300:]
     return GrabResult(False, classify(text), detail or f"ffmpeg 退出码 {proc.returncode}")
+
+
+async def grab_batch(stream: Stream, items: list[tuple[float, Path]], *,
+                     width: int = FRAME_WIDTH, timeout: float = 40) -> dict[Path, bool]:
+    """Read multiple timestamps from a local file in a single ffmpeg process (fast keyframe seek per output)."""
+    if not items or "://" in stream.url:
+        return {}
+    # Stage each process separately. An incomplete or canceled batch must not publish any of its files.
+    with tempfile.TemporaryDirectory(prefix=".frame-batch-", dir=items[0][1].parent) as staging:
+        tmps = [Path(staging) / f"{i}.jpg" for i in range(len(items))]
+        args = ["ffmpeg", "-nostdin", "-hide_banner", "-v", "error", "-filter_threads", "1", "-y"]
+        # Every mapped seek has a decoder and an encoder. Bound their threads independently.
+        for timestamp, _ in items:
+            args += ["-ss", f"{max(0.0, timestamp):.3f}", "-threads:v", "1", "-i", stream.url]
+        vf = f"scale='min({width},iw)':-2"
+        qv = "2" if width > FRAME_WIDTH else "4"
+        for idx, tmp in enumerate(tmps):
+            args += ["-map", f"{idx}:v:0", "-frames:v", "1", "-an", "-vf", vf,
+                     "-threads:v", "1", "-q:v", qv, str(tmp)]
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *args, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+            )
+        except FileNotFoundError:
+            return {}
+        try:
+            exit_code = await asyncio.wait_for(proc.wait(), timeout=timeout)
+        except (asyncio.TimeoutError, asyncio.CancelledError) as exc:
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+            await proc.wait()
+            if isinstance(exc, asyncio.CancelledError):
+                raise
+            return {}
+        if exit_code:
+            return {}
+
+        results: dict[Path, bool] = {}
+        for (_, out), tmp in zip(items, tmps):
+            ok = tmp.is_file() and tmp.stat().st_size > 0
+            if ok:
+                os.replace(tmp, out)
+            results[out] = ok
+        return results

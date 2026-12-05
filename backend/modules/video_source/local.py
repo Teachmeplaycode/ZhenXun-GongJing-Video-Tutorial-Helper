@@ -31,7 +31,7 @@ async def probe_file(path: Path, timeout: float = 30) -> dict:
 
 async def resolve_file(path: Path, name: str) -> ResolvedVideo:
     info = await probe_file(path)
-    kinds = {s.get("codec_type") for s in info.get("streams") or []}
+    kinds = [s.get("codec_type") for s in info.get("streams") or []]
     duration = float((info.get("format") or {}).get("duration") or 0)
     if "video" not in kinds:
         raise ResolveError("not_video", "无法识别这个文件里的视频画面，请换一个视频文件")
@@ -41,6 +41,7 @@ async def resolve_file(path: Path, name: str) -> ResolvedVideo:
     return ResolvedVideo(
         platform=PLATFORM, video_id=name, canonical_url=f"local://{name}", title=Path(name).stem or name,
         duration=duration, streams=[stream], audio_streams=[stream] if "audio" in kinds else [],
+        extra={"local_video_tracks": kinds.count("video")},
     )
 
 

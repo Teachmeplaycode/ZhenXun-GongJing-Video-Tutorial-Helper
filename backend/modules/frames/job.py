@@ -14,7 +14,9 @@ from pathlib import Path
 from typing import Awaitable, Callable
 
 from ..video_source import ResolveError, ResolvedVideo, Resolver, Stream
-from .grabber import GrabResult, grab_frame
+from .grabber import GrabResult, grab_batch, grab_frame
+
+LOCAL_BATCH = 16  # local-file frames extracted per single ffmpeg process
 
 Grab = Callable[[Stream, float, Path], Awaitable[GrabResult]]
 
@@ -220,7 +222,40 @@ class FrameJob:
                 await self._sample(self.slots[i])
 
         try:
-            await asyncio.gather(*(one(i) for i in order))
+            stream = next((s for s in self.video.streams if s.url not in self._refused and not s.expired()), None)
+            # Explicit mapping is equivalent to the normal FFmpeg stream selection for single-track video.
+            local_batch = (self.grab is grab_frame and self.video.extra.get("local_video_tracks") == 1
+                           and stream is not None and "://" not in stream.url and len(order) > self.concurrency)
+            if not local_batch:
+                await asyncio.gather(*(one(i) for i in order))
+                return
+
+            # Release the first viewing evidence using the normal concurrent seeks, before a whole batch finishes.
+            await asyncio.gather(*(one(i) for i in order[:self.concurrency]))
+            playable = self.video.playable_duration
+            for start in range(self.concurrency, len(order), LOCAL_BATCH):
+                chunk = order[start:start + LOCAL_BATCH]
+                if stream.url in self._refused or not self.video.streams or self.video.streams[0] != stream:
+                    await asyncio.gather(*(one(i) for i in order[start:]))
+                    break
+                batch_slots: list[Slot] = []
+                for i in chunk:
+                    slot = self.slots[i]
+                    if playable is not None and slot.time > playable - 0.5:
+                        self._finish(slot, "missing", "trial")
+                    else:
+                        batch_slots.append(slot)
+                items = [(slot.time, self.frame_path(slot.index)) for slot in batch_slots]
+                got = await grab_batch(stream, items)
+                fallback: list[int] = []
+                for slot, (_, path) in zip(batch_slots, items):
+                    slot.attempts += 1
+                    if got.get(path):
+                        self._finish(slot, "ok")
+                    else:
+                        fallback.append(slot.index)
+                if fallback:
+                    await asyncio.gather(*(one(i) for i in fallback))
         finally:
             self.running = False
             self.emit({"type": "done", "coverage": self.coverage()})

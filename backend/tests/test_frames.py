@@ -1,7 +1,10 @@
 import asyncio
 from pathlib import Path
 
+import pytest
+
 from modules.frames import FrameJob, GrabResult, coarse_first, frame_count
+from modules.frames import grabber as frame_grabber, job as frame_job
 from modules.video_source import ResolveError, ResolvedVideo, Resolver, Stream
 
 
@@ -123,3 +126,59 @@ def test_last_frame_steps_back_when_stream_is_shorter_than_nominal(tmp_path):
 def test_decode_error_mid_video_does_not_step_back(tmp_path):
     job = run_job(tmp_path, video(duration=100.0), FakeResolver(), lambda u, t: GrabResult(not 40 < t < 50, "error"), count=10)
     assert [s.time for s in job.slots if s.status == "missing"] == [45.0]
+
+
+def test_local_batch_emits_first_frames_before_waiting_for_the_batch(tmp_path, monkeypatch):
+    single = grabber(lambda _url, _time: GrabResult(True))
+    monkeypatch.setattr(frame_job, "grab_frame", single)
+    v = video(streams=(str(tmp_path / "input.mp4"),))
+    v.extra["local_video_tracks"] = 1
+    job = FrameJob("j", v, FakeResolver(), tmp_path, count=5, concurrency=2, grab=single)
+
+    async def batch(stream, items):
+        assert [e["index"] for e in job.events if e["type"] == "frame"] == [0, 1]
+        assert [path.name for _, path in items] == ["002.jpg", "003.jpg", "004.jpg"]
+        for _, path in items[1:]:
+            path.write_bytes(b"jpg")
+        return {path: path.exists() for _, path in items}
+
+    monkeypatch.setattr(frame_job, "grab_batch", batch)
+    asyncio.run(job.run(sequential=True))
+    assert job.coverage()["ok"] == 5
+    assert job.slots[2].attempts == 2
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_local_batch_discards_partial_files_when_ffmpeg_fails(tmp_path, monkeypatch, cancel):
+    async def run():
+        started = asyncio.Event()
+        stopped = asyncio.Event()
+
+        class Process:
+            async def wait(self):
+                if cancel:
+                    await stopped.wait()
+                return 1
+
+            def kill(self):
+                stopped.set()
+
+        async def start(*args, **kwargs):
+            Path(args[-1]).write_bytes(b"incomplete JPEG")
+            started.set()
+            return Process()
+
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", start)
+        target = tmp_path / "000.jpg"
+        task = asyncio.create_task(frame_grabber.grab_batch(Stream("input.mp4", {}, "local"), [(0, target)]))
+        await started.wait()
+        if cancel:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert stopped.is_set()
+        else:
+            assert await task == {}
+        assert list(tmp_path.iterdir()) == []
+
+    asyncio.run(run())
