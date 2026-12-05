@@ -103,9 +103,19 @@ async def run_transcript(job: FrameJob, *, read: ReadAudio = read_audio, transcr
             return finish("failed", reason)
 
         job.emit({"type": "transcript", **state.summary(), "message": "正在识别语音"})
+        loop = asyncio.get_running_loop()
+
+        def publish_partial(segs: list[Segment]) -> None:
+            def _apply() -> None:
+                if state.status == "running":
+                    state.segments = segs
+                    job.emit({"type": "transcript", **state.summary(), "message": f"正在识别语音（已识别 {len(segs)} 句）"})
+            loop.call_soon_threadsafe(_apply)
+
         try:
             with timing.stage("asr"):
-                state.segments = await transcribe(wav)
+                state.segments = (await asr.transcribe(wav, on_progress=publish_partial)
+                                  if transcribe is asr.transcribe else await transcribe(wav))
         except (CloudASRError, LocalASRError) as exc:
             return finish("failed", str(exc))
         except Exception as exc:  # model load / decode failures are reported, not raised

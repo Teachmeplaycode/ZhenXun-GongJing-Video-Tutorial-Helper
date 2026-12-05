@@ -13,6 +13,7 @@ per-word times, so a citation points at the right few seconds.
 from __future__ import annotations
 
 import asyncio
+from contextvars import ContextVar
 import math
 import re
 import subprocess
@@ -29,7 +30,9 @@ from . import timing
 
 MODEL = "paraformer-v2"
 MAX_SECONDS = 12.0   # longer sentences are cut at punctuation
+POLL_INITIAL = 0.5
 POLL_SECONDS = 2.0
+_PLAIN_HTTP: ContextVar[httpx.AsyncClient | None] = ContextVar("paraformer_plain_http", default=None)
 TIMEOUT_SECONDS = 900
 BREAK = re.compile(r"[，。！？；,.!?;]$")
 
@@ -91,9 +94,14 @@ async def _upload(client: httpx.AsyncClient, path: Path, model: str) -> str:
     form = {"OSSAccessKeyId": policy["oss_access_key_id"], "Signature": policy["signature"], "policy": policy["policy"],
             "key": object_key, "x-oss-object-acl": policy["x_oss_object_acl"],
             "x-oss-forbid-overwrite": policy["x_oss_forbid_overwrite"], "success_action_status": "200"}
-    async with httpx.AsyncClient(timeout=300) as oss:  # the signed form is the credential here, not our key
+    oss = _PLAIN_HTTP.get()
+    if oss is not None:
         with path.open("rb") as f:
             up = await oss.post(policy["upload_host"], data=form, files={"file": (path.name, f, "audio/ogg")})
+    else:
+        async with httpx.AsyncClient(timeout=300) as temp_oss:  # the signed form is the credential here, not our key
+            with path.open("rb") as f:
+                up = await temp_oss.post(policy["upload_host"], data=form, files={"file": (path.name, f, "audio/ogg")})
     if up.status_code not in (200, 204):
         raise ParaformerError(f"音频上传失败（HTTP {up.status_code}）")
     return f"oss://{object_key}"
@@ -108,8 +116,10 @@ async def _transcribe(client: httpx.AsyncClient, url: str, model: str) -> dict:
         raise ParaformerError(f"识别任务提交失败（HTTP {r.status_code}）：{r.text[:200]}")
     task = r.json()["output"]["task_id"]
     deadline = time.monotonic() + TIMEOUT_SECONDS
+    delay = POLL_INITIAL
     while time.monotonic() < deadline:
-        await asyncio.sleep(POLL_SECONDS)
+        await asyncio.sleep(delay)
+        delay = min(POLL_SECONDS, delay * 1.5)
         q = await client.post(f"/api/v1/tasks/{task}")
         output = q.json().get("output") or {}
         status = output.get("task_status")
@@ -119,8 +129,11 @@ async def _transcribe(client: httpx.AsyncClient, url: str, model: str) -> dict:
         if status != "SUCCEEDED" or result is None:
             failed = next(iter(output.get("results") or []), {})
             raise ParaformerError(f"识别失败：{failed.get('code') or status} {failed.get('message') or output.get('message') or ''}".strip())
-        async with httpx.AsyncClient(timeout=60) as plain:  # a pre-signed link
+        plain = _PLAIN_HTTP.get()
+        if plain is not None:
             return (await plain.get(result["transcription_url"])).json()
+        async with httpx.AsyncClient(timeout=60) as temp_plain:  # a pre-signed link
+            return (await temp_plain.get(result["transcription_url"])).json()
     raise ParaformerError("识别超时")
 
 
@@ -197,11 +210,16 @@ async def transcribe(wav: Path, *, config: dict[str, str] | None = None) -> list
         with timing.stage("squeeze"):
             small = await asyncio.gather(*(asyncio.to_thread(squeeze, p, folder / f"{p.stem}.opus") for _, p in parts))
         async with httpx.AsyncClient(base_url=base_url, timeout=60,
-                                     headers={"Authorization": f"Bearer {api_key}"}) as client:
-            with timing.stage("upload"):
-                urls = await asyncio.gather(*(_upload(client, f, model) for f in small))
-            with timing.stage("recognize"):
-                results = await asyncio.gather(*(_transcribe(client, u, model) for u in urls))
+                                     headers={"Authorization": f"Bearer {api_key}"}) as client, \
+                httpx.AsyncClient(timeout=300) as plain:
+            token = _PLAIN_HTTP.set(plain)
+            try:
+                with timing.stage("upload"):
+                    urls = await asyncio.gather(*(_upload(client, f, model) for f in small))
+                with timing.stage("recognize"):
+                    results = await asyncio.gather(*(_transcribe(client, u, model) for u in urls))
+            finally:
+                _PLAIN_HTTP.reset(token)
     out = []
     for (start, _), result in zip(parts, results):
         out += [{**s, "start": round(s["start"] + start, 3), "end": round(s["end"] + start, 3)} for s in segments(result)]

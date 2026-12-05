@@ -26,39 +26,47 @@ def wav_seconds(path: Path) -> float:
         return 0.0
 
 
+_CHUNK_FRAMES = RATE * 30  # stream 30 s (~960 KB) at a time instead of loading whole WAVs into RAM
+
+
+def _copy_frames(src: wave.Wave_read, dst: wave.Wave_write, limit: int | None = None) -> None:
+    left = src.getnframes() if limit is None else min(limit, src.getnframes())
+    while left > 0:
+        data = src.readframes(min(_CHUNK_FRAMES, left))
+        if not data:
+            break
+        dst.writeframes(data)
+        left -= len(data) // (src.getsampwidth() * src.getnchannels())
+
+
 def append_wav(into: Path, part: Path) -> None:
     """Append `part`'s samples to `into` (both 16 kHz mono 16-bit, as ffmpeg wrote them)."""
-    with wave.open(str(into)) as a, wave.open(str(part)) as b:
-        params = a.getparams()
-        head, tail = a.readframes(a.getnframes()), b.readframes(b.getnframes())
     joined = into.with_suffix(".join.wav")
-    with wave.open(str(joined), "wb") as w:
-        w.setparams(params)
-        w.writeframes(head + tail)
+    with wave.open(str(into)) as a, wave.open(str(part)) as b, wave.open(str(joined), "wb") as w:
+        w.setparams(a.getparams())
+        _copy_frames(a, w)
+        _copy_frames(b, w)
     os.replace(joined, into)
 
 
 def truncate_wav(path: Path, seconds: float) -> None:
     """Keep only the first `seconds` (drops silence padded for jumps that led nowhere)."""
-    with wave.open(str(path)) as a:
-        params = a.getparams()
-        head = a.readframes(int(seconds * params.framerate))
     cut = path.with_suffix(".cut.wav")
-    with wave.open(str(cut), "wb") as w:
+    with wave.open(str(path)) as a, wave.open(str(cut), "wb") as w:
+        params = a.getparams()
         w.setparams(params)
-        w.writeframes(head)
+        _copy_frames(a, w, int(seconds * params.framerate))
     os.replace(cut, path)
 
 
 def pad_silence(into: Path, seconds: float) -> None:
     """Append `seconds` of silence (a stretch that couldn't be read), so later speech keeps its times."""
-    with wave.open(str(into)) as a:
-        params = a.getparams()
-        head = a.readframes(a.getnframes())
     joined = into.with_suffix(".join.wav")
-    with wave.open(str(joined), "wb") as w:
+    with wave.open(str(into)) as a, wave.open(str(joined), "wb") as w:
+        params = a.getparams()
         w.setparams(params)
-        w.writeframes(head + b"\x00\x00" * int(seconds * params.framerate))
+        _copy_frames(a, w)
+        w.writeframes(b"\x00\x00" * int(seconds * params.framerate))
     os.replace(joined, into)
 
 
