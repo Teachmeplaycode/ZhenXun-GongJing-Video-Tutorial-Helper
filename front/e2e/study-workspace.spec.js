@@ -158,6 +158,10 @@ test('question settings fit on mobile and cancel preserves the applied source an
   const secondVideo = dialog.getByRole('radio', { name: /第二堂视频课/ })
   await expect(dialog.getByRole('radio', { name: '不指定历史对话', exact: true })).toBeChecked()
   await expect(count).toHaveValue('8')
+  await dialog.getByRole('button', { name: '增加题目' }).click()
+  await expect(count).toHaveValue('9')
+  await dialog.getByRole('button', { name: '减少题目' }).click()
+  await expect(count).toHaveValue('8')
 
   await firstVideo.check()
   await count.fill('5')
