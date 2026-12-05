@@ -138,21 +138,27 @@ def clean(raw: list[dict]) -> list[Segment]:
     return out
 
 
-def _run(path: Path, config: dict[str, str] | None = None) -> list[Segment]:
+def _run(path: Path, config: dict[str, str] | None = None, on_progress=None) -> list[Segment]:
     if config is None:
         config = settings()
     language = config.get("ASR_LANGUAGE", "zh")
     name = model_name(config)
     if backend_name(config) in ("faster-whisper", "paraformer"):  # paraformer here: its local fallback
         threads = settings_int("ASR_CPU_THREADS", 4, minimum=1, config=config)
+        beam = settings_int("ASR_BEAM_SIZE", 2, minimum=1, config=config)
         segments, _ = _cpu_model(name, threads).transcribe(
             str(path), language=None if language == "auto" else language,
             initial_prompt=ZH_PROMPT if language == "zh" else None,
-            condition_on_previous_text=False, vad_filter=True, beam_size=5,
+            condition_on_previous_text=False, vad_filter=True, beam_size=beam,
         )
-        return clean([{"start": s.start, "end": s.end, "text": s.text,
-                       "no_speech_prob": s.no_speech_prob, "avg_logprob": s.avg_logprob,
-                       "compression_ratio": s.compression_ratio} for s in segments])
+        raw: list[dict] = []
+        for s in segments:
+            raw.append({"start": s.start, "end": s.end, "text": s.text,
+                        "no_speech_prob": s.no_speech_prob, "avg_logprob": s.avg_logprob,
+                        "compression_ratio": s.compression_ratio})
+            if on_progress is not None and len(raw) % 15 == 0:
+                on_progress(clean(raw))
+        return clean(raw)
 
     import mlx_whisper
 
@@ -165,16 +171,18 @@ def _run(path: Path, config: dict[str, str] | None = None) -> list[Segment]:
     return clean(result.get("segments") or [])
 
 
-async def _local_transcribe(path: Path, config: dict[str, str], backend: str) -> list[Segment]:
+async def _local_transcribe(path: Path, config: dict[str, str], backend: str, on_progress=None) -> list[Segment]:
     async with _lock:
         if backend == "qwen-local":
             from . import qwen_local
 
             return clean(await qwen_local.transcribe(path, config=config))
-        return await asyncio.to_thread(_run, path, {**config, "ASR_BACKEND": backend})
+        cfg = {**config, "ASR_BACKEND": backend}
+        return await (asyncio.to_thread(_run, path, cfg) if on_progress is None
+                      else asyncio.to_thread(_run, path, cfg, on_progress))
 
 
-async def _local_fallback(path: Path, config: dict[str, str], failed_backend: str) -> list[Segment] | None:
+async def _local_fallback(path: Path, config: dict[str, str], failed_backend: str, on_progress=None) -> list[Segment] | None:
     from modules import log
     from . import qwen_local, timing
 
@@ -186,12 +194,12 @@ async def _local_fallback(path: Path, config: dict[str, str], failed_backend: st
     else:
         return None
     log.event("asr.fallback", source=failed_backend, backend=backend)
-    result = await _local_transcribe(path, config, backend)
+    result = await _local_transcribe(path, config, backend, on_progress)
     timing.note(asr_fallback=backend)
     return result
 
 
-async def transcribe(path: Path) -> list[Segment]:
+async def transcribe(path: Path, *, on_progress=None) -> list[Segment]:
     config = settings()
     backend = backend_name(config)
     if backend == "qwen-cloud":
@@ -201,7 +209,7 @@ async def transcribe(path: Path) -> list[Segment]:
             return clean(await qwen_asr.transcribe(path, config=config))
         except CloudASRError as error:
             try:
-                local_result = await _local_fallback(path, config, backend)
+                local_result = await _local_fallback(path, config, backend, on_progress)
             except Exception:
                 raise CloudASRError(f"{error}，本机回退识别也未完成") from None
             if local_result is None:
@@ -217,8 +225,8 @@ async def transcribe(path: Path) -> list[Segment]:
         try:  # a cloud call: no need to queue behind the lock
             return clean(await paraformer.transcribe(path, config=config))
         except Exception:  # noqa: BLE001 — a cloud failure can use an installed local backend
-            local_result = await _local_fallback(path, config, backend)
+            local_result = await _local_fallback(path, config, backend, on_progress)
             if local_result is None:
                 raise
             return local_result
-    return await _local_transcribe(path, config, backend)
+    return await _local_transcribe(path, config, backend, on_progress)

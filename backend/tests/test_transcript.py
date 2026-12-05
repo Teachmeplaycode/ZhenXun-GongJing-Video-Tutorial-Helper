@@ -1,11 +1,16 @@
 import asyncio
 import json
 import sqlite3
+import threading
+from types import SimpleNamespace
 
+import pytest
+
+from modules.agent.response_plan import has_evidence
 from modules.agent.run import build_messages, pick_transcript
 from modules.frames import FrameJob, GrabResult
 from modules.store import SessionStore
-from modules.transcript import Segment, Transcript, run_transcript
+from modules.transcript import Segment, Transcript, asr, run_transcript
 from modules.transcript.asr import clean
 from modules.video_source import ResolvedVideo, Stream
 
@@ -74,6 +79,62 @@ def test_transcript_success_removes_audio(tmp_path):
     assert job.transcript.status == "done" and len(job.transcript.segments) == 2
     assert not (job.root / "audio.wav").exists()
     assert [e["status"] for e in job.events if e["type"] == "transcript"] == ["running", "running", "done"]
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_cpu_whisper_makes_cleaned_segments_available_during_transcription(tmp_path, monkeypatch, cancel):
+    release = threading.Event()
+    job = make_job(tmp_path, statuses=("pending",) * 4)
+
+    class CPUWhisper:
+        def transcribe(self, _path, **options):
+            assert options["beam_size"] == 2
+
+            def segments():
+                for i in range(30):
+                    if i == 15:
+                        assert release.wait(timeout=5)
+                    text = "字幕志愿者 李宗盛" if i == 0 else f"步骤 {i}"
+                    yield SimpleNamespace(start=i, end=i + 0.75, text=text, no_speech_prob=0,
+                                          avg_logprob=0, compression_ratio=0)
+
+            return segments(), None
+
+    monkeypatch.setattr(asr, "settings", lambda: {"ASR_BACKEND": "faster-whisper"})
+    monkeypatch.setattr(asr, "available", lambda: True)
+    monkeypatch.setattr(asr, "_cpu_model", lambda *_args: CPUWhisper())
+
+    async def run():
+        assert not has_evidence(job)
+        run_task = asyncio.create_task(run_transcript(job, read=reader(lambda _: GrabResult(True))))
+        try:
+            seq = 0
+            while job.transcript.status == "pending" or not job.transcript.segments:
+                events = await job.wait_events(seq, timeout=1)
+                assert events, job.events
+                seq += len(events)
+            assert not run_task.done()
+            assert job.events[-1]["status"] == "running" and job.events[-1]["count"] == 14
+            assert has_evidence(job, ranges=[(1, 10)])
+            lines, note = pick_transcript(job, None)
+            assert note == "14 句" and "步骤 1" in lines[0]
+            assert all("字幕志愿者" not in line for line in lines)
+            if cancel:
+                run_task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await run_task
+        finally:
+            release.set()
+        if not cancel:
+            await run_task
+
+    asyncio.run(run())
+    if cancel:
+        assert job.events[-1]["status"] == "running" and job.events[-1]["count"] == 14
+        assert len(job.transcript.segments) == 14
+    else:
+        assert job.events[-1]["status"] == "done" and job.events[-1]["count"] == 29
+        assert job.transcript.segments[-1].text == "步骤 29"
 
 
 def test_qwen_partial_result_reports_missing_timing(tmp_path):
@@ -161,7 +222,6 @@ def test_store_saves_restores_and_migrates(tmp_path):
 
 
 def test_no_audio_never_imports_recognition_engine(tmp_path, monkeypatch):
-    from modules.transcript import asr
     def unavailable_import():
         raise AssertionError('A silent video must not import the recognition stack')
     monkeypatch.setattr(asr, 'available', unavailable_import)
