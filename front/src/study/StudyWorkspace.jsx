@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { apiUrl, createLinkJob, getLinkJob, streamLinkJob } from '../api/client'
-import { IconArrowLeft, IconClose, IconFilm, IconGlobe, IconPlus, IconSend, IconStop } from '../components/Icons'
+import { IconArrowLeft, IconChevron, IconClose, IconGlobe, IconPlus, IconSend, IconSettings, IconStop } from '../components/Icons'
 import Glyph from '../components/Glyph'
 import { samplingSpec } from '../components/SamplingOptions'
 import { extractLinks, withoutLinks } from '../lib/links'
+import { captureWindowOrigin } from '../lib/window-motion'
 import { loadSampling } from '../stages/ImportPanel'
+import StudySettingsDialog from './StudySettingsDialog'
 import './study-workspace.css'
 
 const CHANNEL = 'frameseek-study'
@@ -79,6 +81,7 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
   const [file, setFile] = useState(null)
   const [source, setSource] = useState('')
   const [count, setCount] = useState('8')
+  const [settings, setSettings] = useState(null)
   const [web, setWeb] = useState(false)
   const [turns, setTurns] = useState([])
   const [context, setContext] = useState(EMPTY_CONTEXT)
@@ -102,6 +105,10 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
     ? [{ id: conversationId, title: '当前视频对话' }, ...recentVideos]
     : recentVideos
   const selectedVideo = videos.find((item) => item.id === source)
+  const bankTitle = material?.text ? material.title : ''
+  const selectedTitle = selectedVideo ? sourceLabel(selectedVideo) : source === BANK ? bankTitle : ''
+  const contextTitle = context.source?.title || context.material?.title || context.topic
+  const openSettings = (event) => setSettings({ origin: captureWindowOrigin(event.currentTarget) })
   const countNumber = Number(count)
   const validCount = Number.isInteger(countNumber) && countNumber >= 1 && countNumber <= 30
   const busy = Boolean(progress)
@@ -327,6 +334,10 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
                   <Glyph name="burst" />
                   <h2>今天练什么？</h2>
                   <p>上传讲义或题库，粘贴视频链接，也可以输入题目主题。</p>
+                  <button type="button" className="study-chat__guide" aria-haspopup="dialog" onClick={openSettings}>
+                    <IconSettings size={15} /> 从历史对话出题 <IconChevron size={13} />
+                  </button>
+                  <small>选择一段对话，再设置想练的题目数量。</small>
                 </div>
               ) : null}
               {turns.map((turn) => (
@@ -361,8 +372,9 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
               <div className="study-chat__attachment"><span>{file.name}</span>
                 <button type="button" disabled={busy} aria-label="移除资料" onClick={() => setFile(null)}><IconClose size={14} /></button>
               </div>
-            ) : context.source || context.material || context.topic ? (
-              <div className="study-chat__context">{context.source?.title || context.material?.title || context.topic}</div>
+            ) : null}
+            {selectedTitle || (!file && contextTitle) ? (
+              <div className="study-chat__context">{selectedTitle || contextTitle}</div>
             ) : null}
             <textarea ref={input} value={draft} aria-label="练习要求" rows={2}
               placeholder={turns.length ? '继续调整题数、题型或难度…' : '例如：出 8 道关于归一化的练习题'}
@@ -377,16 +389,9 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
               <button type="button" className="study-chat__tool" disabled={busy} onClick={() => upload.current?.click()}>
                 <IconPlus size={16} /><span>上传资料</span>
               </button>
-              <label className="study-chat__source"><IconFilm size={15} />
-                <select aria-label="选择来源" value={source} disabled={busy} onChange={(event) => setSource(event.target.value)}>
-                  <option value="">选择来源</option>
-                  {videos.map((item) => <option key={item.id} value={item.id}>{sourceLabel(item)}</option>)}
-                  {material?.text ? <option value={BANK}>题库 · {material.title}</option> : null}
-                </select>
-              </label>
-              <label className="study-chat__count"><span>题数</span>
-                <input type="number" inputMode="numeric" min="1" max="30" value={count} disabled={busy} onChange={(event) => setCount(event.target.value)} />
-              </label>
+              <button type="button" className="study-chat__tool" aria-haspopup="dialog" disabled={busy} onClick={openSettings}>
+                <IconSettings size={15} /> 出题设置 <span className="study-chat__setting-count" aria-hidden="true">{count} 题</span>
+              </button>
               <button type="button" className="study-chat__tool" aria-pressed={web || searchByTopic} title="仅用输入的主题联网检索"
                 onClick={() => setWeb((value) => !value)} disabled={busy || searchByTopic}><IconGlobe size={15} />联网</button>
               {busy ? (
@@ -398,6 +403,16 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
               )}
             </div>
           </form>
+          {settings ? <StudySettingsDialog
+            origin={settings.origin} source={source} count={count}
+            sources={[
+              { id: '', title: '不指定历史对话' },
+              ...videos.map((item) => ({ id: item.id, title: sourceLabel(item) })),
+              ...(bankTitle ? [{ id: BANK, title: `题库 · ${bankTitle}` }] : []),
+            ]}
+            onApply={(nextSource, nextCount) => { setSource(nextSource); setCount(String(Number(nextCount))) }}
+            onClose={() => setSettings(null)}
+          /> : null}
         </div>
       ) : null}
     </section>
