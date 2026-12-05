@@ -196,7 +196,7 @@ async def observe(client, messages, call_id, title, reading, agent_tools, make_i
                 reading.checks.append((TRACE_NAMES[call.name], result))
             messages.extend([assistant_message(text, [call], usage.reasoning), tool_message(call, result.text)])
             if result.images:
-                messages.append(make_images(result.images))
+                messages.append(await asyncio.to_thread(make_images, result.images))
             messages.append({"role": "user", "content": "根据刚补查的证据，补充或修正阶段发现。没有新发现时只返回 " + NO_UPDATE})
             continue
 
@@ -263,7 +263,7 @@ async def read_video(job, client, reading, observation_messages, agent_tools, ma
             return
 
         previous = material
-        messages = observation_messages(reading)
+        messages = await asyncio.to_thread(observation_messages, reading)
         if messages is not None and Material.from_job(job).waiting:
             title = "首批素材的阶段发现" if not reading.observations else "补读后的阶段发现"
             async with aclosing(observe(client, messages, f"video-observe-{attempts}", title, reading,

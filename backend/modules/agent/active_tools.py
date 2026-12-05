@@ -612,6 +612,12 @@ class ActiveVideoTools:
             },
         )
 
+    async def _cached_sharp(self, timestamp: float, path: Path) -> bool:
+        if path.is_file():
+            return True
+        async with self.job.detail_lock:
+            return path.is_file() or await self.base.sharp(timestamp, path, DETAIL_WIDTH)
+
     async def pause_at(self, timestamp=0, run_ocr: bool = False, observation: str = "",
                        target_uncertainty: str = "") -> "ToolResult":
         """Pause at an exact watched moment to inspect a full-resolution frame and optional OCR boxes."""
@@ -644,7 +650,7 @@ class ActiveVideoTools:
         frame_time = t
         cached_frame = False
 
-        got_frame = hd_path.is_file() or await self.base.sharp(t, hd_path, DETAIL_WIDTH)
+        got_frame = await self._cached_sharp(t, hd_path)
         if not got_frame:
             reg_name = f"{int(round(t * 100)):08d}.jpg"
             reg_path = extra_dir / reg_name
@@ -1048,7 +1054,7 @@ class ActiveVideoTools:
             legacy_path = self.job.root / "detail" / f"zoomsrc-{int(round(t * 1000)):09d}.jpg"
             if not src_path.is_file() and legacy_path.is_file():
                 src_path = legacy_path
-            got_hd = src_path.is_file() or await self.base.sharp(t, src_path, DETAIL_WIDTH)
+            got_hd = await self._cached_sharp(t, src_path)
             if not got_hd:
                 ok_slots = [s for s in self.job.in_time_order() if s.status == "ok" and self.job.frame_path(s.index).is_file()]
                 nearest = min(ok_slots, key=lambda s: abs(s.time - t), default=None)
@@ -1211,7 +1217,7 @@ class ActiveVideoTools:
         if ocr.available():
             for t in sample_times:
                 target = hd_dir / f"ocr-{int(round(t * 1000)):09d}.jpg"
-                ok = target.is_file() or await self.base.sharp(t, target, DETAIL_WIDTH)
+                ok = await self._cached_sharp(t, target)
                 if not ok:
                     ok_slots = [s for s in self.job.in_time_order() if s.status == "ok" and self.job.frame_path(s.index).is_file()]
                     nearest = min(ok_slots, key=lambda s: abs(s.time - t), default=None)

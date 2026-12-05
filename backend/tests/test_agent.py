@@ -2,6 +2,7 @@ import asyncio
 import base64
 import json
 import os
+from threading import get_ident
 
 import httpx
 import pytest
@@ -54,9 +55,20 @@ def test_pick_frames_skips_missing_and_caps(tmp_path):
     assert [s.index for s in chosen] == [2] and "1 帧尚未获取" in notes[0]
 
 
-def test_run_streams_answer_with_images(tmp_path):
+def test_run_streams_answer_with_images(tmp_path, monkeypatch):
+    from modules.agent import run
+
     job = make_job(tmp_path, ["ok", "ok", "missing", "ok"])
     seen = {}
+    loop_thread = get_ident()
+    encode_jpeg = run.encode_jpeg
+    encoding_threads = []
+
+    def record_encoding(path):
+        encoding_threads.append(get_ident())
+        return encode_jpeg(path)
+
+    monkeypatch.setattr(run, "encode_jpeg", record_encoding)
 
     def handler(request):
         seen["body"] = json.loads(request.content)
@@ -69,6 +81,7 @@ def test_run_streams_answer_with_images(tmp_path):
 
     history = [{"role": "user", "content": "上一个问题"}, {"role": "assistant", "content": "上一个回答"}]
     events = collect(run_agent(job, client_for(handler), "讲了什么", history=history))
+    assert encoding_threads and loop_thread not in encoding_threads
     types = [e["type"] for e in events]
     assert types[0] == "progress.update" and types[-1] == "run.completed"
     assert "".join(e["delta"] for e in events if e["type"] == "assistant.message.delta") == "画面[00:12] 出现标题"

@@ -708,8 +708,9 @@ async def run_agent(job: FrameJob, client: ChatClient | OllamaClient, question: 
         for index, batch in enumerate(batches):
             title = f"第 {index + 1}/{len(batches)} 批画面 · {clock(batch[0].time)}–{clock(batch[-1].time)}"
             checks = observation_tools() if index and reading.tool_calls == previous_checks else []
+            batch_messages = await asyncio.to_thread(observation_messages, reading, batch)
             async with aclosing(progressive.observe(
-                client, observation_messages(reading, batch), f"video-batch-{index}", title,
+                client, batch_messages, f"video-batch-{index}", title,
                 reading, tools, image_message, checks, timeout=progressive.BATCH_OBSERVATION_TIMEOUT,
             )) as events:
                 async for event in events:
@@ -769,9 +770,12 @@ async def run_agent(job: FrameJob, client: ChatClient | OllamaClient, question: 
                 "「这段」「慢放的部分」「刚才」指的就是它；不用再调用 replay 看同一段：" if by_hand
                 else "问题要求慢放的这一段已经复看好了（逐帧，标了精确时间），不用再调用 replay 看同一段：" if slow
                 else "问题所问时间段的加密画面：")
-        prelook = [{"type": "text", "text": lead}, *image_message(zoomed)["content"]]
-    messages = build_messages(job, chosen, question, history or [], scope_all=not frames, transcript=transcript, screen=screen,
-                              images=images, located=located, prelook=prelook)
+        zoom_message = await asyncio.to_thread(image_message, zoomed)
+        prelook = [{"type": "text", "text": lead}, *zoom_message["content"]]
+    messages = await asyncio.to_thread(
+        build_messages, job, chosen, question, history or [], scope_all=not frames,
+        transcript=transcript, screen=screen, images=images, located=located, prelook=prelook,
+    )
     if summary:
         chapters = response_plan.chapter_context(job)
         if chapters:
@@ -805,7 +809,7 @@ async def run_agent(job: FrameJob, client: ChatClient | OllamaClient, question: 
         if reading.observations:
             final_note += "\n阶段观察（仅用于核对）：\n" + "\n".join(note[:1200] for note in reading.observations)
         messages[-1]["content"].append({"type": "text", "text": final_note})
-        messages[1]["content"].extend(checked_material())
+        messages[1]["content"].extend(await asyncio.to_thread(checked_material))
     output_limit = min(max_output(), response_plan.SUMMARY_OUTPUT_TOKENS) if summary else max_output()
     prompt_tokens = completion_tokens = cached_tokens = 0
     usage_complete = {"prompt": True, "completion": True}
@@ -1050,7 +1054,7 @@ async def run_agent(job: FrameJob, client: ChatClient | OllamaClient, question: 
                 messages.append(tool_message(call, result.text))
                 images += result.images
         if images:
-            messages.append(image_message(images))
+            messages.append(await asyncio.to_thread(image_message, images))
         if streaming and text:
             yield {"type": "assistant.message.delta", "delta": "\n\n"}
 

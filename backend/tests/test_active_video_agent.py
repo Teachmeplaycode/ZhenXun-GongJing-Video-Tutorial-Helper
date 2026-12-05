@@ -414,8 +414,8 @@ def test_active_tools_pause_fast_forward_causal_guard_and_evidence(tmp_path: Pat
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("legacy_cache", [False, True])
-def test_crop_reuses_hd_frame_on_disk(tmp_path, monkeypatch, legacy_cache):
+@pytest.mark.parametrize("cached_by", ["earlier_pause", "legacy", "concurrent_pause"])
+def test_crop_reuses_hd_frame_on_disk(tmp_path, monkeypatch, cached_by):
     job = make_video_job(tmp_path)
     state = VideoAgentState(video_id=job.id, video_duration=9, cursor_sec=3, watched_until_sec=3)
     base = AgentTools(job)
@@ -424,22 +424,31 @@ def test_crop_reuses_hd_frame_on_disk(tmp_path, monkeypatch, legacy_cache):
 
     async def sharp(timestamp, out, width):
         reads.append(out)
+        await asyncio.sleep(0)
         _write_test_jpg(out)
         return True
 
     monkeypatch.setattr(base, "sharp", sharp)
 
     async def scenario():
-        if legacy_cache:
+        if cached_by == "concurrent_pause":
+            other_state = VideoAgentState(video_id=job.id, video_duration=9, cursor_sec=3, watched_until_sec=3)
+            other = ActiveVideoTools(base, other_state)
+            paused, crop = await asyncio.gather(
+                active.pause_at(timestamp=2), other.crop_and_zoom(timestamp=2, bbox=[0.2, 0.1, 0.7, 0.8]),
+            )
+            assert not paused.error
+        elif cached_by == "legacy":
             _write_test_jpg(job.root / "detail" / "zoomsrc-000002000.jpg")
+            crop = await active.crop_and_zoom(timestamp=2, bbox=[0.2, 0.1, 0.7, 0.8])
         else:
             paused = await active.pause_at(timestamp=2)
             assert not paused.error
-        crop = await active.crop_and_zoom(timestamp=2, bbox=[0.2, 0.1, 0.7, 0.8])
+            crop = await active.crop_and_zoom(timestamp=2, bbox=[0.2, 0.1, 0.7, 0.8])
         assert not crop.error and crop.images[0][1].is_file()
 
     asyncio.run(scenario())
-    assert reads == ([] if legacy_cache else [job.root / "extra" / "00000200-hd.jpg"])
+    assert reads == ([] if cached_by == "legacy" else [job.root / "extra" / "00000200-hd.jpg"])
 
 
 def test_pause_fallback_reports_the_cached_frame_timestamp(tmp_path: Path, monkeypatch):
