@@ -7,6 +7,9 @@ backend/data
 backend/.venv
 **/__pycache__
 front/node_modules
+front/study/node_modules
+front/study/dist
+front/public/study
 front/dist
 front/test-results
 front/playwright-report

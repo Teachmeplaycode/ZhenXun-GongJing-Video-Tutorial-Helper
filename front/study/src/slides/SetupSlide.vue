@@ -1,0 +1,136 @@
+<script setup lang="ts">
+import { Play } from 'lucide-vue-next'
+import { computed } from 'vue'
+import QuestionTypePicker from '../components/QuestionTypePicker.vue'
+import { useReviewStore } from '../stores/review'
+import { PRACTICE_QUESTION_TYPES, type QuestionType, type ReviewMode } from '../types'
+import { isVisualOnlyQuestion } from '../services/questions/visualQuestion'
+import { questionTypePickerOptions } from '../services/questions/typePickerOptions'
+import { filterQuestionPool } from '../services/quiz/session'
+
+const store = useReviewStore()
+
+const allTypeOptions = questionTypePickerOptions(PRACTICE_QUESTION_TYPES)
+
+const reviewModeOptions: { label: string; description: string; value: ReviewMode }[] = [
+  { label: '全题随机', description: '从当前启用题目中随机抽取', value: 'random' },
+  { label: '错题优先', description: '先抽最近答错或待复核的题', value: 'mistakes_first' },
+  { label: '只练错题', description: '只抽最近一次未完全正确的题', value: 'mistakes_only' },
+]
+
+const availableCount = computed(() => store.availableQuizQuestions.length)
+const visualAvailableCount = computed(() => store.availableQuizQuestions.filter((question) => isVisualOnlyQuestion(question)).length)
+const onlyVisualQuestions = computed(() => store.enabledQuestions.length > 0 && store.enabledQuestions.every((question) => isVisualOnlyQuestion(question)))
+const hasVisualQuestions = computed(() => visualAvailableCount.value > 0)
+const maxCount = computed(() => Math.max(1, availableCount.value))
+const currentCount = computed(() => Math.min(store.quizConfig.count, maxCount.value))
+
+const activeModeDescription = computed(() => reviewModeOptions.find((mode) => mode.value === store.quizConfig.reviewMode)?.description ?? '')
+const typeCounts = computed(() => {
+  const counts: Partial<Record<QuestionType, number>> = {}
+  const config = { ...store.quizConfig, types: [...PRACTICE_QUESTION_TYPES] }
+  for (const question of filterQuestionPool(store.enabledQuestions, config, store.reviewStats)) {
+    if (!isVisualOnlyQuestion(question)) counts[question.type] = (counts[question.type] ?? 0) + 1
+  }
+  return counts
+})
+const typeOptions = computed(() => allTypeOptions.flatMap((option) => {
+  const count = typeCounts.value[option.value]
+  return count ? [{ ...option, count }] : []
+}))
+const selectedTypes = computed(() => store.quizConfig.types.filter((type) => typeCounts.value[type]))
+const countPresets = computed(() => {
+  const max = availableCount.value
+  const presets = [10, 20, 50].filter((value) => value < max).map((value) => ({ label: String(value), value }))
+  return [...presets, { label: `全部 ${max}`, value: max }]
+})
+
+function setCount(value: number) {
+  store.quizConfig.count = Math.max(1, Math.min(value, availableCount.value))
+}
+
+function updateCount(event: Event) {
+  store.quizConfig.count = Number((event.target as HTMLInputElement).value)
+}
+
+function updateClozeRatio(event: Event) {
+  store.quizConfig.clozeRatio = Number((event.target as HTMLInputElement).value)
+}
+
+function updateReviewMode(mode: ReviewMode) {
+  store.setReviewMode(mode)
+}
+
+function updateTypes(types: QuestionType[]) {
+  const unavailable = store.quizConfig.types.filter((type) => !typeCounts.value[type])
+  store.setQuizTypes([...types, ...unavailable])
+}
+</script>
+
+<template>
+  <section class="setup-page">
+    <div class="setup-card card">
+      <header class="setup-card__head">
+        <h1>开始一轮练习</h1>
+        <p class="muted">从「{{ store.currentSet?.title }}」里可用的 {{ availableCount }} 道题中抽取。</p>
+      </header>
+
+      <div class="setup-block">
+        <div class="setup-block__row">
+          <span class="field-label">题量</span>
+          <span class="count-display"><output class="metric-lg">{{ availableCount ? currentCount : 0 }}</output><span class="muted"> / {{ availableCount }}</span></span>
+        </div>
+        <input type="range" min="1" :max="maxCount" :value="currentCount" :disabled="availableCount === 0" aria-label="题量" @input="updateCount" />
+        <div class="chips">
+          <button v-for="preset in countPresets" :key="preset.label" type="button" class="chip" :aria-pressed="currentCount === preset.value" :disabled="!availableCount" @click="setCount(preset.value)">{{ preset.label }}</button>
+        </div>
+      </div>
+
+      <div class="setup-block">
+        <span class="field-label">顺序</span>
+        <div class="segmented segmented--wide" role="radiogroup" aria-label="抽题顺序">
+          <button v-for="mode in reviewModeOptions" :key="mode.value" type="button" role="radio" :aria-checked="store.quizConfig.reviewMode === mode.value" :class="{ active: store.quizConfig.reviewMode === mode.value }" @click="updateReviewMode(mode.value)">{{ mode.label }}</button>
+        </div>
+        <p class="muted small">{{ activeModeDescription }}。目前有 {{ store.reviewQueueCount }} 道题需要复盘。</p>
+      </div>
+
+      <div v-if="onlyVisualQuestions" class="setup-block">
+        <span class="field-label">图片题</span>
+        <p class="muted small">按题目截图作答。交卷后，视觉模型会结合题图和作答评分。</p>
+      </div>
+      <div v-else class="setup-block">
+        <QuestionTypePicker
+          v-if="typeOptions.length"
+          :model-value="selectedTypes"
+          :options="typeOptions"
+          heading="练习题型"
+          @update:model-value="updateTypes"
+        />
+        <p v-else class="muted small">当前范围内暂无可选题型。</p>
+        <p v-if="hasVisualQuestions" class="muted small">图片框选题不受题型筛选影响。</p>
+      </div>
+
+      <div v-if="!onlyVisualQuestions" class="setup-block">
+        <label class="switch-row">
+          <span>
+            <span class="field-label">挖空默写</span>
+            <span class="muted small">把部分简答题改成关键词填空，用来背定义</span>
+          </span>
+          <input v-model="store.quizConfig.enableCloze" type="checkbox" class="switch-input" />
+        </label>
+        <div v-if="store.quizConfig.enableCloze" class="setup-block__row">
+          <span class="muted small">挖空密度</span>
+          <input type="range" min="0.2" max="0.35" step="0.01" :value="store.quizConfig.clozeRatio" aria-label="挖空密度" @input="updateClozeRatio" />
+          <span class="num">{{ Math.round(store.quizConfig.clozeRatio * 100) }}%</span>
+        </div>
+      </div>
+
+      <footer class="setup-card__foot">
+        <button class="btn-dark btn-lg" type="button" :disabled="availableCount === 0" @click="store.startQuiz()">
+          <Play :size="18" /> 开始作答
+        </button>
+        <button v-if="store.quizQuestions.length && !store.results.length" class="btn-outline btn-lg" type="button" @click="store.unlockTo(3)">回到进行中的一轮</button>
+      </footer>
+    </div>
+  </section>
+</template>

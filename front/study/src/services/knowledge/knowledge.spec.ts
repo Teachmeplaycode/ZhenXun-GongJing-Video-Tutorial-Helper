@@ -1,0 +1,106 @@
+import { describe, expect, it } from 'vitest'
+import type { KnowledgePoint, ParsedQuestion, QuestionReviewStat } from '../../types'
+import { ForceSimulation } from './forceLayout'
+import { computeMastery, graphMetrics, recitationQueue } from './mastery'
+import { previewIntervals, retrievability, scheduleRecall } from './recall'
+import { maskKnowledgeText } from './recitation'
+
+const DAY = 86_400_000
+const base = { id: 's::k1', studySetId: 's', knowledgeId: 'k1' }
+
+function point(id: string, extra: Partial<KnowledgePoint> = {}): KnowledgePoint {
+  return { id, title: id, chapter: 'c', summary: `${id} summary`, keyPoints: [], terms: [], importance: 2, prerequisites: [], related: [], ...extra }
+}
+
+function question(id: string, knowledgeIds: string[]): ParsedQuestion {
+  return { id, type: 'choice', stem: id, options: [], answer: 'A', raw: id, confidence: 1, warnings: [], enabled: true, knowledgeIds }
+}
+
+function stat(questionId: string, lastScore: number, correct: number, attempts: number): QuestionReviewStat {
+  return { id: questionId, studySetId: 's', questionId, attempts, correctCount: correct, reviewCount: 0, wrongCount: attempts - correct,
+    correctStreak: correct, lastStatus: lastScore === 1 ? 'correct' : 'wrong', lastScore, lastAttemptAt: 1, updatedAt: 1 }
+}
+
+describe('spaced recall', () => {
+  it('recall probability is 90% exactly one stability later', () => {
+    expect(retrievability({ stability: 4, lastReviewedAt: 0 }, 4 * DAY)).toBeCloseTo(0.9, 5)
+  })
+
+  it('grows stability on success and shrinks it on a lapse', () => {
+    const first = scheduleRecall(undefined, 'good', base, 0)
+    const later = scheduleRecall(first, 'good', base, first.dueAt)
+    expect(later.stability).toBeGreaterThan(first.stability * 1.8)
+    const lapse = scheduleRecall(later, 'again', base, later.dueAt)
+    expect(lapse.stability).toBeLessThan(later.stability)
+    expect(lapse.lapses).toBe(1)
+    expect(lapse.stability).toBeLessThanOrEqual(1)
+  })
+
+  it('previews increasing intervals across ratings', () => {
+    const preview = previewIntervals(undefined, 0)
+    expect(preview.again).toBe('6时')
+    expect(preview.easy).toBe('7天')
+  })
+})
+
+describe('mastery model', () => {
+  it('marks points without evidence as unseen and shrinks a single answer toward 0.5', () => {
+    const points = [point('k1'), point('k2')]
+    const mastery = computeMastery(points, [question('q1', ['k1'])], [stat('q1', 1, 1, 1)], [], 0)
+    expect(mastery.get('k2')?.level).toBe('unseen')
+    expect(mastery.get('k1')?.mastery).toBeCloseTo(0.75)
+  })
+
+  it('blends quiz and recall evidence and reports graph metrics', () => {
+    const points = [point('k1', { importance: 3 }), point('k2', { prerequisites: ['k1'] })]
+    const recall = scheduleRecall(undefined, 'easy', { ...base }, 0)
+    const questions = [question('q1', ['k2']), question('q2', ['k2'])]
+    const mastery = computeMastery(points, questions, [stat('q1', 1, 3, 3), stat('q2', 1, 2, 2)], [recall], 0)
+    expect(mastery.get('k1')?.level).toBe('solid')
+    const metrics = graphMetrics(points, mastery, [recall], 0)
+    expect(metrics.explored).toBe(2)
+    expect(metrics.prerequisiteGaps).toBe(0)
+    expect(metrics.retention7d).toBeCloseTo(0.9, 1)
+  })
+
+  it('puts due recitations ahead of new and settled points', () => {
+    const points = [point('fresh', { importance: 3 }), point('k1'), point('settled')]
+    const due = scheduleRecall(undefined, 'hard', base, 0)
+    const settled = scheduleRecall(undefined, 'easy', { ...base, id: 's::settled', knowledgeId: 'settled' }, 0)
+    const queue = recitationQueue(points, new Map(), [due, settled], 2 * DAY)
+    expect(queue.map((item) => item.id)).toEqual(['k1', 'fresh', 'settled'])
+  })
+})
+
+describe('recitation masking', () => {
+  it('hides more terms as memory strengthens', () => {
+    const text = '归一化把特征缩放到区间，对异常值敏感，依赖最大最小值'
+    const terms = ['归一化', '异常值', '最大最小值']
+    const weak = maskKnowledgeText(text, terms, 0.2).filter((piece) => piece.hidden)
+    const strong = maskKnowledgeText(text, terms, 1).filter((piece) => piece.hidden)
+    expect(weak).toHaveLength(1)
+    expect(strong.map((piece) => piece.text)).toEqual(['归一化', '异常值', '最大最小值'])
+  })
+
+  it('caps blanks when terms repeat', () => {
+    const text = Array.from({ length: 5 }, () => '均值与方差').join('，') + '，标准差'
+    const hidden = maskKnowledgeText(text, ['均值', '方差', '标准差'], 1).filter((piece) => piece.hidden)
+    expect(hidden.length).toBeLessThanOrEqual(7)
+    expect(hidden.length).toBeGreaterThan(0)
+  })
+})
+
+describe('force layout', () => {
+  it('is deterministic and separates overlapping nodes', () => {
+    const nodes = ['a', 'b', 'c'].map((id) => ({ id, radius: 10, group: 'g' }))
+    const links = [{ source: 'a', target: 'b', strength: 1 }, { source: 'b', target: 'missing', strength: 1 }]
+    const first = new ForceSimulation(nodes, links)
+    const second = new ForceSimulation(nodes, links)
+    first.run(200)
+    second.run(200)
+    expect(first.links).toHaveLength(1)
+    expect(first.node('a')?.x).toBeCloseTo(second.node('a')!.x)
+    const [a, b] = [first.node('a')!, first.node('b')!]
+    expect(Math.hypot(a.x - b.x, a.y - b.y)).toBeGreaterThan(40)
+  })
+})

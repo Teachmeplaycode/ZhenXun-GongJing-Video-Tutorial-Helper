@@ -1,0 +1,500 @@
+export const READING_WRITING_QUESTION_TYPES = ['reading', 'writing', 'passage_cloze', 'translation', 'vocabulary'] as const
+export const MATH_QUESTION_TYPES = ['calculation', 'drawing', 'proof'] as const
+export const PRACTICE_QUESTION_TYPES = ['choice', 'true_false', 'blank', 'short', 'code', ...MATH_QUESTION_TYPES, ...READING_WRITING_QUESTION_TYPES] as const
+export const QUESTION_TYPES = [...PRACTICE_QUESTION_TYPES, 'cloze'] as const
+
+export type QuestionType = (typeof QUESTION_TYPES)[number]
+
+export type ReadingWritingQuestionType = (typeof READING_WRITING_QUESTION_TYPES)[number]
+export type MathQuestionType = (typeof MATH_QUESTION_TYPES)[number]
+export type AnswerLanguage = 'en' | 'zh'
+export type MathResponse = [result: string, working: string, image: string]
+
+export type QuestionOption = {
+  label: string
+  text: string
+}
+
+export type OcrBox = {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+export type OcrLine = {
+  id: string
+  text: string
+  confidence: number
+  box: OcrBox
+}
+
+export type OcrEngineKind = 'pdf_text' | 'pdf_text_low_quality' | 'rapidocr' | 'paddle' | 'browser_onnx' | 'manual' | 'pending' | 'failed'
+
+export type OcrReviewState = 'confirmed' | 'needs_review' | 'ignored'
+
+export type OcrQuestionCandidate = {
+  id: string
+  pageNumber: number
+  type: QuestionType
+  stem: string
+  options: QuestionOption[]
+  answer: string
+  raw: string
+  confidence: number
+  warnings: string[]
+  ignored: boolean
+  reviewState: OcrReviewState
+  engine: OcrEngineKind
+  visual: QuestionVisual
+}
+
+export type OcrPage = {
+  pageNumber: number
+  assetId: string
+  width: number
+  height: number
+  engine?: OcrEngineKind
+  pageReviewState?: OcrReviewState
+  candidateCount?: number
+  error?: string
+  lines: OcrLine[]
+  candidates?: OcrQuestionCandidate[]
+}
+
+export type OcrSourceKind = 'pdf' | 'image' | 'text'
+
+export type OcrImportMode = 'auto' | 'manual_text'
+
+export type OcrJobStatus = 'processing' | 'complete' | 'failed'
+
+export type QuestionVisual = {
+  source: 'ocr' | 'synthetic_text' | 'manual'
+  assetId: string
+  pageNumber: number
+  pageWidth: number
+  pageHeight: number
+  box: OcrBox
+  lineIds: string[]
+  confidence: number
+  engine?: OcrEngineKind
+}
+
+export type QuestionReference = { title: string; url: string }
+
+export type ParsedQuestion = {
+  id: string
+  type: QuestionType
+  suggestedType?: QuestionType
+  stem: string
+  passage?: string
+  readingEvidence?: string
+  options: QuestionOption[]
+  answer: string
+  explanation?: string
+  answerLanguage?: AnswerLanguage
+  reference?: QuestionReference
+  answerSource?: 'source' | 'ai' | 'missing'
+  sourceLabel?: string
+  blankAnswers?: string[][]
+  programming?: ProgrammingQuestion
+  knowledgeIds?: string[]
+  raw: string
+  confidence: number
+  warnings: string[]
+  enabled: boolean
+  ignored?: boolean
+  ocrReviewState?: OcrReviewState
+  visual?: QuestionVisual
+}
+
+export type StudySet = {
+  id: string
+  title: string
+  sourceFile: string
+  questions: ParsedQuestion[]
+  knowledge?: KnowledgePoint[]
+  origin?: ImportMode
+  typeReview?: QuestionTypeReview
+  importWarnings?: string[]
+  ocr?: {
+    enabled: boolean
+    mode: OcrImportMode
+    sourceKind: OcrSourceKind
+    jobId?: string
+    status?: OcrJobStatus
+    processedPages?: number
+    totalPages?: number
+    error?: string
+    pages: OcrPage[]
+  }
+  createdAt: number
+  updatedAt: number
+}
+
+export type QuizConfig = {
+  count: number
+  types: QuestionType[]
+  enableCloze: boolean
+  clozeRatio: number
+  reviewMode: ReviewMode
+}
+
+export type ClozeBlank = {
+  id: string
+  answer: string
+}
+
+export type ClozePayload = {
+  text: string
+  blanks: ClozeBlank[]
+}
+
+export type QuizQuestion = ParsedQuestion & {
+  sourceType: QuestionType
+  cloze?: ClozePayload
+}
+
+export type UserAnswer = {
+  questionId: string
+  value: string | string[]
+}
+
+export type CodeLanguage = 'python' | 'cpp'
+export type CodeTest = { input: string; expected: string; public: boolean }
+export type ProgrammingQuestion = { language: CodeLanguage; tests: CodeTest[] }
+export type CodeVerdict = 'executed' | 'accepted' | 'wrong_answer' | 'compile_error' | 'runtime_error' | 'time_limit' | 'output_limit'
+export type CodeRunResult = {
+  autoImports?: string[]
+  verdict: CodeVerdict
+  passed: number
+  total: number
+  durationMs: number
+  cases: { index: number; verdict: CodeVerdict; durationMs: number; input?: string; expected?: string | null; output?: string; stderr?: string }[]
+}
+export type CodeSubmission = { language: CodeLanguage; source: string; result: CodeRunResult }
+
+export type CodeReviewItem = { text: string; status: 'met' | 'partial' | 'missing'; note: string; evidence?: string; optional?: boolean }
+
+/** AI judgement of a programming answer without stdin/stdout tests, grounded in a real run. */
+export type CodeReview = {
+  verdict: 'correct' | 'partial' | 'wrong'
+  score: number
+  summary: string
+  requirements: CodeReviewItem[]
+  issues: { line: number | null; message: string }[]
+  suggestion: string
+  run: { verdict: CodeVerdict; stdout: string; stderr: string; durationMs: number; autoImports?: string[] } | null
+  model: string
+  reviewedAt: number
+  /** The exact code that was judged; a review only counts while the answer still matches it. */
+  source: string
+  language: CodeLanguage
+}
+
+export type LanguageReview = {
+  score: number
+  summary: string
+  referenceAnswer: string
+  issues: { original: string; suggestion: string; reason: string }[]
+  model: string
+}
+
+export type JudgeEnvironment = {
+  docker: { available: boolean; version?: string; image?: string; imageReady?: boolean; imageCreated?: string; error?: string }
+  packages: string[]
+  build: { state: 'idle' | 'building' | 'done' | 'failed'; log: string[]; startedAt: number; finishedAt: number }
+  reviewer: { via: 'api' | 'ollama'; model: string }
+}
+
+export type GradeStatus = 'correct' | 'partial' | 'review' | 'wrong'
+
+export type ResultFilter = 'all' | 'wrong' | 'review' | 'correct'
+
+export type ReviewMode = 'random' | 'mistakes_first' | 'mistakes_only'
+
+export type GradedQuestion = {
+  question: QuizQuestion
+  userAnswer: string | string[]
+  expectedAnswer: string
+  score: number
+  status: GradeStatus
+  detail: string
+  codeResult?: CodeRunResult
+  codeLanguage?: CodeLanguage
+  codeReview?: CodeReview
+  languageReview?: LanguageReview
+  aiFeedbackOnly?: boolean
+  hintsUsed?: number
+}
+
+export type Attempt = {
+  id: string
+  studySetId: string
+  answers: UserAnswer[]
+  results: GradedQuestion[]
+  score: number
+  createdAt: number
+}
+
+export type QuestionReviewStat = {
+  id: string
+  studySetId: string
+  questionId: string
+  attempts: number
+  correctCount: number
+  reviewCount: number
+  wrongCount: number
+  correctStreak: number
+  lastStatus: GradeStatus
+  lastScore: number
+  lastAttemptAt: number
+  updatedAt: number
+}
+
+export type ImportedText = {
+  title: string
+  sourceFile: string
+  text: string
+  questions?: ParsedQuestion[]
+  knowledge?: KnowledgePoint[]
+  questionLinks?: Record<string, string[]>
+  typeReview?: QuestionTypeReview
+  importWarnings?: string[]
+  ocr?: ImportedOcr
+}
+
+export type ImportBatchItem = {
+  id: string
+  name: string
+  status: 'queued' | 'processing' | 'complete' | 'failed' | 'cancelled'
+  error?: string
+  importWarnings?: string[]
+  studySetId?: string
+  jobId?: string
+}
+
+export type ImportedOcrAsset = {
+  id: string
+  mimeType: string
+  dataUrl: string
+  width: number
+  height: number
+}
+
+export type ImportedOcr = {
+  mode: OcrImportMode
+  sourceKind: OcrSourceKind
+  jobId?: string
+  status?: OcrJobStatus
+  processedPages?: number
+  totalPages?: number
+  error?: string
+  pages: OcrPage[]
+  assets: ImportedOcrAsset[]
+}
+
+export type ImportOptions = {
+  textOcrEnabled: boolean
+}
+
+export type AiProvider = 'deepseek' | 'openai'
+
+export type AiSettings = {
+  provider: AiProvider
+  baseUrl: string
+  model: string
+  hasApiKey: boolean
+  apiKeyPreview: string
+  /** Who organises material and writes questions. */
+  generator: 'api' | 'ollama'
+  localTypeReview: boolean
+  typeReviewProvider: 'api' | 'ollama'
+  typeReviewApiModel: string
+  ollamaUrl: string
+  ollamaModel: string
+  assistModel: string
+  assistProvider: 'api' | 'ollama'
+  assistApiModel: string
+  typeReviewModel: string
+  completionModel: string
+  completionProvider: 'api' | 'ollama'
+  completionApiModel: string
+  /** DeepSeek thinking: none keeps imports fast; higher levels trade time for quality. */
+  reasoningEffort: 'none' | 'low' | 'high' | 'max'
+  /** Who judges code questions that have no stdin/stdout tests. */
+  codeReviewer: 'api' | 'ollama'
+  codeReviewModel: string
+  reviewApiModel: string
+  visionReviewer: 'api' | 'ollama'
+  visionReviewModel: string
+  visionReviewApiModel: string
+  /** Handwritten-exam mode: run code without imports by adding the ones it uses. */
+  autoImports: boolean
+  /** Allow checking knowledge points against the web through DeepSeek's Search API. */
+  webSearch: boolean
+}
+
+export type OllamaModel = { name: string; size: number; parameterSize: string; family: string }
+
+export type OllamaStatus = { available: boolean; url: string; version?: string; models: OllamaModel[]; latencyMs?: number; error?: string }
+
+export type ApiModelDetail = {
+  id: string
+  name: string
+  contextWindow: number | null
+  maxOutput: number | null
+  inputModalities: string[]
+  effortLevels: string[]
+}
+
+export type ApiTestResult = { ok: boolean; models?: string[]; details?: ApiModelDetail[]; modelFound?: boolean | null; latencyMs?: number; error?: string }
+
+export type WebSource = { index: number; title: string; url: string; site: string; date: string | null }
+
+export type WebCheck = {
+  verdict: 'consistent' | 'partial' | 'conflict' | 'unknown'
+  note: string
+  corrections: string[]
+  citations: number[]
+  sources: WebSource[]
+  query: string
+  checkedAt: number
+}
+
+export type QuestionTypeReview = {
+  reviewed: number
+  classified: number
+  total: number
+  interrupted: boolean
+}
+
+export type AiImportJob = {
+  id: string
+  status: 'processing' | 'complete' | 'failed' | 'cancelled'
+  stage: string
+  completedBatches: number
+  totalBatches?: number
+  questionCount: number
+  knowledgeCount?: number
+  mode?: ImportMode
+  typeReview?: QuestionTypeReview
+  sourceFile: string
+  error: string
+  result?: ImportedText
+}
+
+export type QuizDraft = {
+  studySetId: string
+  questions: QuizQuestion[]
+  answers: Record<string, string | string[]>
+  codeSubmissions?: Record<string, CodeSubmission>
+  codeReviews?: Record<string, CodeReview>
+  codeLanguages?: Record<string, CodeLanguage>
+  hintUsage?: Record<string, number>
+  activeQuestionIndex: number
+  config: QuizConfig
+}
+
+export type StudyAsset = {
+  id: string
+  studySetId: string
+  mimeType: string
+  width: number
+  height: number
+  blob: Blob
+  createdAt: number
+}
+
+export type ImportMode = 'questions' | 'material' | 'knowledge'
+
+export type KnowledgePoint = {
+  id: string
+  title: string
+  chapter: string
+  summary: string
+  keyPoints: string[]
+  terms: string[]
+  importance: 1 | 2 | 3
+  /** Ids of points that should be learned before this one. */
+  prerequisites: string[]
+  related: string[]
+  /** Latest web check of this point, if the user ran one. */
+  web?: WebCheck
+}
+
+export type RecallRating = 'again' | 'hard' | 'good' | 'easy'
+
+/** Spaced-recall memory for one knowledge point, fed by recitation ratings. */
+export type KnowledgeStat = {
+  id: string
+  studySetId: string
+  knowledgeId: string
+  reviews: number
+  lapses: number
+  /** Days until recall probability drops to ~90%. */
+  stability: number
+  difficulty: number
+  lastRating: RecallRating
+  lastReviewedAt: number
+  dueAt: number
+}
+
+export type MasteryLevel = 'unseen' | 'weak' | 'learning' | 'solid' | 'mastered'
+
+export type KnowledgeMastery = {
+  knowledgeId: string
+  /** 0–1 blended estimate; null until there is any evidence. */
+  mastery: number | null
+  quiz: number | null
+  recall: number | null
+  level: MasteryLevel
+  questionCount: number
+  attempted: number
+  due: boolean
+}
+
+export type AssistMode = 'hint' | 'complete' | 'recall'
+
+export type MistakeReason = 'concept' | 'memory' | 'reading' | 'calculation' | 'careless'
+
+/** One question in the mistake book; it leaves the open list after consecutive correct answers. */
+export type MistakeEntry = {
+  id: string
+  studySetId: string
+  questionId: string
+  wrongCount: number
+  firstWrongAt: number
+  lastWrongAt: number
+  lastAnswer: string | string[]
+  lastStatus: GradeStatus
+  lastScore: number
+  reason?: MistakeReason
+  note: string
+  correctStreak: number
+  resolved: boolean
+  resolvedAt?: number
+}
+
+/** Graph-wide mastery at a point in time, for the trend line. */
+export type MasterySnapshot = {
+  id: string
+  studySetId: string
+  at: number
+  sync: number
+  explored: number
+  mastered: number
+  due: number
+  source: 'quiz' | 'recite'
+}
+
+/** What one practice round changed, shown on the results page. */
+export type RoundSummary = {
+  at: number
+  knowledgeIds: string[]
+  before: Record<string, number | null>
+  after: Record<string, number | null>
+  ratings: Record<string, RecallRating>
+  mistakesAdded: number
+  mistakesResolved: number
+}

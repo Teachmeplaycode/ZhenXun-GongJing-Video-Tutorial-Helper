@@ -1,0 +1,182 @@
+import { describe, expect, it } from 'vitest'
+import { parseQuestions } from './questionParser'
+
+describe('parseQuestions', () => {
+  it('imports calculation, drawing and proof sections and keeps rubric out of the reference answer', () => {
+    const questions = parseQuestions(`## 高数计算题
+1. 求 ∫₀¹ x² dx，写出步骤。
+答案：x³/3 在 0 与 1 处的差为 1/3。
+评分要点：原函数与代入上下限各占一半。
+二、作图题
+1. 在同一坐标系中画出 y=x²。
+标注 A. 顶点；B. 对称轴。
+评分标准：顶点和对称轴各占一半。
+## 数学证明题
+1. 证明任意两个奇数的和为偶数。
+参考答案：设两数为 2m+1 和 2n+1，其和为 2(m+n+1)。`)
+
+    expect(questions.map((question) => question.type)).toEqual(['calculation', 'drawing', 'proof'])
+    expect(questions[0]).toMatchObject({ answer: 'x³/3 在 0 与 1 处的差为 1/3。', explanation: '原函数与代入上下限各占一半。' })
+    expect(questions[1]).toMatchObject({ options: [], answerSource: 'missing', explanation: '顶点和对称轴各占一半。' })
+    expect(questions[1].stem).toContain('A. 顶点；B. 对称轴。')
+    expect(questions[1].stem).not.toContain('评分标准')
+    expect(questions[2].answer).toContain('2(m+n+1)')
+  })
+
+  it('classifies an unheaded proof and preserves a calculation choice', () => {
+    const questions = parseQuestions(`1. 证明任意两个奇数的和为偶数。
+设 m,n 为任意整数。
+2. 计算 2+2 的值并选择答案。
+A. 4
+B. 5`)
+
+    expect(questions.map((question) => question.type)).toEqual(['proof', 'choice'])
+    expect(questions[0].stem).toContain('设 m,n 为任意整数。')
+    expect(questions[0].answer).toBe('')
+    expect(questions[1].options).toHaveLength(2)
+  })
+
+  it('imports annotated reading, vocabulary, cloze and writing as independent types', () => {
+    const questions = parseQuestions(`## Reading Comprehension
+Mia missed the bus and walked to school.
+1. How did Mia get to school?
+A. By train
+B. On foot
+Answer: b
+## 英语词汇题
+1. 写出 take care of 的同义短语。
+答案：look after | care for
+## 完形填空
+1. I ____ home ____ a walk.
+Answer: went；after | following
+## Writing
+1. Write a short email inviting a friend to visit.`)
+    expect(questions.map((item) => item.type)).toEqual(['reading', 'vocabulary', 'passage_cloze', 'writing'])
+    expect(questions[0].answer).toBe('B')
+    expect(questions[0].stem).toContain('Mia missed the bus')
+    expect(questions[0].options.map((option) => option.text)).toEqual(['By train', 'On foot'])
+    expect(questions[1].blankAnswers).toEqual([['look after', 'care for']])
+    expect(questions[2].blankAnswers).toEqual([['went'], ['after', 'following']])
+    expect(questions[3]).toMatchObject({ answer: '', answerSource: 'missing' })
+  })
+
+  it('separates objective answers from explanations and restores unnumbered items', () => {
+    const questions = parseQuestions(`一、单项选择题（共 1 题）
+1．支持向量机的核心思想是？
+A．最小化误差
+B．最大化间隔
+参考答案：B　（最大化分类间隔。）
+二、填空题（共 2 题）
+1．用于建模的二维结构是______。
+参考答案：DataFrame　（二维结构。）
+用于表示一维结构的是______。
+参考答案：Series　（一维结构。）`)
+    expect(questions).toHaveLength(3)
+    expect(questions[0].answer).toBe('B')
+    expect(questions[0].explanation).toBe('最大化分类间隔。')
+    expect(questions[2].sourceLabel).toBe('填空题 2')
+    expect(questions[2].stem).not.toContain('参考答案')
+  })
+
+  it('keeps multiline short answers and programming subquestions together', () => {
+    const questions = parseQuestions(`四、简答题（共 1 题）
+1．解释数据集划分。
+参考答案：
+训练集用于拟合。
+测试集用于评估。
+五、编程题（共 1 题）
+编程题一（线性回归）
+使用以下数据训练模型。
+（1）准备数据。
+（2）调用 fit。
+参考答案：
+from sklearn.linear_model import LinearRegression
+model = LinearRegression()
+model.fit(X, y)`)
+    expect(questions).toHaveLength(2)
+    expect(questions[0].answer).toContain('测试集用于评估')
+    expect(questions[1].type).toBe('code')
+    expect(questions[1].stem).toContain('（2）调用 fit')
+    expect(questions[1].answer).toContain('model.fit(X, y)')
+  })
+  it('parses numbered choice questions with compact options', () => {
+    const questions = parseQuestions(`
+1.瀑布模型的存在问题是（  ）。
+A.用户容易参与开发B.缺乏灵活性
+C.用户与开发者易沟通D.适用可变需求
+答案：B
+`)
+
+    expect(questions).toHaveLength(1)
+    expect(questions[0].type).toBe('choice')
+    expect(questions[0].options).toHaveLength(4)
+    expect(questions[0].answer).toBe('B')
+  })
+
+  it('parses true false questions', () => {
+    const questions = parseQuestions(`
+1.开发软件就是编写程序。（  ）
+答案：×
+`)
+
+    expect(questions[0].type).toBe('true_false')
+    expect(questions[0].answer).toBe('×')
+  })
+
+  it('parses paired blank questions without numbering', () => {
+    const questions = parseQuestions(`
+瀑布模型是一个    驱动模型。
+文档
+一般说来，模块之间的耦合程度低则单个模块的内聚程度    。
+高
+`)
+
+    expect(questions).toHaveLength(2)
+    expect(questions[0].type).toBe('blank')
+    expect(questions[0].answer).toBe('文档')
+  })
+
+  it('parses markdown heading short answer questions', () => {
+    const questions = parseQuestions(`
+### 1.什么是软件危机?
+
+软件危机是指软件开发和维护过程中效率低、质量难以保障等问题。
+
+### 2.软件生命期各阶段的任务是什么。
+
+可行性研究、需求分析、概要设计、详细设计、编码、测试和维护。
+`)
+
+    expect(questions).toHaveLength(2)
+    expect(questions[0].type).toBe('short')
+    expect(questions[0].answer).toContain('软件开发')
+  })
+
+  it('infers unnumbered short answer questions from prompt paragraphs', () => {
+    const questions = parseQuestions(`
+什么是软件危机?为什么会产生软件危机？
+软件危机是指在软件开发与维护过程中遇到的一系列严重问题。
+软件生命期各阶段的任务是什么。
+软件生命周期分为可行性研究、需求分析、概要设计、详细设计、编码、测试和维护。
+`)
+
+    expect(questions).toHaveLength(2)
+    expect(questions[1].answer).toContain('概要设计')
+  })
+
+  it('parses irregular numbered question labels', () => {
+    const questions = parseQuestions(`
+1) 第一题
+第一题答案
+（2）第二题
+第二题答案
+① 第三题
+第三题答案
+四、第四题
+第四题答案
+`)
+
+    expect(questions).toHaveLength(4)
+    expect(questions.map((question) => question.stem)).toEqual(['第一题', '第二题', '第三题', '第四题'])
+  })
+})

@@ -1,0 +1,115 @@
+import { flushPromises, mount } from '@vue/test-utils'
+import { createPinia } from 'pinia'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { useReviewStore } from '../stores/review'
+import type { QuizQuestion } from '../types'
+import QuizCard from './QuizCard.vue'
+
+const passage = 'The train had already left by the time she arrived.'
+
+function openQuestion(type: 'translation' | 'writing' | 'reading', options: QuizQuestion['options'] = []): QuizQuestion {
+  return { id: 'q1', type, sourceType: type, stem: 'Practice prompt', passage, options, answer: 'Reference answer',
+    raw: '', confidence: 1, warnings: [], enabled: true }
+}
+
+function mountQuiz(question: QuizQuestion, value: string | string[] = '', enabled = true, assetUrl?: string) {
+  const pinia = createPinia()
+  const store = useReviewStore(pinia)
+  store.assist = { enabled, autoComplete: false }
+  const wrapper = mount(QuizCard, {
+    props: { question, index: 0, total: 1, value, assetUrl },
+    global: { plugins: [pinia] },
+  })
+  return { wrapper, store }
+}
+
+afterEach(() => vi.unstubAllGlobals())
+
+describe('open-language answer assistance', () => {
+  it('honors the switch and skips reading questions with answer choices', async () => {
+    const { wrapper, store } = mountQuiz(openQuestion('translation'), '', false)
+    expect(wrapper.find('.answer-assist').exists()).toBe(false)
+    store.assist.enabled = true
+    await flushPromises()
+    expect(wrapper.get('.answer-assist').text()).toContain('给个提示')
+    expect(wrapper.get('.answer-assist').text()).not.toContain('续写一句')
+    await wrapper.setProps({ question: openQuestion('reading', [{ label: 'A', text: 'First' }, { label: 'B', text: 'Second' }]) })
+    expect(wrapper.find('.answer-assist').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('sends an open reading passage for a hint and counts a displayed hint once', async () => {
+    const request = vi.fn(async (_url: string, _init: RequestInit) => Response.json({ text: '先回看转折处。' }))
+    vi.stubGlobal('fetch', request)
+    const { wrapper, store } = mountQuiz(openQuestion('reading'))
+    await wrapper.get('.answer-assist footer button').trigger('click')
+    await flushPromises()
+    const [url, init] = request.mock.calls[0]
+    expect(url).toBe('/api/assist/hint')
+    expect(JSON.parse(String(init.body))).toMatchObject({ mode: 'hint', type: 'reading', passage, level: 1 })
+    expect(wrapper.get('.assist-hints').text()).toContain('先回看转折处。')
+    expect(store.hintUsage.q1).toBe(1)
+    wrapper.unmount()
+  })
+
+  it('accepts a writing continuation with Tab and preserves the word boundary', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ text: 'in this context' })))
+    const { wrapper, store } = mountQuiz(openQuestion('writing'), 'We can cooperate')
+    await wrapper.get('.answer-assist footer button:nth-child(2)').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.assist-ghost').text()).toContain('in this context')
+    await wrapper.get('textarea').trigger('keydown', { key: 'Tab', shiftKey: true })
+    expect(wrapper.emitted('answer')).toBeUndefined()
+    await wrapper.get('textarea').trigger('keydown', { key: 'Tab' })
+    expect(wrapper.emitted('answer')).toEqual([['q1', 'We can cooperate in this context']])
+    expect(store.hintUsage.q1).toBe(1)
+    wrapper.unmount()
+  })
+})
+
+it('renders each marked blank with its own position even without a reference answer', async () => {
+  const { wrapper } = mountQuiz({
+    ...openQuestion('reading'),
+    type: 'blank', sourceType: 'blank', stem: 'First ____, then ____.', answer: '',
+  }, '', false)
+  expect(wrapper.findAll('.blank-list input')).toHaveLength(2)
+  await wrapper.get('input[placeholder="第 2 空"]').setValue('check')
+  expect(wrapper.emitted('answer')).toEqual([['q1', ['', 'check']]])
+  wrapper.unmount()
+})
+
+it('labels the requested language for writing independently of the prompt language', async () => {
+  const question = { ...openQuestion('writing'), stem: '描述一处你喜爱的自然景观。' }
+  const { wrapper } = mountQuiz({ ...question, answerLanguage: 'en' }, '', false)
+  expect(wrapper.get('.essay-box > span').text()).toBe('用英文写作')
+  expect(wrapper.get('textarea').attributes('lang')).toBe('en')
+
+  await wrapper.setProps({ question: { ...question, answerLanguage: 'zh' } })
+  expect(wrapper.get('.essay-box > span').text()).toBe('用中文写作')
+  expect(wrapper.get('textarea').attributes('lang')).toBe('zh')
+
+  await wrapper.setProps({ question })
+  expect(wrapper.get('.essay-box > span').text()).toBe('输入你的作文')
+  expect(wrapper.get('textarea').attributes('lang')).toBeUndefined()
+  wrapper.unmount()
+})
+
+describe('image question answers', () => {
+  const question: QuizQuestion = {
+    ...openQuestion('reading'),
+    type: 'short', sourceType: 'short', passage: '', answer: '',
+    visual: {
+      source: 'manual', assetId: 'asset_1', pageNumber: 1, pageWidth: 100, pageHeight: 100,
+      box: { x: 0, y: 0, width: 1, height: 1 }, lineIds: [], confidence: 1,
+    },
+  }
+
+  it('keeps the question screenshot and records a typed answer in the photo-capable response', async () => {
+    const { wrapper } = mountQuiz(question, '', false, 'blob:problem')
+    expect(wrapper.get('img[alt="题目截图"]').attributes('src')).toBe('blob:problem')
+    expect(wrapper.get('input[type="file"]').attributes('aria-label')).toBe('选择作答图片')
+    await wrapper.get('textarea').setValue('先求导，再判断极值。')
+    expect(wrapper.emitted('answer')).toEqual([['q1', ['', '先求导，再判断极值。', '']]])
+    wrapper.unmount()
+  })
+})

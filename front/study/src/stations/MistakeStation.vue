@@ -1,0 +1,260 @@
+<script setup lang="ts">
+import { computed, ref } from 'vue'
+import { Check, ChevronDown, RotateCcw, Swords, Trash2, Undo2 } from 'lucide-vue-next'
+import { useReviewStore } from '../stores/review'
+import QuestionReferenceLink from '../components/QuestionReferenceLink.vue'
+import QuestionVisualImage from '../components/QuestionVisualImage.vue'
+import MathAnswerView from '../components/MathAnswerView.vue'
+import { MISTAKE_REASONS, RESOLVE_STREAK } from '../services/mistakes/mistakeBook'
+import { isChoiceQuestion, isVisualOnlyQuestion, visualQuestionTypeLabel } from '../services/questions/visualQuestion'
+import { isMathQuestionType } from '../services/questions/mathResponse'
+import type { MathQuestionType, MistakeEntry, MistakeReason, ParsedQuestion, QuestionType } from '../types'
+
+type StatusFilter = 'open' | 'resolved' | 'all'
+
+const store = useReviewStore()
+const status = ref<StatusFilter>('open')
+const reason = ref<MistakeReason | 'none' | ''>('')
+const type = ref<QuestionType | ''>('')
+const knowledge = ref('')
+const notes = ref<Record<string, string>>({})
+let noteTimers: Record<string, ReturnType<typeof setTimeout>> = {}
+
+const questionById = computed(() => new Map((store.currentSet?.questions ?? []).map((question) => [question.id, question])))
+const entries = computed(() => store.mistakes
+  .filter((entry) => questionById.value.has(entry.questionId))
+  .sort((a, b) => Number(a.resolved) - Number(b.resolved) || b.wrongCount - a.wrongCount || b.lastWrongAt - a.lastWrongAt))
+const byStatus = computed(() => entries.value.filter((entry) => status.value === 'all' || (status.value === 'open') !== entry.resolved))
+const visible = computed(() => byStatus.value.filter((entry) => {
+  const question = questionById.value.get(entry.questionId)!
+  if (reason.value === 'none' ? entry.reason : reason.value && entry.reason !== reason.value) return false
+  if (type.value && question.type !== type.value) return false
+  if (knowledge.value && !question.knowledgeIds?.includes(knowledge.value)) return false
+  return true
+}))
+const enabledIds = computed(() => new Set(store.enabledQuestions.map((question) => question.id)))
+const practiceIds = computed(() => visible.value.filter((entry) => !entry.resolved && enabledIds.value.has(entry.questionId)).map((entry) => entry.questionId))
+const openCount = computed(() => entries.value.filter((entry) => !entry.resolved).length)
+const resolvedCount = computed(() => entries.value.length - openCount.value)
+
+function countBy<T extends string>(pick: (entry: MistakeEntry, question: ParsedQuestion) => T[] | T | undefined) {
+  const counts = new Map<T, number>()
+  for (const entry of byStatus.value) {
+    const value = pick(entry, questionById.value.get(entry.questionId)!)
+    for (const key of Array.isArray(value) ? value : value ? [value] : []) counts.set(key, (counts.get(key) ?? 0) + 1)
+  }
+  return counts
+}
+const reasonCounts = computed(() => countBy((entry) => entry.reason ?? ('none' as const)))
+const typeCounts = computed(() => countBy((_, question) => question.type))
+const knowledgeCounts = computed(() => countBy((_, question) => question.knowledgeIds ?? []))
+const knowledgeOptions = computed(() => store.knowledgePoints.filter((point) => knowledgeCounts.value.has(point.id))
+  .sort((a, b) => (knowledgeCounts.value.get(b.id) ?? 0) - (knowledgeCounts.value.get(a.id) ?? 0)))
+const reasonBars = computed(() => {
+  const rows = [...MISTAKE_REASONS.map((item) => ({ id: item.id as string, label: item.label })), { id: 'none', label: '还没标注' }]
+    .map((row) => ({ ...row, count: reasonCounts.value.get(row.id as MistakeReason) ?? 0 }))
+  const max = Math.max(1, ...rows.map((row) => row.count))
+  return rows.map((row) => ({ ...row, share: row.count / max }))
+})
+const typeOptions = computed(() => [...typeCounts.value].map(([value, count]) => ({ value, count, label: visualQuestionTypeLabel({ type: value }) })))
+
+function question(entry: MistakeEntry) {
+  return questionById.value.get(entry.questionId)!
+}
+
+function assetUrl(entry: MistakeEntry) {
+  const visual = question(entry).visual
+  return visual ? store.assetUrls[visual.assetId] : undefined
+}
+
+function titleOf(id: string) {
+  return store.knowledgePoints.find((point) => point.id === id)?.title ?? ''
+}
+
+function answerText(value: string | string[] | undefined, item: ParsedQuestion) {
+  const text = Array.isArray(value) ? value.filter(Boolean).join('；') : value ?? ''
+  if (!text.trim()) return '未作答'
+  if (item.type === 'true_false') return text === '√' ? '正确' : text === '×' ? '错误' : text
+  if (isChoiceQuestion(item)) {
+    return text.split('').map((label) => {
+      const option = item.options.find((candidate) => candidate.label === label)
+      return option ? `${label}. ${option.text}` : label
+    }).join('；')
+  }
+  return text
+}
+
+function correctText(item: ParsedQuestion) {
+  if (item.blankAnswers?.length) return item.blankAnswers.map((group) => group.join(' / ')).join('；')
+  return answerText(item.answer, item)
+}
+
+function optionState(entry: MistakeEntry, label: string) {
+  const picked = Array.isArray(entry.lastAnswer) ? entry.lastAnswer.join('') : entry.lastAnswer
+  const correct = question(entry).answer.includes(label)
+  return { correct, picked: picked.includes(label) }
+}
+
+function ago(time: number) {
+  const days = Math.floor((Date.now() - time) / 86_400_000)
+  return days <= 0 ? '今天' : days === 1 ? '昨天' : `${days} 天前`
+}
+
+function noteValue(entry: MistakeEntry) {
+  return notes.value[entry.questionId] ?? entry.note
+}
+
+function onNote(entry: MistakeEntry, value: string) {
+  notes.value[entry.questionId] = value
+  clearTimeout(noteTimers[entry.questionId])
+  noteTimers[entry.questionId] = setTimeout(() => { void store.updateMistake(entry.questionId, { note: value }) }, 600)
+}
+
+function toggleReason(entry: MistakeEntry, value: MistakeReason) {
+  void store.updateMistake(entry.questionId, { reason: entry.reason === value ? undefined : value })
+}
+
+function resetFilters() {
+  reason.value = ''
+  type.value = ''
+  knowledge.value = ''
+}
+</script>
+
+<template>
+  <section class="mistakes-page">
+    <header class="page-head">
+      <div>
+        <h1>错题本</h1>
+        <p class="muted">{{ openCount }} 道待巩固 · {{ resolvedCount }} 道已掌握 · 连续答对 {{ RESOLVE_STREAK }} 次会自动移到「已掌握」</p>
+      </div>
+      <div class="page-head__actions">
+        <button type="button" class="btn-dark" :disabled="!practiceIds.length" @click="store.practiceMistakes(practiceIds)">
+          <Swords :size="16" /> 重练{{ reason || type || knowledge ? '筛选出的' : '' }} {{ practiceIds.length }} 道
+        </button>
+      </div>
+    </header>
+    <p v-if="store.error" class="banner banner--error" role="alert">{{ store.error }}</p>
+
+    <div class="mistakes-layout">
+      <aside class="mistakes-filters card" aria-label="筛选错题">
+        <div class="segmented segmented--wide" role="radiogroup" aria-label="状态">
+          <button type="button" role="radio" :aria-checked="status === 'open'" :class="{ active: status === 'open' }" @click="status = 'open'">待巩固 {{ openCount }}</button>
+          <button type="button" role="radio" :aria-checked="status === 'resolved'" :class="{ active: status === 'resolved' }" @click="status = 'resolved'">已掌握 {{ resolvedCount }}</button>
+          <button type="button" role="radio" :aria-checked="status === 'all'" :class="{ active: status === 'all' }" @click="status = 'all'">全部</button>
+        </div>
+
+        <div class="filter-block">
+          <p class="section-label">错因分布</p>
+          <ul class="reason-bars" aria-label="按错因统计">
+            <li v-for="bar in reasonBars" :key="bar.id">
+              <button type="button" :aria-pressed="reason === bar.id" :disabled="!bar.count" @click="reason = reason === bar.id ? '' : (bar.id as MistakeReason | 'none')">
+                <span class="reason-bars__label">{{ bar.label }}</span>
+                <span class="reason-bars__track"><i :style="{ width: `${bar.share * 100}%` }" /></span>
+                <span class="reason-bars__value">{{ bar.count }}</span>
+              </button>
+            </li>
+          </ul>
+        </div>
+
+        <div v-if="typeOptions.length > 1" class="filter-block">
+          <p class="section-label">题型</p>
+          <div class="chips">
+            <button v-for="option in typeOptions" :key="option.value" type="button" class="chip" :aria-pressed="type === option.value" @click="type = type === option.value ? '' : option.value">
+              {{ option.label }}<span class="chip-count">{{ option.count }}</span>
+            </button>
+          </div>
+        </div>
+
+        <div v-if="knowledgeOptions.length" class="filter-block">
+          <p class="section-label">知识点</p>
+          <div class="chips">
+            <button v-for="point in knowledgeOptions" :key="point.id" type="button" class="chip" :aria-pressed="knowledge === point.id" @click="knowledge = knowledge === point.id ? '' : point.id">
+              {{ point.title }}<span class="chip-count">{{ knowledgeCounts.get(point.id) }}</span>
+            </button>
+          </div>
+        </div>
+
+        <button v-if="reason || type || knowledge" type="button" class="btn-ghost" @click="resetFilters"><RotateCcw :size="14" /> 清除筛选</button>
+      </aside>
+
+      <div class="mistakes-list">
+        <article v-for="entry in visible" :key="entry.id" class="mistake-card card" :class="{ resolved: entry.resolved }">
+          <header class="mistake-card__meta">
+            <span class="type-pill">{{ visualQuestionTypeLabel(question(entry)) }}</span>
+            <span v-for="id in question(entry).knowledgeIds ?? []" :key="id" class="chip chip--static">{{ titleOf(id) }}</span>
+            <span class="mistake-card__count">错 {{ entry.wrongCount }} 次 · {{ ago(entry.lastWrongAt) }}</span>
+            <span v-if="entry.resolved" class="level-tag level-mastered"><Check :size="12" /> 已掌握</span>
+            <span v-else-if="entry.correctStreak" class="level-tag level-learning">已连对 {{ entry.correctStreak }} 次</span>
+          </header>
+
+          <h3 class="mistake-card__stem">{{ question(entry).stem }}</h3>
+
+          <QuestionVisualImage
+            v-if="question(entry).visual && assetUrl(entry)"
+            :visual="question(entry).visual!"
+            :asset-url="assetUrl(entry)!"
+          />
+
+          <ul v-if="!isVisualOnlyQuestion(question(entry)) && isChoiceQuestion(question(entry)) && question(entry).options.length" class="mistake-options">
+            <li v-for="option in question(entry).options" :key="option.label" :class="{ correct: optionState(entry, option.label).correct, picked: optionState(entry, option.label).picked && !optionState(entry, option.label).correct }">
+              <span class="mistake-options__label">{{ option.label }}</span>{{ option.text }}
+              <span v-if="optionState(entry, option.label).picked" class="mistake-options__tag">你的选择</span>
+            </li>
+          </ul>
+          <div v-else class="mistake-compare">
+            <div class="mistake-compare__mine">
+              <p class="section-label">你上次的答案</p>
+              <MathAnswerView v-if="isMathQuestionType(question(entry).type)" :type="question(entry).type as MathQuestionType" :value="entry.lastAnswer" />
+              <MathAnswerView v-else-if="isVisualOnlyQuestion(question(entry))" :value="entry.lastAnswer" />
+              <pre v-else-if="question(entry).type === 'code'">{{ answerText(entry.lastAnswer, question(entry)) }}</pre>
+              <p v-else>{{ answerText(entry.lastAnswer, question(entry)) }}</p>
+            </div>
+            <div class="mistake-compare__right">
+              <p class="section-label">参考答案</p>
+              <pre v-if="question(entry).type === 'code'">{{ correctText(question(entry)) || '（暂无）' }}</pre>
+              <p v-else>{{ correctText(question(entry)) || '（暂无）' }}</p>
+            </div>
+          </div>
+
+          <details v-if="question(entry).explanation" class="mistake-card__explain">
+            <summary>解析 <ChevronDown :size="14" /></summary>
+            <p>{{ question(entry).explanation }}</p>
+          </details>
+          <QuestionReferenceLink v-if="question(entry).reference" :source="question(entry).reference!" />
+
+          <div class="mistake-card__reason">
+            <span class="section-label">错因</span>
+            <div class="chips">
+              <button v-for="item in MISTAKE_REASONS" :key="item.id" type="button" class="chip" :aria-pressed="entry.reason === item.id" @click="toggleReason(entry, item.id)">{{ item.label }}</button>
+            </div>
+          </div>
+          <textarea
+            class="mistake-card__note"
+            rows="2"
+            :value="noteValue(entry)"
+            placeholder="写下当时怎么想的、正确思路是什么，下次复习时最有用"
+            aria-label="错题笔记"
+            @input="onNote(entry, ($event.target as HTMLTextAreaElement).value)"
+          />
+
+          <footer class="mistake-card__actions">
+            <button type="button" class="btn-outline btn-sm" :disabled="!enabledIds.has(entry.questionId)" @click="store.practiceMistakes([entry.questionId])"><Swords :size="14" /> 单独重练</button>
+            <button v-if="!entry.resolved" type="button" class="btn-ghost" @click="store.updateMistake(entry.questionId, { resolved: true })"><Check :size="14" /> 标记已掌握</button>
+            <button v-else type="button" class="btn-ghost" @click="store.updateMistake(entry.questionId, { resolved: false })"><Undo2 :size="14" /> 放回待巩固</button>
+            <button type="button" class="btn-ghost danger" @click="store.removeMistake(entry.questionId)"><Trash2 :size="14" /> 移出错题本</button>
+          </footer>
+        </article>
+
+        <div v-if="!visible.length" class="empty-panel card">
+          <template v-if="!entries.length">
+            <p><strong>还没有错题</strong></p>
+            <p class="muted">做错或只对一部分的题会自动收进来，记录你的答案和错的次数。</p>
+            <button type="button" class="btn-dark" @click="store.openPractice()"><Swords :size="16" /> 去练习</button>
+          </template>
+          <p v-else class="muted">这个筛选下没有错题。</p>
+        </div>
+      </div>
+    </div>
+  </section>
+</template>

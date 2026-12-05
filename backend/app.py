@@ -20,13 +20,15 @@ from uuid import UUID
 import httpx
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
-from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from modules import accounts, archive, backup, blender, readiness, clip, compare, compare_check, log, members, playback, recipe, recipe_revise, recipe_script, spend, steps, steps_pipeline, steps_review, stuck, visitors
 from modules.blender import check as blender_check
 from modules.chapters.router import ChapterService
+from modules.study.recall_mount import recall_app
+from modules.study.router import create_router as create_study_router
 from modules.suggest import SuggestService
 from modules.complete import CompleteService
 from modules.notes.router import NotesService
@@ -531,6 +533,12 @@ spend.use(lambda: DATA_ROOT / "spend.sqlite3")  # the public site's daily spend 
 member_service = members.Members(lambda: DATA_ROOT / "members.sqlite3", lambda: visitors.secret(DATA_ROOT),
                                  lambda old, new: store.reassign(old, new))
 app.include_router(member_service.router)
+app.include_router(create_study_router(
+    get_job=own_job, conversation_id=lambda job_id: store.conversation_id(job_id),
+    children=lambda root_id: store.children(root_id), messages=lambda root_id: store.conversation_messages(root_id),
+    get_client=get_llm, vision_enabled=vision_enabled,
+), dependencies=[Depends(local_config.local_only)])
+app.mount("/api/study/recall", recall_app(DATA_ROOT))
 chapter_service = ChapterService(lambda job_id: get_job(job_id), spawn, lambda: get_llm(), cutting, lambda job: find_cuts(job))
 app.include_router(chapter_service.router)
 suggest_service = SuggestService(lambda job_id: get_job(job_id), spawn, lambda: get_llm())

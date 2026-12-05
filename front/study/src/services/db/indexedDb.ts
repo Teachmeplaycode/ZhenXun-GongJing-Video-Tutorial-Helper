@@ -1,0 +1,418 @@
+import { openDB, type DBSchema, type IDBPDatabase } from 'idb'
+import type { Attempt, GradedQuestion, GradeStatus, KnowledgeStat, MasterySnapshot, MistakeEntry, QuestionReviewStat, StudyAsset, StudySet } from '../../types'
+import { isManualAssessment, summarizeScore } from '../grading/grader'
+import { applyResults, mistakeId } from '../mistakes/mistakeBook'
+import { restoreQuestionType } from '../questions/questionTypes'
+import { restoreLegacyWriting } from '../questions/legacyWriting'
+
+const DEFERRED_BY_USER = '保留为待复习'
+
+function updateReviewStat(stat: QuestionReviewStat, previous: GradeStatus, result: GradedQuestion) {
+  const { status, score } = result
+  stat.correctCount += Number(status === 'correct') - Number(previous === 'correct')
+  stat.wrongCount += Number(status === 'wrong') - Number(previous === 'wrong')
+  stat.reviewCount += Number(status === 'review' || status === 'partial') - Number(previous === 'review' || previous === 'partial')
+  stat.correctStreak = status === 'correct' ? Math.max(1, stat.correctStreak) : 0
+  stat.lastStatus = status
+  stat.lastScore = score
+  stat.updatedAt = Date.now()
+}
+
+export async function reviseAttemptAssessment(attemptId: string, questionId: string, status: 'correct' | 'review' | 'wrong'): Promise<void> {
+  const db = await getDb()
+  const tx = db.transaction(['attempts', 'reviewStats'], 'readwrite')
+  const attempt = await tx.objectStore('attempts').get(attemptId)
+  const result = attempt?.results.find((item) => item.question.id === questionId)
+  if (!attempt || !result) return
+  const previousStatus = result.status
+  result.status = status
+  result.score = status === 'correct' ? 1 : 0
+  result.detail = status === 'correct' ? '已自评为掌握' : status === 'wrong' ? '已自评为未掌握' : DEFERRED_BY_USER
+  attempt.score = summarizeScore(attempt.results)
+  await tx.objectStore('attempts').put(cloneForDb(attempt))
+  const stat = await tx.objectStore('reviewStats').get(createReviewStatId(attempt.studySetId, questionId))
+  if (stat?.lastAttemptAt === attempt.createdAt) {
+    updateReviewStat(stat, previousStatus, result)
+    await tx.objectStore('reviewStats').put(stat)
+  }
+  await tx.done
+}
+
+/** Merge new language grades into the saved round without replacing a later self-assessment. */
+export async function reviseAttemptLanguageReviews(attempt: Attempt): Promise<void> {
+  const candidates = new Map(attempt.results.filter((result) => result.languageReview).map((result) => [result.question.id, result]))
+  if (!candidates.size) return
+  const db = await getDb()
+  const tx = db.transaction(['attempts', 'reviewStats', 'mistakes', 'studySets'], 'readwrite')
+  const attempts = tx.objectStore('attempts')
+  const stats = tx.objectStore('reviewStats')
+  const mistakes = tx.objectStore('mistakes')
+  try {
+    const saved = await attempts.get(attempt.id)
+    if (!saved || saved.studySetId !== attempt.studySetId || saved.createdAt !== attempt.createdAt) {
+      await tx.done
+      return
+    }
+    const sourceFile = (await tx.objectStore('studySets').get(saved.studySetId))?.sourceFile
+    let history: Attempt[] | undefined
+    let changed = false
+    for (const pending of saved.results) {
+      const question = restoreLegacyWriting(pending.question, sourceFile)
+      const repairedWriting = question !== pending.question
+      if ((pending.languageReview && !repairedWriting) || pending.codeReview || isManualAssessment(pending)) continue
+      const grade = candidates.get(pending.question.id)
+      if (!grade?.languageReview || grade.question.type !== question.type ||
+        grade.question.stem !== question.stem || grade.question.passage !== question.passage ||
+        grade.question.answer !== question.answer || grade.question.answerLanguage !== question.answerLanguage ||
+        JSON.stringify(grade.userAnswer) !== JSON.stringify(pending.userAnswer)) continue
+
+      const previousStatus = pending.status
+      const previousScore = pending.score
+      pending.question = question
+      pending.languageReview = grade.languageReview
+      pending.aiFeedbackOnly = grade.aiFeedbackOnly
+      pending.expectedAnswer = grade.expectedAnswer
+      pending.score = grade.score
+      pending.status = grade.status
+      pending.detail = grade.detail
+      if (grade.hintsUsed !== undefined) pending.hintsUsed = grade.hintsUsed
+      changed = true
+
+      if (pending.status === previousStatus && pending.score === previousScore) continue
+      const stat = await stats.get(createReviewStatId(saved.studySetId, pending.question.id))
+      if (stat?.lastAttemptAt === saved.createdAt) {
+        updateReviewStat(stat, previousStatus, pending)
+        await stats.put(stat)
+        const mistake = await mistakes.get(mistakeId(saved.studySetId, pending.question.id))
+        if ((mistake?.resolvedAt ?? 0) <= saved.createdAt) {
+          if (repairedWriting && (previousStatus === 'wrong' || previousStatus === 'partial')) {
+            if (!mistake) continue
+            if (pending.status === 'wrong' || pending.status === 'partial') {
+              await mistakes.put({ ...mistake, lastStatus: pending.status, lastScore: pending.score })
+              continue
+            }
+            history ??= (await attempts.index('studySetId').getAll(saved.studySetId)).sort((a, b) => a.createdAt - b.createdAt)
+            const rebuilt = replayMistake(history, saved, pending.question.id)
+            if (rebuilt) await mistakes.put({ ...rebuilt, reason: mistake.reason, note: mistake.note })
+            else if (mistake.reason || mistake.note.trim()) {
+              await mistakes.put({ ...mistake, wrongCount: 0, lastStatus: pending.status, lastScore: pending.score, resolved: true, resolvedAt: saved.createdAt })
+            } else await mistakes.delete(mistake.id)
+          } else {
+            const { changed } = applyResults(mistake ? [mistake] : [], [pending], saved.studySetId, saved.createdAt)
+            await Promise.all(changed.map((entry) => mistakes.put(cloneForDb(entry))))
+          }
+        }
+      }
+    }
+    if (changed) {
+      saved.score = summarizeScore(saved.results)
+      await attempts.put(cloneForDb(saved))
+    }
+    await tx.done
+  } catch (error) {
+    try { tx.abort() } catch { /* Already aborted or closed. */ }
+    await tx.done.catch(() => {})
+    throw error
+  }
+}
+
+function replayMistake(history: Attempt[], repaired: Attempt, questionId: string): MistakeEntry | undefined {
+  let entry: MistakeEntry | undefined
+  for (const attempt of history) {
+    const source = attempt.id === repaired.id ? repaired : attempt
+    const result = source.results.find((item) => item.question.id === questionId)
+    if (result) {
+      const { changed } = applyResults(entry ? [entry] : [], [result], repaired.studySetId, source.createdAt)
+      entry = changed[0] ?? entry
+    }
+  }
+  return entry
+}
+
+type ReviewDb = DBSchema & {
+  studySets: {
+    key: string
+    value: StudySet
+    indexes: {
+      updatedAt: number
+    }
+  }
+  attempts: {
+    key: string
+    value: Attempt
+    indexes: {
+      studySetId: string
+      createdAt: number
+    }
+  }
+  reviewStats: {
+    key: string
+    value: QuestionReviewStat
+    indexes: {
+      studySetId: string
+      updatedAt: number
+    }
+  }
+  assets: {
+    key: string
+    value: StudyAsset
+    indexes: {
+      studySetId: string
+    }
+  }
+  knowledgeStats: {
+    key: string
+    value: KnowledgeStat
+    indexes: {
+      studySetId: string
+    }
+  }
+  mistakes: {
+    key: string
+    value: MistakeEntry
+    indexes: {
+      studySetId: string
+    }
+  }
+  snapshots: {
+    key: string
+    value: MasterySnapshot
+    indexes: {
+      studySetId: string
+    }
+  }
+}
+
+let dbPromise: Promise<IDBPDatabase<ReviewDb>> | null = null
+const studySetRecordStores = ['attempts', 'reviewStats', 'assets', 'knowledgeStats', 'mistakes', 'snapshots'] as const
+
+export async function saveStudySet(studySet: StudySet): Promise<void> {
+  const db = await getDb()
+  await db.put('studySets', cloneForDb(studySet))
+}
+
+export async function saveImportedStudySet(studySet: StudySet, assets: readonly StudyAsset[]): Promise<void> {
+  if (assets.some((asset) => asset.studySetId !== studySet.id)) throw new Error('导入图片所属的题库不一致')
+  const imported = cloneForDb(studySet)
+  const db = await getDb()
+  const tx = db.transaction(['studySets', 'assets'], 'readwrite')
+  try {
+    await Promise.all([
+      tx.done,
+      tx.objectStore('studySets').add(imported),
+      ...assets.map((asset) => tx.objectStore('assets').add(asset)),
+    ])
+  } catch (error) {
+    // A synchronous structured clone error also needs to abandon any queued writes.
+    try { tx.abort() } catch { /* Already aborted or closed. */ }
+    await tx.done.catch(() => {})
+    throw error
+  }
+}
+
+export async function listStudySets(): Promise<StudySet[]> {
+  const db = await getDb()
+  const sets = await db.getAllFromIndex('studySets', 'updatedAt')
+  return sets.map((set) => ({ ...set, questions: set.questions.map(restoreQuestionType) })).sort((a, b) => b.updatedAt - a.updatedAt)
+}
+
+export async function deleteStudySet(studySetId: string): Promise<void> {
+  const db = await getDb()
+  const tx = db.transaction(['studySets', ...studySetRecordStores], 'readwrite')
+  await Promise.all([
+    tx.done,
+    tx.objectStore('studySets').delete(studySetId),
+    ...studySetRecordStores.map(async (name) => {
+      const store = tx.objectStore(name)
+      const keys = await store.index('studySetId').getAllKeys(studySetId)
+      await Promise.all(keys.map((key) => store.delete(key)))
+    }),
+  ])
+}
+
+export async function saveAttempt(attempt: Attempt): Promise<void> {
+  const db = await getDb()
+  await db.put('attempts', cloneForDb(attempt))
+}
+
+export async function recordReviewStats(
+  studySetId: string,
+  results: GradedQuestion[],
+  attemptedAt = Date.now(),
+): Promise<void> {
+  const db = await getDb()
+  const tx = db.transaction('reviewStats', 'readwrite')
+  const store = tx.objectStore('reviewStats')
+
+  for (const result of results) {
+    const id = createReviewStatId(studySetId, result.question.id)
+    const previous = await store.get(id)
+    const isCorrect = result.status === 'correct'
+    const isReview = result.status === 'partial' || result.status === 'review'
+    const isWrong = result.status === 'wrong'
+
+    const next: QuestionReviewStat = {
+      id,
+      studySetId,
+      questionId: result.question.id,
+      attempts: (previous?.attempts ?? 0) + 1,
+      correctCount: (previous?.correctCount ?? 0) + (isCorrect ? 1 : 0),
+      reviewCount: (previous?.reviewCount ?? 0) + (isReview ? 1 : 0),
+      wrongCount: (previous?.wrongCount ?? 0) + (isWrong ? 1 : 0),
+      correctStreak: isCorrect ? (previous?.correctStreak ?? 0) + 1 : 0,
+      lastStatus: result.status,
+      lastScore: result.score,
+      lastAttemptAt: attemptedAt,
+      updatedAt: attemptedAt,
+    }
+
+    await store.put(next)
+  }
+
+  await tx.done
+}
+
+export async function listAttempts(studySetId: string): Promise<Attempt[]> {
+  const db = await getDb()
+  const attempts = await db.getAllFromIndex('attempts', 'studySetId', studySetId)
+  return attempts.sort((a, b) => b.createdAt - a.createdAt)
+}
+
+export async function listReviewStats(studySetId: string): Promise<QuestionReviewStat[]> {
+  const db = await getDb()
+  const stats = await db.getAllFromIndex('reviewStats', 'studySetId', studySetId)
+  return stats.sort((a, b) => b.updatedAt - a.updatedAt)
+}
+
+export async function saveStudyAssets(assets: StudyAsset[]): Promise<void> {
+  if (!assets.length) return
+  const db = await getDb()
+  const tx = db.transaction('assets', 'readwrite')
+  await Promise.all(assets.map((asset) => tx.objectStore('assets').put(asset)))
+  await tx.done
+}
+
+export async function listStudyAssets(studySetId: string): Promise<StudyAsset[]> {
+  const db = await getDb()
+  return db.getAllFromIndex('assets', 'studySetId', studySetId)
+}
+
+export async function deleteStudyAssets(studySetId: string): Promise<void> {
+  const db = await getDb()
+  const tx = db.transaction('assets', 'readwrite')
+  const index = tx.objectStore('assets').index('studySetId')
+  let cursor = await index.openCursor(studySetId)
+
+  while (cursor) {
+    await cursor.delete()
+    cursor = await cursor.continue()
+  }
+
+  await tx.done
+}
+
+export async function listKnowledgeStats(studySetId: string): Promise<KnowledgeStat[]> {
+  const db = await getDb()
+  return db.getAllFromIndex('knowledgeStats', 'studySetId', studySetId)
+}
+
+export async function saveKnowledgeStat(stat: KnowledgeStat): Promise<void> {
+  const db = await getDb()
+  await db.put('knowledgeStats', cloneForDb(stat))
+}
+
+export async function listMistakes(studySetId: string): Promise<MistakeEntry[]> {
+  const db = await getDb()
+  return db.getAllFromIndex('mistakes', 'studySetId', studySetId)
+}
+
+export async function saveMistakes(entries: MistakeEntry[]): Promise<void> {
+  if (!entries.length) return
+  const db = await getDb()
+  const tx = db.transaction('mistakes', 'readwrite')
+  await Promise.all(entries.map((entry) => tx.objectStore('mistakes').put(cloneForDb(entry))))
+  await tx.done
+}
+
+export async function deleteMistake(id: string): Promise<void> {
+  const db = await getDb()
+  await db.delete('mistakes', id)
+}
+
+export async function listSnapshots(studySetId: string): Promise<MasterySnapshot[]> {
+  const db = await getDb()
+  const snapshots = await db.getAllFromIndex('snapshots', 'studySetId', studySetId)
+  return snapshots.sort((a, b) => a.at - b.at)
+}
+
+export async function saveSnapshot(snapshot: MasterySnapshot): Promise<void> {
+  const db = await getDb()
+  await db.put('snapshots', cloneForDb(snapshot))
+}
+
+export function createKnowledgeStatId(studySetId: string, knowledgeId: string): string {
+  return `${studySetId}::${knowledgeId}`
+}
+
+export async function clearStudySets(): Promise<void> {
+  const db = await getDb()
+  const tx = db.transaction(['studySets', ...studySetRecordStores], 'readwrite')
+  await Promise.all([
+    tx.done,
+    tx.objectStore('studySets').clear(),
+    ...studySetRecordStores.map((name) => tx.objectStore(name).clear()),
+  ])
+}
+
+async function getDb(): Promise<IDBPDatabase<ReviewDb>> {
+  dbPromise ??= openDB<ReviewDb>('review-slide-tool', 5, {
+    upgrade(db) {
+      if (!db.objectStoreNames.contains('studySets')) {
+        const studySets = db.createObjectStore('studySets', { keyPath: 'id' })
+        studySets.createIndex('updatedAt', 'updatedAt')
+      }
+
+      if (!db.objectStoreNames.contains('attempts')) {
+        const attempts = db.createObjectStore('attempts', { keyPath: 'id' })
+        attempts.createIndex('studySetId', 'studySetId')
+        attempts.createIndex('createdAt', 'createdAt')
+      }
+
+      if (!db.objectStoreNames.contains('reviewStats')) {
+        const reviewStats = db.createObjectStore('reviewStats', { keyPath: 'id' })
+        reviewStats.createIndex('studySetId', 'studySetId')
+        reviewStats.createIndex('updatedAt', 'updatedAt')
+      }
+
+      if (!db.objectStoreNames.contains('assets')) {
+        const assets = db.createObjectStore('assets', { keyPath: 'id' })
+        assets.createIndex('studySetId', 'studySetId')
+      }
+
+      if (!db.objectStoreNames.contains('knowledgeStats')) {
+        const knowledgeStats = db.createObjectStore('knowledgeStats', { keyPath: 'id' })
+        knowledgeStats.createIndex('studySetId', 'studySetId')
+      }
+
+      if (!db.objectStoreNames.contains('mistakes')) {
+        const mistakes = db.createObjectStore('mistakes', { keyPath: 'id' })
+        mistakes.createIndex('studySetId', 'studySetId')
+      }
+
+      if (!db.objectStoreNames.contains('snapshots')) {
+        const snapshots = db.createObjectStore('snapshots', { keyPath: 'id' })
+        snapshots.createIndex('studySetId', 'studySetId')
+      }
+    },
+  })
+
+  return dbPromise
+}
+
+function createReviewStatId(studySetId: string, questionId: string): string {
+  return `${studySetId}::${questionId}`
+}
+
+function cloneForDb<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T
+}

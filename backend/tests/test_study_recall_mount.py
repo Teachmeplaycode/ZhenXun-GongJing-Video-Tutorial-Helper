@@ -1,0 +1,57 @@
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+import pytest
+
+from modules import settings
+from modules.study import recall_mount
+from modules.study.recall.settings_store import SettingsStore
+
+
+@pytest.mark.parametrize(
+    ("public", "host", "origin", "peer", "status"),
+    [
+        ("1", "localhost", None, "127.0.0.1", 404),
+        ("", "external.example", None, "127.0.0.1", 403),
+        ("", "localhost", "https://external.example", "127.0.0.1", 403),
+        ("", "localhost", None, "192.0.2.1", 403),
+    ],
+)
+def test_recall_blocks_public_and_nonlocal_requests_before_loading_dependencies(
+    monkeypatch, tmp_path, public, host, origin, peer, status,
+):
+    monkeypatch.setenv("PUBLIC_DEMO", public)
+
+    def unexpected_lookup(_):
+        pytest.fail("A forbidden request reached the Recall loader")
+
+    monkeypatch.setattr(recall_mount, "find_spec", unexpected_lookup)
+    application = FastAPI()
+    application.mount("/api/study/recall", recall_mount.recall_app(tmp_path))
+    headers = {"origin": origin} if origin else {}
+    client = TestClient(application, base_url=f"http://{host}", client=(peer, 50000))
+    response = client.get("/api/study/recall/api/health", headers=headers)
+    assert response.status_code == status
+
+
+def test_recall_uses_own_provider_defaults_and_database(monkeypatch, tmp_path):
+    for key in ("REVIEW_DEEPSEEK_API_KEY", "REVIEW_DEEPSEEK_BASE_URL", "REVIEW_OLLAMA_HOST_URL"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "frame-process-test-key")
+    monkeypatch.setenv("DEEPSEEK_BASE_URL", "https://frame.example")
+    monkeypatch.setenv("OLLAMA_HOST_URL", "http://127.0.0.1:11435")
+    local_config = tmp_path / ".env.local"
+    local_config.write_text("LLM_API_KEY=frame-layer-test-key\n")
+    monkeypatch.setattr(settings, "LOCAL_FILE", local_config)
+    store = SettingsStore(tmp_path / "recall.sqlite")
+    assert store.get(secret=True)["apiKey"] == ""
+    assert store.get()["baseUrl"] == "https://api.deepseek.com"
+    assert store.get()["ollamaUrl"] == "http://127.0.0.1:11434"
+
+    monkeypatch.setenv("REVIEW_DEEPSEEK_API_KEY", "recall-process-test-key")
+    monkeypatch.setenv("REVIEW_DEEPSEEK_BASE_URL", "https://recall.example")
+    assert store.get(secret=True)["apiKey"] == "recall-process-test-key"
+    assert store.get()["baseUrl"] == "https://recall.example"
+    store.save({"apiKey": "recall-stored-test-key"})
+    assert store.get(secret=True)["apiKey"] == "recall-stored-test-key"
+    assert "apiKey" not in store.get()
+    assert local_config.read_text() == "LLM_API_KEY=frame-layer-test-key\n"

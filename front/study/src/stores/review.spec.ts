@@ -1,0 +1,643 @@
+import { createPinia, setActivePinia } from 'pinia'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { QUESTION_TYPES, type Attempt, type OcrPage, type StudySet } from '../types'
+import { listAttempts, recordReviewStats, reviseAttemptLanguageReviews, saveAttempt, saveImportedStudySet } from '../services/db/indexedDb'
+import { setBrowserOcrAdapter } from '../services/importers/browserOcr'
+import { useReviewStore } from './review'
+import { judgeRequest, requestCodeReview } from '../services/judge/codeReview'
+import { needsLanguageReview, requestLanguageReview } from '../services/judge/languageReview'
+import { gradeQuestion } from '../services/grading/grader'
+
+vi.mock('../services/judge/languageReview', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../services/judge/languageReview')>(),
+  requestLanguageReview: vi.fn().mockRejectedValue(new Error('模型未配置')),
+}))
+
+vi.mock('../services/judge/codeReview', () => ({
+  judgeRequest: vi.fn(),
+  requestCodeReview: vi.fn((input: { source: string; language: string }) => Promise.resolve({
+    verdict: 'partial', score: 60, summary: '缺少标准化', requirements: [], issues: [], suggestion: '', run: null, model: 'm', reviewedAt: 1, source: input.source, language: input.language,
+  })),
+}))
+
+vi.mock('../services/db/indexedDb', () => ({
+  clearStudySets: vi.fn(() => Promise.resolve()),
+  deleteStudyAssets: vi.fn(() => Promise.resolve()),
+  listStudyAssets: vi.fn(() => Promise.resolve([])),
+  listReviewStats: vi.fn(() => Promise.resolve([])),
+  listStudySets: vi.fn(() => Promise.resolve([])),
+  listAttempts: vi.fn(() => Promise.resolve([])),
+  recordReviewStats: vi.fn(() => Promise.resolve()),
+  saveAttempt: vi.fn(() => Promise.resolve()),
+  reviseAttemptLanguageReviews: vi.fn(() => Promise.resolve()),
+  saveStudyAssets: vi.fn(() => Promise.resolve()),
+  saveStudySet: vi.fn(() => Promise.resolve()),
+  saveImportedStudySet: vi.fn(() => Promise.resolve()),
+  deleteStudySet: vi.fn(() => Promise.resolve()),
+  listKnowledgeStats: vi.fn(() => Promise.resolve([])),
+  saveKnowledgeStat: vi.fn(() => Promise.resolve()),
+  createKnowledgeStatId: (setId: string, knowledgeId: string) => `${setId}::${knowledgeId}`,
+  listMistakes: vi.fn(() => Promise.resolve([])),
+  saveMistakes: vi.fn(() => Promise.resolve()),
+  deleteMistake: vi.fn(() => Promise.resolve()),
+  listSnapshots: vi.fn(() => Promise.resolve([])),
+  saveSnapshot: vi.fn(() => Promise.resolve()),
+}))
+
+describe('review store recent study sets', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.clearAllMocks()
+    setBrowserOcrAdapter(null)
+  })
+
+  it('opens a recent study set and navigates to preview', () => {
+    const store = useReviewStore()
+    const studySet = makeStudySet()
+
+    store.recentSets = [studySet]
+    store.loadStudySet(studySet)
+
+    expect(store.currentSet?.id).toBe(studySet.id)
+    expect(store.slideIndex).toBe(1)
+    expect(store.unlockedIndex).toBe(1)
+    expect(store.quizConfig.count).toBe(1)
+  })
+
+  it('clears recent study sets and resets import state', async () => {
+    const store = useReviewStore()
+    const studySet = makeStudySet()
+
+    store.recentSets = [studySet]
+    store.currentSet = studySet
+    store.unlockTo(2)
+    await store.clearRecentSets()
+
+    expect(store.recentSets).toEqual([])
+    expect(store.currentSet).toBeNull()
+    expect(store.slideIndex).toBe(0)
+    expect(store.unlockedIndex).toBe(0)
+  })
+
+  it('keeps successful files as separate saved banks when another file fails', async () => {
+    const store = useReviewStore()
+    const current = makeStudySet()
+    store.currentSet = current
+    store.aiImportEnabled = false
+    const source = '一、判断题\n1. 进程拥有独立的地址空间。\n参考答案：√'
+
+    await store.importFiles([
+      new File([source], '操作系统.txt'),
+      new File(['unsupported'], '其他.zip'),
+      new File([source], '补充练习.md'),
+    ])
+
+    expect(store.importBatch.map((item) => item.status)).toEqual(['complete', 'failed', 'complete'])
+    expect(store.recentSets.map((set) => set.sourceFile)).toEqual(['补充练习.md', '操作系统.txt'])
+    expect(store.currentSet?.id).toBe(current.id)
+    expect(saveImportedStudySet).toHaveBeenCalledTimes(2)
+  })
+
+  it('cancels the active and remaining files without saving incomplete banks', async () => {
+    const store = useReviewStore()
+    store.aiImportEnabled = false
+    const running = store.importFiles([new File(['First prompt'], 'first.txt'), new File(['Second prompt'], 'second.txt')])
+    store.cancelFileImports()
+    await running
+
+    expect(store.importBatch.map((item) => item.status)).toEqual(['cancelled', 'cancelled'])
+    expect(saveImportedStudySet).not.toHaveBeenCalled()
+  })
+
+  it('records question review stats after submit', async () => {
+    const store = useReviewStore()
+    const studySet = makeStudySet()
+
+    store.currentSet = studySet
+    store.quizConfig.count = 1
+    store.startQuiz()
+    store.setAnswer('q_1', 'B')
+    await store.submitQuiz()
+
+    expect(recordReviewStats).toHaveBeenCalledWith(
+      studySet.id,
+      [expect.objectContaining({ status: 'wrong', score: 0 })],
+      expect.any(Number),
+    )
+  })
+
+  it('reorders questions for preview drag and later quiz order', () => {
+    const store = useReviewStore()
+    const studySet = makeStudySet()
+    studySet.questions.push({
+      ...studySet.questions[0],
+      id: 'q_2',
+      stem: '第二题',
+    })
+
+    store.currentSet = studySet
+    store.moveQuestion('q_2', 0)
+
+    expect(store.currentSet.questions.map((question) => question.id)).toEqual(['q_2', 'q_1'])
+  })
+
+  it('clamps the question count only after applying the complete type selection', () => {
+    const store = useReviewStore()
+    const studySet = makeStudySet()
+    const choice = studySet.questions[0]
+    studySet.questions = [
+      choice,
+      { ...choice, id: 'q_2' },
+      { ...choice, id: 'q_3', type: 'reading' },
+      { ...choice, id: 'q_4', type: 'reading' },
+    ]
+    store.currentSet = studySet
+    store.quizConfig = { ...store.quizConfig, types: ['choice'], count: 2 }
+
+    store.setQuizTypes(['reading'])
+
+    expect(store.quizConfig.count).toBe(2)
+    expect(store.availableQuizQuestions.map((question) => question.id)).toEqual(['q_3', 'q_4'])
+  })
+
+  it('keeps old material questions editable while excluding reading prompts without a passage', () => {
+    const store = useReviewStore()
+    const set = makeStudySet()
+    const invalid = { ...set.questions[0], id: 'invalid', type: 'reading' as const, stem: '下列哪项是机器学习的应用？', knowledgeIds: ['k1'] }
+    const passage = 'The research team shared its findings with the local council after an extensive survey of neighborhood parks. The council used the findings to plan new walking paths and improve access for people with limited mobility. Residents later reviewed the proposals and suggested changes near schools, bus stops, and several busy intersections.'
+    set.origin = 'material'
+    set.questions = [
+      invalid,
+      { ...invalid, id: 'single-prompt', stem: 'What is the meaning of machine learning?' },
+      { ...invalid, id: 'tiny-passage', stem: 'Who received the findings?', passage: 'The research team shared its findings with the local council.' },
+      { ...invalid, id: 'legacy', stem: `${passage}\n\n谁收到了研究结果？` },
+      { ...invalid, id: 'structured', stem: 'Who received the findings?', passage },
+    ]
+    store.currentSet = set
+    const validIds = ['legacy', 'structured']
+    expect(store.availableQuizQuestions.map(({ id }) => id)).toEqual(validIds)
+    expect(store.questionsForKnowledge(['k1']).map(({ id }) => id)).toEqual(validIds)
+
+    store.startQuiz(set.questions)
+    expect(store.quizQuestions.map(({ id }) => id).sort()).toEqual(validIds)
+    expect(store.currentSet.questions[0]).toMatchObject({ id: 'invalid', type: 'reading', answer: 'A', enabled: true })
+
+    store.updateQuestion('invalid', { passage })
+    store.updateQuestion('single-prompt', { type: 'choice' })
+    expect(store.enabledQuestions).toHaveLength(4)
+  })
+
+  it('keeps existing question-bank reading prompts available for practice', () => {
+    const store = useReviewStore()
+    const set = makeStudySet()
+    set.origin = 'questions'
+    set.questions = [{ ...set.questions[0], type: 'reading', stem: 'Which option best describes the passage?' }]
+    store.currentSet = set
+
+    expect(store.availableQuizQuestions).toHaveLength(1)
+  })
+
+  it('updates visual crop boxes on a question', () => {
+    const store = useReviewStore()
+    const studySet = makeStudySet()
+    studySet.questions[0].visual = {
+      source: 'ocr',
+      assetId: 'asset_1',
+      pageNumber: 1,
+      pageWidth: 100,
+      pageHeight: 100,
+      lineIds: ['l1'],
+      confidence: 0.8,
+      box: { x: 0.1, y: 0.1, width: 0.4, height: 0.3 },
+    }
+
+    store.currentSet = studySet
+    store.updateQuestionVisual('q_1', { x: 0.8, y: 0.8, width: 0.5, height: 0.5 })
+
+    expect(store.currentSet.questions[0].visual?.source).toBe('manual')
+    expect(store.currentSet.questions[0].visual?.box).toEqual({ x: 0.8, y: 0.8, width: 0.2, height: 0.2 })
+  })
+
+  it('adds a manual OCR box as a visual-only question on the selected page', () => {
+    const store = useReviewStore()
+    const studySet = makeStudySet()
+    const page = makeOcrPage(2, '原题', 'p2_q1')
+    studySet.ocr = {
+      enabled: true,
+      mode: 'auto',
+      sourceKind: 'pdf',
+      pages: [page],
+    }
+    studySet.questions[0].visual = page.candidates?.[0].visual
+
+    store.currentSet = studySet
+    const id = store.addManualQuestionBox(2, { x: 0.2, y: 0.3, width: 0.35, height: 0.12 })
+    const question = store.currentSet.questions.find((item) => item.id === id)
+
+    expect(question?.stem).toBe('第 2 页框选题 2')
+    expect(question?.visual?.source).toBe('manual')
+    expect(question?.visual?.engine).toBe('manual')
+    expect(question?.answer).toBe('')
+    expect(question?.options).toEqual([])
+    expect(store.currentSet.ocr?.pages[0].candidateCount).toBe(2)
+  })
+
+  it('keeps ignored questions but removes them from the enabled pool', () => {
+    const store = useReviewStore()
+    const studySet = makeStudySet()
+
+    store.currentSet = studySet
+    store.setQuestionIgnored('q_1', true)
+
+    expect(store.currentSet.questions[0].ignored).toBe(true)
+    expect(store.currentSet.questions[0].enabled).toBe(false)
+    expect(store.enabledQuestions).toHaveLength(0)
+
+    store.setQuestionIgnored('q_1', false)
+
+    expect(store.currentSet.questions[0].ignored).toBe(false)
+    expect(store.currentSet.questions[0].enabled).toBe(true)
+    expect(store.enabledQuestions).toHaveLength(1)
+  })
+
+  it('adopts browser OCR draft by replacing questions from the same page', async () => {
+    const store = useReviewStore()
+    const studySet = makeStudySet()
+    const page = makeOcrPage(1, '原题', 'p1_q1')
+    studySet.ocr = {
+      enabled: true,
+      mode: 'auto',
+      sourceKind: 'pdf',
+      pages: [page],
+    }
+    studySet.questions[0].visual = page.candidates?.[0].visual
+    store.currentSet = studySet
+    store.assetUrls = { asset_1: 'blob:http://local/page-1' }
+
+    setBrowserOcrAdapter(async () => makeOcrPage(1, '浏览器重扫题', 'p1_q2'))
+    await store.requestBrowserRescan(1)
+    await store.adoptBrowserOcrDraft()
+
+    expect(store.currentSet.questions).toHaveLength(1)
+    expect(store.currentSet.questions[0].stem).toBe('第 1 页框选题 1')
+    expect(store.currentSet.questions[0].raw).toBe('浏览器重扫题')
+    expect(store.currentSet.ocr?.pages[0].engine).toBe('browser_onnx')
+  })
+})
+
+describe('review store knowledge workflow', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.clearAllMocks()
+  })
+
+  it('discounts the score of answers that needed hints', async () => {
+    const store = useReviewStore()
+    store.currentSet = makeStudySet()
+    store.quizConfig.count = 1
+    store.startQuiz()
+    store.setAnswer('q_1', 'A')
+    store.recordHint('q_1')
+    store.recordHint('q_1')
+    await store.submitQuiz()
+    expect(store.results[0].hintsUsed).toBe(2)
+    expect(store.results[0].score).toBeCloseTo(0.7)
+    expect(store.results[0].status).toBe('correct')
+  })
+
+  it('practices only questions linked to the chosen knowledge point', () => {
+    const store = useReviewStore()
+    const studySet = makeStudySet()
+    studySet.questions.push({ ...studySet.questions[0], id: 'q_2', knowledgeIds: ['k_target'] })
+    studySet.knowledge = [{ id: 'k_target', title: '目标', chapter: '', summary: 's', keyPoints: [], terms: [], importance: 2, prerequisites: [], related: [] }]
+    store.currentSet = studySet
+    store.practiceKnowledge(['k_target'])
+    expect(store.quizQuestions.map((question) => question.id)).toEqual(['q_2'])
+    expect(store.slideIndex).toBe(3)
+    store.practiceKnowledge(['k_none'])
+    expect(store.error).toContain('还没有关联题目')
+  })
+
+  it('stores recitation ratings and lights the knowledge point', async () => {
+    const store = useReviewStore()
+    const studySet = makeStudySet()
+    studySet.knowledge = [{ id: 'k_1', title: '点', chapter: '', summary: 's', keyPoints: [], terms: [], importance: 2, prerequisites: [], related: [] }]
+    store.currentSet = studySet
+    expect(store.knowledgeMastery.get('k_1')?.level).toBe('unseen')
+    await store.rateRecall('k_1', 'good')
+    expect(store.knowledgeStats).toHaveLength(1)
+    expect(store.knowledgeMastery.get('k_1')?.level).toBe('learning')
+    expect(store.graphMetrics.explored).toBe(1)
+  })
+})
+
+describe('review store code review', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.clearAllMocks()
+  })
+
+  it('reuses a review of unchanged code at submit and re-reviews changed code', async () => {
+    const store = useReviewStore()
+    const studySet = makeStudySet()
+    studySet.questions = [{ ...studySet.questions[0], id: 'q_code', type: 'code', answer: '', options: [], programming: { language: 'python', tests: [] } }]
+    store.currentSet = studySet
+    store.quizConfig.types = ['code']
+    store.startQuiz()
+    store.setAnswer('q_code', 'print(1)')
+    await store.reviewCode(store.quizQuestions[0])
+    await store.submitQuiz()
+    expect(requestCodeReview).toHaveBeenCalledTimes(1)
+    expect(store.results[0].status).toBe('partial')
+    expect(store.results[0].score).toBeCloseTo(0.6)
+
+    store.startQuiz()
+    store.setAnswer('q_code', 'print(2)')
+    await store.submitQuiz()
+    expect(requestCodeReview).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('review store language grading', () => {
+  const review = {
+    score: 70, summary: '意思基本准确，但漏译一起。', referenceAnswer: 'They rebuilt the library together.',
+    issues: [{ original: 'rebuilt the library', suggestion: 'rebuilt the library together', reason: '补全一起' }],
+    model: 'qwen3.5:9b',
+  }
+
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.clearAllMocks()
+    vi.mocked(requestLanguageReview).mockReset().mockResolvedValue(review)
+    vi.mocked(listAttempts).mockReset().mockResolvedValue([])
+  })
+
+  it('grades a missing-key translation in the same submission and saves the AI reference', async () => {
+    const store = useReviewStore()
+    const set = makeStudySet()
+    const translation = { ...set.questions[0], id: 'translation', type: 'translation' as const,
+      stem: '他们一起重建了图书馆。', answer: '', options: [], answerSource: 'missing' as const }
+    set.questions.push(translation)
+    store.currentSet = set
+    store.startQuiz()
+    store.setAnswer('q_1', 'A')
+    store.setAnswer('translation', 'They rebuilt the library.')
+    store.recordHint('translation')
+    await store.submitQuiz()
+
+    expect(requestLanguageReview).toHaveBeenCalledTimes(2)
+    expect(store.results.find((item) => item.question.id === 'translation')).toMatchObject({
+      languageReview: review, expectedAnswer: review.referenceAnswer, status: 'partial', score: 0.595, hintsUsed: 1,
+    })
+    expect(store.results.find((item) => item.question.id === 'q_1')).toMatchObject({
+      languageReview: review, expectedAnswer: 'A', status: 'correct', score: 1, aiFeedbackOnly: true,
+    })
+    expect(store.score).toBe(80)
+    expect(store.slideIndex).toBe(4)
+    expect(saveAttempt).toHaveBeenCalledTimes(1)
+    expect(recordReviewStats).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps a pending result for provider failure and skips unanswered questions', async () => {
+    const store = useReviewStore()
+    const set = makeStudySet()
+    const base = set.questions[0]
+    set.questions.push(
+      { ...base, id: 'translation', type: 'translation', stem: '译成英语：图书馆已经开放。', answer: '', options: [] },
+      { ...base, id: 'writing', type: 'writing', stem: 'Describe a useful habit.', answer: '', options: [] },
+    )
+    vi.mocked(requestLanguageReview).mockImplementation(async (result) => {
+      if (result.question.type === 'translation') throw new Error('模型未启动')
+      return review
+    })
+    store.currentSet = set
+    store.startQuiz()
+    store.setAnswer('q_1', 'A')
+    store.setAnswer('translation', 'The library is open.')
+    await store.submitQuiz()
+
+    expect(requestLanguageReview).toHaveBeenCalledTimes(2)
+    expect(store.results.find((item) => item.question.id === 'translation')).toMatchObject({
+      status: 'review', detail: 'AI 判题未完成：模型未启动',
+    })
+    expect(store.score).toBe(100)
+    expect(saveAttempt).toHaveBeenCalledTimes(1)
+  })
+
+  it('can review submitted responses from every declared question type', () => {
+    const base = makeStudySet().questions[0]
+    for (const type of QUESTION_TYPES) {
+      const question = { ...base, type, sourceType: type }
+      const answer = type === 'drawing' ? ['', '', 'data:image/png;base64,ZHJhdw=='] : 'submitted'
+      expect(needsLanguageReview(gradeQuestion(question, answer)), type).toBe(true)
+      expect(needsLanguageReview(gradeQuestion(question, ['', '', ''])), type).toBe(false)
+    }
+  })
+
+  it('submits math photos, drawings and typed proofs through the grading route before saving', async () => {
+    const store = useReviewStore()
+    const set = makeStudySet()
+    const base = { ...set.questions[0], options: [], answer: '' }
+    set.questions = [
+      { ...base, id: 'calc', type: 'calculation', stem: '计算 6×7', answer: '42', explanation: '检查乘法步骤' },
+      { ...base, id: 'draw', type: 'drawing', stem: '画出一个直角' },
+      { ...base, id: 'proof', type: 'proof', stem: '证明奇数的平方为奇数' },
+      { ...base, id: 'empty', type: 'drawing', stem: '画出直线' },
+    ]
+    const actual = await vi.importActual<typeof import('../services/judge/languageReview')>('../services/judge/languageReview')
+    vi.mocked(requestLanguageReview).mockImplementation(actual.requestLanguageReview)
+    const mathReview = { ...review, score: 65, summary: '关键步骤正确，标注需要补全。', model: 'vision' }
+    vi.mocked(judgeRequest).mockResolvedValue(mathReview)
+    const photo = 'data:image/jpeg;base64,Y2FsYw=='
+    const drawing = 'data:image/png;base64,ZHJhdw=='
+    const proof = '设 n=2k+1，n²=4k(k+1)+1，因此 n² 为奇数。'
+
+    store.currentSet = set
+    store.startQuiz()
+    store.setAnswer('calc', ['42', '', photo])
+    store.setAnswer('draw', ['', '', drawing])
+    store.setAnswer('proof', ['', proof, ''])
+    store.setAnswer('empty', ['', '过原点', ''])
+    expect(store.answeredCount).toBe(3)
+    await store.submitQuiz()
+
+    expect(vi.mocked(judgeRequest).mock.calls.map(([url]) => url)).toEqual(Array(3).fill('/api/language/review'))
+    const requests = vi.mocked(judgeRequest).mock.calls.map(([, options]) => JSON.parse(String(options?.body)))
+    expect(requests).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: 'calculation', answer: '结果：42', image: photo, reference: '42', rubric: '检查乘法步骤' }),
+      expect.objectContaining({ type: 'drawing', answer: '', image: drawing }),
+      { type: 'proof', stem: '证明奇数的平方为奇数', answer: proof, reference: '' },
+    ]))
+    expect(saveAttempt).toHaveBeenCalledWith(expect.objectContaining({
+      answers: expect.arrayContaining([{ questionId: 'calc', value: ['42', '', photo] }]),
+      results: expect.arrayContaining([
+        expect.objectContaining({ question: expect.objectContaining({ id: 'draw' }), userAnswer: ['', '', drawing], languageReview: mathReview }),
+        expect.objectContaining({ question: expect.objectContaining({ id: 'empty' }), detail: '未提交作答' }),
+      ]),
+      score: 65,
+    }))
+  })
+
+  it('reopens and grades a previously submitted fill-in using the stored explanation and original attempt id', async () => {
+    const store = useReviewStore()
+    const set = makeStudySet()
+    const question = { ...set.questions[0], type: 'blank' as const, sourceType: 'blank' as const,
+      stem: 'Fill in a phrase meaning “主要原因”: ____ is that people lack awareness.',
+      explanation: 'The main reason 表示“主要原因”。', answer: '', options: [] }
+    const existing = gradeQuestion(question, ['Important factors'])
+    const attempt: Attempt = {
+      id: 'old-attempt', studySetId: set.id, createdAt: 123, score: 0,
+      answers: [{ questionId: question.id, value: ['Important factors'] }],
+      results: [existing],
+    }
+    const actual = await vi.importActual<typeof import('../services/judge/languageReview')>('../services/judge/languageReview')
+    vi.mocked(requestLanguageReview).mockImplementation(actual.requestLanguageReview)
+    const blankReview = { ...review, score: 0, summary: '词义与单复数均不符。', referenceAnswer: 'The main reason', issues: [] }
+    vi.mocked(judgeRequest).mockResolvedValue(blankReview)
+    vi.mocked(listAttempts).mockResolvedValueOnce([attempt])
+    vi.mocked(reviseAttemptLanguageReviews).mockImplementationOnce(async (updated) => {
+      vi.mocked(listAttempts).mockResolvedValueOnce([updated])
+    })
+    await store.loadStudySet(set)
+    await store.openReview()
+
+    expect(store.attemptId).toBe(attempt.id)
+    expect(store.slideIndex).toBe(4)
+    const [, request] = vi.mocked(judgeRequest).mock.calls[0]
+    expect(JSON.parse(String(request?.body))).toMatchObject({
+      type: 'blank', submittedBlanks: ['Important factors'], answer: 'Important factors',
+      rubric: 'The main reason 表示“主要原因”。', reference: '',
+    })
+    expect(store.results[0]).toMatchObject({ languageReview: blankReview, expectedAnswer: 'The main reason', status: 'wrong' })
+    expect(reviseAttemptLanguageReviews).toHaveBeenCalledTimes(1)
+    expect(saveAttempt).not.toHaveBeenCalled()
+    expect(recordReviewStats).not.toHaveBeenCalled()
+    await store.openReview()
+    expect(judgeRequest).toHaveBeenCalledTimes(1)
+  })
+
+  it('retries a failed grade on the current submitted attempt without saving another round', async () => {
+    const store = useReviewStore()
+    const set = makeStudySet()
+    set.questions = [{ ...set.questions[0], id: 'fill', type: 'blank', stem: 'Fill in ____ to mean “主要原因”.', options: [], answer: '' }]
+    vi.mocked(requestLanguageReview).mockRejectedValueOnce(new Error('模型未启动'))
+    store.currentSet = set
+    store.startQuiz()
+    store.setAnswer('fill', ['Important factors'])
+    await store.submitQuiz()
+    const attemptId = store.attemptId
+    expect(store.results[0].detail).toContain('模型未启动')
+    vi.mocked(reviseAttemptLanguageReviews).mockImplementationOnce(async (updated) => {
+      vi.mocked(listAttempts).mockResolvedValueOnce([updated])
+    })
+    await store.openReview()
+    expect(store.attemptId).toBe(attemptId)
+    expect(store.results[0].languageReview).toEqual(review)
+    expect(saveAttempt).toHaveBeenCalledTimes(1)
+    expect(reviseAttemptLanguageReviews).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('review store learning loop', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.clearAllMocks()
+  })
+
+  it('updates memory, the mistake book, the trend and the round summary after a round', async () => {
+    const store = useReviewStore()
+    const studySet = makeStudySet()
+    studySet.knowledge = [{ id: 'k1', title: '点', chapter: '', summary: 's', keyPoints: [], terms: [], importance: 2, prerequisites: [], related: [] }]
+    studySet.questions = [
+      { ...studySet.questions[0], id: 'q_right', knowledgeIds: ['k1'] },
+      { ...studySet.questions[0], id: 'q_wrong', knowledgeIds: ['k1'] },
+    ]
+    store.currentSet = studySet
+    store.quizConfig.count = 2
+    store.startQuiz()
+    store.setAnswer('q_right', 'A')
+    store.setAnswer('q_wrong', 'B')
+    await store.submitQuiz()
+
+    expect(store.knowledgeStats.map((stat) => stat.lastRating)).toEqual(['again'])
+    expect(store.mistakes.map((entry) => entry.questionId)).toEqual(['q_wrong'])
+    expect(store.snapshots).toHaveLength(1)
+    expect(store.roundSummary).toMatchObject({ knowledgeIds: ['k1'], before: { k1: null }, ratings: { k1: 'again' }, mistakesAdded: 1 })
+    expect(store.roundSummary?.after.k1).toBeGreaterThan(0)
+
+    await store.updateMistake('q_wrong', { reason: 'concept', note: '概念混了' })
+    expect(store.mistakes[0]).toMatchObject({ reason: 'concept', note: '概念混了' })
+    store.practiceMistakes(['q_wrong'])
+    expect(store.quizQuestions.map((question) => question.id)).toEqual(['q_wrong'])
+  })
+})
+
+function makeStudySet(): StudySet {
+  return {
+    id: 'set_1',
+    title: '选择题题库',
+    sourceFile: '选择题题库.docx',
+    createdAt: 1,
+    updatedAt: 2,
+    questions: [
+      {
+        id: 'q_1',
+        type: 'choice',
+        stem: '题目',
+        options: [{ label: 'A', text: '选项' }],
+        answer: 'A',
+        raw: 'raw',
+        confidence: 0.9,
+        warnings: [],
+        enabled: true,
+      },
+    ],
+  }
+}
+
+function makeOcrPage(pageNumber: number, stem: string, candidateId: string): OcrPage {
+  return {
+    pageNumber,
+    assetId: 'asset_1',
+    width: 100,
+    height: 100,
+    engine: 'rapidocr',
+    pageReviewState: 'needs_review',
+    candidateCount: 1,
+    lines: [
+      {
+        id: `p${pageNumber}_l1`,
+        text: stem,
+        confidence: 0.9,
+        box: { x: 0.1, y: 0.1, width: 0.6, height: 0.1 },
+      },
+    ],
+    candidates: [
+      {
+        id: candidateId,
+        pageNumber,
+        type: 'short',
+        stem,
+        options: [],
+        answer: '',
+        raw: stem,
+        confidence: 0.9,
+        warnings: ['未识别到标准答案'],
+        ignored: false,
+        reviewState: 'needs_review',
+        engine: 'rapidocr',
+        visual: {
+          source: 'ocr',
+          assetId: 'asset_1',
+          pageNumber,
+          pageWidth: 100,
+          pageHeight: 100,
+          box: { x: 0.1, y: 0.1, width: 0.6, height: 0.1 },
+          lineIds: [`p${pageNumber}_l1`],
+          confidence: 0.9,
+          engine: 'rapidocr',
+        },
+      },
+    ],
+  }
+}

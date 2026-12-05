@@ -1,0 +1,129 @@
+<script setup lang="ts">
+import { computed, nextTick, ref, watch } from 'vue'
+import { Eye, EyeOff, RotateCw, RotateCcw, Shuffle } from 'lucide-vue-next'
+import ResultReview from '../components/ResultReview.vue'
+import RoundSummary from '../components/RoundSummary.vue'
+import { useReviewStore } from '../stores/review'
+import type { ResultFilter } from '../types'
+import { isScoreIncluded } from '../services/grading/grader'
+import { needsLanguageReview } from '../services/judge/languageReview'
+
+const store = useReviewStore()
+const resultList = ref<HTMLElement | null>(null)
+const wrongJumpIndex = ref(0)
+
+const filterOptions: { label: string; value: ResultFilter }[] = [
+  { label: '全部', value: 'all' },
+  { label: '错题', value: 'wrong' },
+  { label: '待复核', value: 'review' },
+  { label: '正确', value: 'correct' },
+]
+
+const wrongCount = computed(() => store.results.filter((result) => result.status !== 'correct').length)
+const autoGradedCount = computed(() => store.results.filter(isScoreIncluded).length)
+const reviewFailed = computed(() => store.results.some((result) => needsLanguageReview(result) && result.detail.startsWith('AI 判题未完成')))
+const statusParts = computed(() => {
+  const count = (status: string) => store.results.filter((result) => result.status === status).length
+  return [
+    { key: 'correct', label: '答对', count: count('correct') },
+    { key: 'partial', label: '部分对', count: count('partial') },
+    { key: 'wrong', label: '答错', count: count('wrong') },
+    { key: 'review', label: '待复核', count: count('review') },
+  ].filter((part) => part.count)
+})
+
+function retryMistakes() {
+  store.setReviewMode('mistakes_only')
+  store.startQuiz()
+}
+
+const hintedCount = computed(() => store.results.filter((result) => result.hintsUsed).length)
+
+watch(
+  () => [store.resultFilter, store.results.length],
+  () => {
+    wrongJumpIndex.value = 0
+  },
+)
+
+async function jumpToWrong() {
+  if (!wrongCount.value) return
+
+  if (store.resultFilter !== 'wrong') {
+    store.resultFilter = 'wrong'
+    wrongJumpIndex.value = 0
+  }
+
+  await nextTick()
+  const cards = Array.from(resultList.value?.querySelectorAll<HTMLElement>('.result-review') ?? [])
+  if (!cards.length) return
+
+  const targetIndex = wrongJumpIndex.value % cards.length
+  cards[targetIndex].scrollIntoView({ behavior: 'smooth', block: 'start' })
+  wrongJumpIndex.value = (targetIndex + 1) % cards.length
+}
+</script>
+
+<template>
+  <section class="result-page">
+    <p v-if="store.answerReviewProgress" class="banner" role="status">
+      正在补判本轮作答 · {{ store.answerReviewProgress.completed }} / {{ store.answerReviewProgress.total }}
+    </p>
+    <div v-else-if="reviewFailed" class="banner">
+      部分题目的 AI 判题未完成。
+      <button class="btn-outline btn-sm" type="button" :disabled="store.submitting" @click="store.openReview()">重试 AI 判题</button>
+    </div>
+    <p v-if="store.error" class="banner banner--error" role="alert">{{ store.error }}</p>
+    <div class="result-top">
+      <header class="result-hero card">
+        <div class="result-hero__score">
+          <span class="metric-xxl">{{ autoGradedCount ? store.score : '—' }}</span>
+          <span class="result-hero__unit">{{ autoGradedCount ? '分' : '' }}</span>
+        </div>
+        <p class="muted">{{ autoGradedCount ? `${autoGradedCount} 题自动判分` : '本轮暂无可计入的分数' }}<template v-if="hintedCount"> · {{ hintedCount }} 题用过提示，已按比例折算</template></p>
+        <div class="status-split" role="img" :aria-label="statusParts.map((part) => `${part.label} ${part.count}`).join('，')">
+          <i v-for="part in statusParts" :key="part.key" :class="`status-${part.key}`" :style="{ flexGrow: part.count }" />
+        </div>
+        <dl class="status-legend">
+          <div v-for="part in statusParts" :key="part.key"><dt><i :class="`status-${part.key}`" />{{ part.label }}</dt><dd>{{ part.count }}</dd></div>
+        </dl>
+        <footer class="result-hero__actions">
+          <button v-if="wrongCount" class="btn-dark" type="button" @click="retryMistakes"><RotateCcw :size="16" /> 只练错的 {{ wrongCount }} 题</button>
+          <button class="btn-outline" type="button" @click="store.restartRandom"><Shuffle :size="16" /> 再来一轮</button>
+          <button class="btn-ghost" type="button" @click="store.goTo(2)">调整设置</button>
+        </footer>
+      </header>
+
+      <RoundSummary />
+    </div>
+
+    <div class="result-toolbar">
+      <div class="segmented" aria-label="筛选结果">
+        <button v-for="option in filterOptions" :key="option.value" type="button" :class="{ active: store.resultFilter === option.value }" :aria-pressed="store.resultFilter === option.value" @click="store.resultFilter = option.value">
+          {{ option.label }}
+        </button>
+      </div>
+      <div class="result-toolbar__actions">
+        <button class="btn-ghost" type="button" :disabled="!wrongCount" @click="jumpToWrong"><RotateCw :size="14" /> 下一道错题</button>
+        <button class="btn-ghost" type="button" @click="store.showStandardAnswers = !store.showStandardAnswers">
+          <EyeOff v-if="store.showStandardAnswers" :size="14" /><Eye v-else :size="14" />
+          {{ store.showStandardAnswers ? '隐藏答案' : '显示答案' }}
+        </button>
+      </div>
+    </div>
+
+    <div ref="resultList" class="result-list-v2">
+      <ResultReview
+        v-for="(result, index) in store.filteredResults"
+        :key="result.question.id"
+        :result="result"
+        :index="index"
+        :show-answer="store.showStandardAnswers"
+        :assessment-pending="store.submitting"
+        :asset-url="result.question.visual ? store.assetUrls[result.question.visual.assetId] : undefined"
+        @self-assess="store.selfAssessResult"
+      />
+      <p v-if="!store.filteredResults.length" class="empty-panel muted">这个筛选下没有题目。</p>
+    </div>
+  </section>
+</template>

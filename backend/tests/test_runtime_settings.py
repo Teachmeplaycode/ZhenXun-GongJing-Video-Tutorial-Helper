@@ -200,6 +200,24 @@ PROCESS_ONLY = {
     "SAMPLE_SESSIONS": "Operator-selected public sample sessions.",
     "VISITOR_SECRET": "Signing secret for public visitor sessions.",
 }
+# Bundled Recall keeps private settings in its own SQLite database, independent
+# of FrameSeek's layers. These are narrowly scoped process defaults for Recall.
+RECALL_PROCESS_ONLY = {
+    "LOCALAPPDATA": "Operating-system location for the optional Ollama installation.",
+    "OLLAMA_MODELS": "Operating-system location of the Ollama model directory.",
+    "REVIEW_RUNTIME_ROOT": "Operator-selected Recall runtime storage root.",
+    "REVIEW_OCR_PDF_SCALE": "PDF render scale selected when the Recall API loads.",
+    "REVIEW_OCR_WORKERS": "Thread limit set when the Recall API loads.",
+    "REVIEW_OCR_ENGINE": "Recall OCR engine selected when the service loads.",
+    "REVIEW_OCR_DET_MODEL": "Recall OCR detection model loaded by the cached engine.",
+    "REVIEW_OCR_REC_MODEL": "Recall OCR recognition model loaded by the cached engine.",
+    "REVIEW_DEEPSEEK_API_KEY": "Explicit Recall provider credential fallback.",
+    "REVIEW_DEEPSEEK_BASE_URL": "Explicit Recall provider endpoint fallback.",
+    "REVIEW_DEEPSEEK_MODEL": "Explicit Recall cloud model fallback.",
+    "REVIEW_OLLAMA_HOST_URL": "Explicit Recall local model endpoint fallback.",
+    "REVIEW_OLLAMA_MODEL": "Explicit Recall local generator model fallback.",
+    "REVIEW_ASSIST_MODEL": "Explicit Recall local study assistant model fallback.",
+}
 DYNAMIC_READS = {
     ("modules/accounts/__init__.py", "key"): "Identifies the source of a platform login.",
     ("modules/members.py", "f'{prefix}_CLIENT_ID'"): "OAuth client identifier supplied by the operator.",
@@ -220,6 +238,9 @@ def test_direct_environment_reads_are_explicitly_allowed():
             else:
                 continue
             if isinstance(key, ast.Constant) and key.value in PROCESS_ONLY:
+                continue
+            if (relative.startswith("modules/study/recall/") and isinstance(key, ast.Constant)
+                    and key.value in RECALL_PROCESS_ONLY):
                 continue
             if key is not None and (relative, ast.unparse(key)) in DYNAMIC_READS:
                 continue

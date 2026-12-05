@@ -1,0 +1,187 @@
+<script setup lang="ts">
+import { computed, defineAsyncComponent, nextTick, ref, watch } from 'vue'
+import { AlignLeft, ClipboardCheck, Loader2, Play, Send, Sparkles } from 'lucide-vue-next'
+import CodeRunPanel from './CodeRunPanel.vue'
+import CodeReviewPanel from './CodeReviewPanel.vue'
+import { useReviewStore } from '../stores/review'
+import { readLocal, writeLocal } from '../services/db/browserStorage'
+import { runCode } from '../services/judge/codeJudge'
+import type { AssistStatus } from '../services/judge/inlineCodeCompletion'
+import type { CodeLanguage, CodeRunResult, CodeSubmission, QuizQuestion } from '../types'
+
+const CodeEditor = defineAsyncComponent(() => import('./CodeEditor.vue'))
+const ASSIST_PREFERENCE = 'review.programming-assist'
+const props = defineProps<{ question: QuizQuestion; index: number; total: number; language: CodeLanguage; submission?: CodeSubmission; locked: boolean }>()
+const emit = defineEmits<{ language: [value: CodeLanguage]; submit: [question: QuizQuestion, submission: CodeSubmission]; busy: [value: boolean] }>()
+const source = defineModel<string>({ required: true })
+const editor = ref<InstanceType<typeof CodeEditor>>()
+const assistEnabled = ref(readLocal(ASSIST_PREFERENCE) === 'on')
+const assistStatus = ref<AssistStatus>({ phase: 'idle' })
+const tab = ref<'problem' | 'code'>('problem')
+const tabs = ref<HTMLElement>()
+const customInput = ref('')
+const inputMode = ref<'samples' | 'custom'>('samples')
+const busy = ref<'run' | 'submit' | null>(null)
+const panel = ref<CodeRunResult>()
+const panelTitle = ref('')
+const error = ref('')
+const formatNote = ref('')
+const store = useReviewStore()
+const review = computed(() => store.codeReviews[props.question.id])
+const reviewStale = computed(() => Boolean(review.value && review.value.source !== source.value))
+const reviewing = computed(() => store.reviewingCode === props.question.id)
+const reviewError = ref('')
+const handwritten = computed(() => store.aiSettings?.autoImports ?? true)
+// What the sandbox actually added, from the latest run or review.
+const addedImports = computed(() => panel.value?.autoImports ?? props.submission?.result.autoImports ?? review.value?.run?.autoImports ?? [])
+
+async function aiReview() {
+  reviewError.value = ''
+  emit('busy', true)
+  try {
+    await store.reviewCode(props.question)
+  } catch (cause) {
+    reviewError.value = cause instanceof Error ? cause.message : 'AI 评判失败'
+  } finally {
+    emit('busy', false)
+  }
+}
+let formatTimer: ReturnType<typeof setTimeout> | undefined
+
+function onFormatted(changed: boolean) {
+  formatNote.value = changed ? '已整理格式，可以按 ⌘Z 撤销' : '格式已经很整齐了'
+  clearTimeout(formatTimer)
+  formatTimer = setTimeout(() => { formatNote.value = '' }, 2400)
+}
+const tests = computed(() => props.question.programming?.tests ?? [])
+const samples = computed(() => tests.value.filter((test) => test.public))
+const canRun = computed(() => Boolean(source.value.trim()) && !busy.value && !props.locked)
+const displayResult = computed(() => panel.value ?? props.submission?.result)
+
+watch(assistEnabled, (enabled) => writeLocal(ASSIST_PREFERENCE, enabled ? 'on' : 'off'))
+
+watch([source, () => props.language], () => {
+  panel.value = undefined
+  error.value = ''
+})
+
+async function showCode() {
+  tab.value = 'code'
+  await nextTick()
+  tabs.value?.scrollIntoView({ block: 'start' })
+}
+
+async function execute(mode: 'run' | 'submit') {
+  if (!canRun.value) return
+  busy.value = mode
+  emit('busy', true)
+  error.value = ''
+  panel.value = undefined
+  const current = source.value
+  const language = props.language
+  const usingSamples = inputMode.value === 'samples' && samples.value.length > 0
+  const cases = mode === 'submit'
+    ? tests.value
+    : usingSamples
+      ? samples.value
+      : [{ input: customInput.value, public: true }]
+  try {
+    const result = await runCode(language, current, cases)
+    if (source.value !== current || props.language !== language) return
+    if (mode === 'submit') emit('submit', props.question, { language, source: current, result })
+    else {
+      panel.value = result
+      panelTitle.value = usingSamples ? '样例结果' : '运行结果'
+    }
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : '运行失败'
+  } finally {
+    busy.value = null
+    emit('busy', false)
+  }
+}
+</script>
+
+<template>
+  <article class="programming-workbench" :data-tab="tab">
+    <nav ref="tabs" class="programming-tabs" aria-label="编程工作区">
+      <button type="button" class="mini-command" :class="{ active: tab === 'problem' }" :aria-pressed="tab === 'problem'" @click="tab = 'problem'">题目</button>
+      <button type="button" class="mini-command" :class="{ active: tab === 'code' }" :aria-pressed="tab === 'code'" @click="tab = 'code'">代码与结果</button>
+    </nav>
+
+    <section class="programming-problem">
+      <header><span class="mono">第 {{ index + 1 }} / {{ total }} 题</span><span class="type-pill">编程题</span></header>
+      <h2>题目描述</h2>
+      <p class="programming-stem">{{ question.stem }}</p>
+      <section v-for="(sample, i) in samples" :key="i" class="programming-sample">
+        <h3>样例 {{ i + 1 }}</h3>
+        <div class="code-case-fields">
+          <section><span>输入</span><pre>{{ sample.input || '（空）' }}</pre></section>
+          <section><span>输出</span><pre>{{ sample.expected || '（空）' }}</pre></section>
+        </div>
+      </section>
+      <p v-if="handwritten" class="programming-hint programming-hint--handwritten">手写题模式：不用写 import / #include，运行时会自动补上用到的常用库（pandas、numpy、scikit-learn、matplotlib 等）。</p>
+      <p v-if="!tests.length" class="programming-hint">这题没有标准输入输出用例。写完后点「AI 评判」：先在沙箱里运行你的代码，再对照题目逐条检查；交卷时没评过的也会自动评判。</p>
+      <button type="button" class="btn-dark programming-open-editor" @click="showCode">开始写代码</button>
+    </section>
+
+    <section class="programming-code">
+      <header class="programming-editor-header">
+        <h2>代码编辑器</h2>
+        <select aria-label="编程语言" :value="language" :disabled="Boolean(busy) || locked" @change="emit('language', ($event.target as HTMLSelectElement).value as CodeLanguage)">
+          <option value="python">Python 3.12</option>
+          <option value="cpp">C++20</option>
+        </select>
+      </header>
+      <div class="programming-assist">
+        <button class="mini-command" type="button" :disabled="!editor || Boolean(busy) || locked" title="整理格式（⇧⌥F）" @click="editor?.format()">
+          <AlignLeft :size="14" /> 整理格式
+        </button>
+        <span v-if="formatNote" class="programming-format-note" role="status">{{ formatNote }}</span>
+        <button class="mini-command" type="button" :class="{ active: assistEnabled }" :aria-pressed="assistEnabled" @click="assistEnabled = !assistEnabled">
+          <Sparkles :size="14" /> 辅助补全
+        </button>
+        <template v-if="assistEnabled">
+          <button class="mini-command" type="button" :disabled="!editor || Boolean(busy) || locked || assistStatus.phase === 'loading'" @click="editor?.complete()">补一步</button>
+          <span v-if="assistStatus.phase === 'loading'" class="setup-hint" role="status">正在补全…</span>
+          <span v-else-if="assistStatus.phase === 'empty'" class="setup-hint" role="status">暂时没有建议，试着先写几个字或一行注释。</span>
+          <span v-else-if="assistStatus.phase === 'error'" class="error-line" role="status">{{ assistStatus.message }}</span>
+          <span v-else class="setup-hint">停顿后提示下一步，Tab 接受，Esc 忽略。</span>
+        </template>
+      </div>
+      <CodeEditor ref="editor" v-model="source" :language="language" :disabled="Boolean(busy) || locked" :assist-enabled="assistEnabled" :problem="question.stem" @assist-status="assistStatus = $event" @formatted="onFormatted" />
+      <div v-if="assistEnabled && assistStatus.phase === 'ready'" class="programming-completion" aria-live="polite">
+        <code>{{ assistStatus.message }}</code>
+        <button class="mini-command" type="button" @click="editor?.accept()">接受</button>
+        <button class="mini-command" type="button" @click="editor?.dismiss()">忽略</button>
+      </div>
+
+      <div class="programming-console">
+        <div class="programming-input-toolbar">
+          <button v-if="samples.length" type="button" class="mini-command" :class="{ active: inputMode === 'samples' }" :aria-pressed="inputMode === 'samples'" @click="inputMode = 'samples'">样例输入</button>
+          <button type="button" class="mini-command" :class="{ active: inputMode === 'custom' || !samples.length }" :aria-pressed="inputMode === 'custom' || !samples.length" @click="inputMode = 'custom'">自定义输入</button>
+        </div>
+        <label v-if="inputMode === 'custom' || !samples.length" class="field">
+          <span>标准输入 stdin</span>
+          <textarea v-model="customInput" rows="2" maxlength="32768" class="programming-stdin" placeholder="程序需要读取数据时，在这里输入" />
+        </label>
+        <div class="programming-actions">
+          <button type="button" class="btn-outline" :disabled="!canRun" @click="execute('run')"><Play :size="15" /> {{ busy === 'run' ? '运行中…' : '运行代码' }}</button>
+          <button v-if="tests.length" type="button" class="btn-dark" :disabled="!canRun" @click="execute('submit')"><Send :size="15" /> {{ busy === 'submit' ? '判题中…' : '提交代码' }}</button>
+          <button v-else type="button" class="btn-dark" :disabled="!canRun || reviewing" @click="aiReview">
+            <Loader2 v-if="reviewing" :size="15" class="spin" /><ClipboardCheck v-else :size="15" />
+            {{ reviewing ? '运行并评判中…' : review && !reviewStale ? '重新评判' : 'AI 评判' }}
+          </button>
+        </div>
+        <p v-if="reviewError" class="error-line" role="alert">{{ reviewError }}</p>
+        <p v-if="addedImports.length" class="auto-imports-note">运行时自动补上：<code v-for="line in addedImports" :key="line">{{ line }}</code></p>
+        <p v-if="error" class="error-line" role="alert">{{ error }}</p>
+        <section v-if="displayResult" class="programming-console__output" aria-live="polite">
+          <h3>{{ panel ? panelTitle : '判题结果' }}</h3>
+          <CodeRunPanel :result="displayResult" />
+        </section>
+        <CodeReviewPanel v-if="review" :review="review" :stale="reviewStale" @jump="editor?.gotoLine($event)" />
+      </div>
+    </section>
+  </article>
+</template>

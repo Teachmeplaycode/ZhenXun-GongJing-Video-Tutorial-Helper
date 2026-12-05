@@ -100,7 +100,7 @@ test('the desktop wordmark clears the import box at wide and scaled viewports', 
   await openHome(page)
   const wordmark = page.locator('.magazine-hero__brand .wordmark__en')
   const composer = page.locator('.home-composer__box')
-  for (const viewport of [{ width: 1100, height: 700 }, { width: 1440, height: 960 },
+  for (const viewport of [{ width: 1174, height: 700 }, { width: 1440, height: 960 },
     { width: 1707, height: 950 }, { width: 1920, height: 940 }]) {
     await page.setViewportSize(viewport)
     await page.evaluate(() => document.fonts.ready)
@@ -113,13 +113,19 @@ test('the desktop wordmark clears the import box at wide and scaled viewports', 
 test('the homepage stacks when the workspace is narrower than the browser', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await openHome(page)
+  const expectStack = async () => {
+    await page.evaluate(() => document.fonts.ready)
+    const wordmark = await page.locator('.magazine-hero__brand').boundingBox()
+    const intro = await page.locator('.home-intro').boundingBox()
+    const composer = await page.locator('.home-composer__box').boundingBox()
+    expect(wordmark.y + wordmark.height).toBeLessThanOrEqual(intro.y)
+    expect(intro.y + intro.height).toBeLessThan(composer.y)
+  }
+  await page.setViewportSize({ width: 1100, height: 900 })
+  await expectStack()
+  await page.setViewportSize({ width: 1440, height: 900 })
   await page.addStyleTag({ content: '.app--idle { max-width: 1024px }' })
-  await page.evaluate(() => document.fonts.ready)
-  const wordmark = await page.locator('.magazine-hero__brand').boundingBox()
-  const intro = await page.locator('.home-intro').boundingBox()
-  const composer = await page.locator('.home-composer__box').boundingBox()
-  expect(wordmark.y + wordmark.height).toBeLessThanOrEqual(intro.y)
-  expect(intro.y + intro.height).toBeLessThan(composer.y)
+  await expectStack()
   const input = page.getByRole('textbox', { name: '教程链接或问题' })
   await input.fill('这一步怎么操作？')
   await expect(input).toHaveValue('这一步怎么操作？')

@@ -1,0 +1,91 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { ChevronDown, Settings2 } from 'lucide-vue-next'
+import { useReviewStore } from '../stores/review'
+import AssistSwitch from './AssistSwitch.vue'
+
+const store = useReviewStore()
+const assistOpen = ref(false)
+const assistRoot = ref<HTMLElement | null>(null)
+
+type Tab = { id: string; label: string; enabled: boolean; active: boolean; badge?: number; go: () => void }
+
+const tabs = computed<Tab[]>(() => {
+  const set = store.currentSet
+  const flow = !store.station
+  const library: Tab = { id: 'library', label: '题库', enabled: true, active: store.station === 'library', go: () => store.openLibrary() }
+  if (!set) return [library]
+  return [
+    library,
+    { id: 'graph', label: '图谱', enabled: store.hasKnowledge, active: store.station === 'graph', go: () => store.openStation('graph') },
+    { id: 'recite', label: '背诵', enabled: store.hasKnowledge, active: store.station === 'recite', badge: store.hasKnowledge ? store.graphMetrics.due : 0, go: () => store.openStation('recite') },
+    { id: 'bank', label: '核对题目', enabled: true, active: flow && store.slideIndex === 1, go: () => store.goTo(1) },
+    { id: 'practice', label: '练习', enabled: Boolean(set?.questions.length), active: flow && (store.slideIndex === 2 || store.slideIndex === 3), go: () => store.openPractice() },
+    { id: 'result', label: '复盘', enabled: Boolean(store.results.length || (store.latestAttempt && !store.quizQuestions.length)), active: flow && store.slideIndex === 4, go: () => { void store.openReview() } },
+    { id: 'mistakes', label: '错题本', enabled: Boolean(set), active: store.station === 'mistakes', badge: store.mistakes.filter((entry) => !entry.resolved).length, go: () => store.openStation('mistakes') },
+  ]
+})
+
+const assistLabel = computed(() => {
+  if (!store.assist.enabled) return 'AI 辅助'
+  return store.assistStatus && store.assistStatus.reason !== 'ok' ? '辅助 · 未就绪' : '辅助已开'
+})
+
+function toggleAssist() {
+  assistOpen.value = !assistOpen.value
+  if (assistOpen.value) void store.refreshAssistStatus()
+}
+
+function onDocumentClick(event: MouseEvent) {
+  if (assistOpen.value && !assistRoot.value?.contains(event.target as Node)) assistOpen.value = false
+}
+
+onMounted(() => document.addEventListener('click', onDocumentClick))
+onBeforeUnmount(() => document.removeEventListener('click', onDocumentClick))
+</script>
+
+<template>
+  <header class="app-header">
+    <a class="skip-link" href="#review-content">跳到正文</a>
+    <button type="button" class="brand" aria-label="返回首页" @click="store.goTo(0)">
+      <svg viewBox="0 0 100 100" width="22" height="22" aria-hidden="true"><path d="M50 0C53 36 64 47 100 50C64 53 53 64 50 100C47 64 36 53 0 50C36 47 47 36 50 0Z" fill="var(--blue)" /></svg>
+      <span>Recall</span>
+    </button>
+
+    <button v-if="store.currentSet" type="button" class="set-switch" title="切换题库" @click="store.openLibrary()">
+      <span>{{ store.currentSet.title }}</span>
+      <ChevronDown :size="14" aria-hidden="true" />
+    </button>
+    <nav class="app-tabs" aria-label="工作区">
+      <button
+        v-for="tab in tabs"
+        :key="tab.id"
+        type="button"
+        :disabled="!tab.enabled"
+        :aria-current="tab.active ? 'page' : undefined"
+        @click="tab.go()"
+      >
+        {{ tab.label }}<span v-if="tab.badge" class="badge">{{ tab.badge }}</span>
+      </button>
+    </nav>
+
+    <button type="button" class="icon-btn icon-btn--flat" aria-label="设置" title="模型与 API 设置" @click="store.openSettings()"><Settings2 :size="18" /></button>
+    <div ref="assistRoot" class="assist-pill-wrap">
+      <button
+        type="button"
+        class="assist-pill"
+        :class="{ on: store.assist.enabled, offline: store.assist.enabled && store.assistStatus && store.assistStatus.reason !== 'ok' }"
+        :aria-expanded="assistOpen"
+        aria-haspopup="dialog"
+        @click="toggleAssist"
+      >
+        <i class="dot" aria-hidden="true" />{{ assistLabel }}
+      </button>
+      <div v-if="assistOpen" class="assist-popover" role="dialog" aria-label="AI 辅助">
+        <p class="popover-title">AI 辅助</p>
+        <p class="popover-text">填空、简答、翻译、写作和阅读简答可请求分级提示。简答和写作可短续写，背诵可查找遗漏。</p>
+        <AssistSwitch show-auto @settings="assistOpen = false" />
+      </div>
+    </div>
+  </header>
+</template>

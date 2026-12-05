@@ -1,0 +1,467 @@
+<script setup lang="ts">
+import { computed, nextTick, ref, watch } from 'vue'
+import { BookOpen, BrainCircuit, Search, SquarePen, Swords, Trash2, Upload, X } from 'lucide-vue-next'
+import ImportNotices from '../components/ImportNotices.vue'
+import { isPracticeQuestion } from '../services/questions/questionTypes'
+import { QUESTION_TYPE_LABELS } from '../services/questions/visualQuestion'
+import { useReviewStore } from '../stores/review'
+import { QUESTION_TYPES, type QuestionType, type StudySet } from '../types'
+
+type OpenTarget = 'preview' | 'practice' | 'recite' | 'graph'
+type EditAction = 'rename' | 'delete'
+
+const store = useReviewStore()
+const query = ref('')
+const questionType = ref<QuestionType | ''>('')
+const sortBy = ref<'updated' | 'size' | 'title'>('updated')
+const opening = ref(false)
+const openError = ref('')
+const search = ref<HTMLInputElement | null>(null)
+const dialog = ref<HTMLDialogElement | null>(null)
+const action = ref<{ mode: EditAction; set: StudySet } | null>(null)
+const title = ref('')
+const saving = ref(false)
+const dialogError = ref('')
+let opener: HTMLElement | null = null
+
+const locked = computed(() => store.importing || store.submitting || opening.value || saving.value)
+const dateFormatter = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium' })
+const banks = computed(() => store.recentSets.map((set) => {
+  const typeCounts = new Map<QuestionType, number>()
+  let enabled = 0
+  for (const question of set.questions) {
+    typeCounts.set(question.type, (typeCounts.get(question.type) ?? 0) + 1)
+    if (isPracticeQuestion(question, set.origin)) enabled++
+  }
+  const tags = [...typeCounts.entries()].sort(([, a], [, b]) => b - a).map(([type]) => type)
+  return { set, enabled, tags }
+}))
+const typeOptions = computed(() => {
+  const included = new Set(banks.value.flatMap((bank) => bank.tags))
+  return QUESTION_TYPES.filter((kind) => included.has(kind))
+})
+watch(typeOptions, (options) => {
+  if (questionType.value && !options.includes(questionType.value)) questionType.value = ''
+})
+const totalQuestions = computed(() => banks.value.reduce((total, { set }) => total + set.questions.length, 0))
+const filtered = computed(() => {
+  const term = normalize(query.value)
+  return banks.value.filter(({ set, tags }) => {
+    if (questionType.value && !tags.includes(questionType.value)) return false
+    return !term || normalize(`${set.title} ${set.sourceFile}`).includes(term)
+  }).sort((a, b) => {
+    if (sortBy.value === 'size') return b.set.questions.length - a.set.questions.length || b.set.updatedAt - a.set.updatedAt
+    if (sortBy.value === 'title') return a.set.title.localeCompare(b.set.title, 'zh-CN')
+    return b.set.updatedAt - a.set.updatedAt
+  })
+})
+
+function normalize(value: string) {
+  return value.normalize('NFKC').trim().toLowerCase()
+}
+
+function resetFilters() {
+  query.value = ''
+  questionType.value = ''
+  search.value?.focus()
+}
+
+async function openBank(set: StudySet, target: OpenTarget) {
+  if (locked.value) return
+  opening.value = true
+  openError.value = ''
+  try {
+    if (store.currentSet?.id !== set.id) await store.loadStudySet(set)
+    if (target === 'practice') store.openPractice()
+    else if (target === 'recite' || target === 'graph') store.openStation(target)
+    else store.goTo(1)
+  } catch (error) {
+    openError.value = error instanceof Error ? error.message : '无法打开题库，请重试'
+  } finally {
+    opening.value = false
+  }
+}
+
+async function openEdit(mode: EditAction, set: StudySet, event: MouseEvent) {
+  if (locked.value || dialog.value?.open) return
+  opener = event.currentTarget as HTMLElement
+  action.value = { mode, set }
+  title.value = set.title
+  dialogError.value = ''
+  await nextTick()
+  dialog.value?.showModal()
+}
+
+function closeEdit() {
+  if (!saving.value) dialog.value?.close()
+}
+
+function afterClose() {
+  action.value = null
+  if (opener?.isConnected) opener.focus({ preventScroll: true })
+  else search.value?.focus({ preventScroll: true })
+  opener = null
+}
+
+async function submitEdit() {
+  if (!action.value || locked.value) return
+  const { mode, set } = action.value
+  const updatedTitle = title.value.trim()
+  if (mode === 'rename' && !updatedTitle) {
+    dialogError.value = '请输入题库名称'
+    return
+  }
+  saving.value = true
+  dialogError.value = ''
+  try {
+    if (mode === 'rename') await store.renameStudySet(set.id, updatedTitle)
+    else await store.deleteStudySet(set.id)
+    dialog.value?.close()
+  } catch (error) {
+    dialogError.value = error instanceof Error ? error.message : '未能保存，请重试'
+  } finally {
+    saving.value = false
+  }
+}
+</script>
+
+<template>
+  <section class="library-page">
+    <header class="page-head">
+      <div>
+        <h1>我的题库</h1>
+        <p class="muted">{{ banks.length }} 个题库 · {{ totalQuestions }} 道题</p>
+      </div>
+      <div class="page-head__actions">
+        <button class="btn-dark" type="button" @click="store.goTo(0)"><Upload :size="16" aria-hidden="true" /> 导入文件</button>
+      </div>
+    </header>
+
+    <p v-if="openError" class="banner banner--error" role="alert">{{ openError }}</p>
+
+    <template v-if="banks.length">
+      <div class="library-filters card">
+        <label class="library-search">
+          <Search :size="17" aria-hidden="true" />
+          <input ref="search" v-model="query" type="search" aria-label="搜索题库" placeholder="搜索题库或来源文件" />
+        </label>
+        <label class="library-select">
+          <span class="sr-only">筛选题型</span>
+          <select v-model="questionType">
+            <option value="">全部题型</option>
+            <option v-for="type in typeOptions" :key="type" :value="type">{{ QUESTION_TYPE_LABELS[type] }}</option>
+          </select>
+        </label>
+        <label class="library-select">
+          <span class="sr-only">排序</span>
+          <select v-model="sortBy">
+            <option value="updated">最近更新</option>
+            <option value="size">题目最多</option>
+            <option value="title">按名称</option>
+          </select>
+        </label>
+      </div>
+
+      <p v-if="query || questionType" class="library-result-count muted small" aria-live="polite">{{ filtered.length }} 个匹配题库</p>
+
+      <ul v-if="filtered.length" class="library-banks" aria-label="已保存的题库">
+        <li v-for="{ set, enabled, tags } in filtered" :key="set.id" class="library-bank card">
+          <div class="library-bank__top">
+            <span class="library-bank__icon"><BookOpen :size="19" aria-hidden="true" /></span>
+            <div class="library-bank__text">
+              <h2>{{ set.title }}</h2>
+              <p class="muted small" :title="set.sourceFile">{{ set.sourceFile }}</p>
+            </div>
+          </div>
+
+          <div class="library-bank__details small">
+            <span>{{ set.questions.length }} 道题<template v-if="enabled !== set.questions.length"> · {{ enabled }} 道可练</template></span>
+            <span v-if="set.knowledge?.length">{{ set.knowledge.length }} 个知识点</span>
+            <time class="muted" :datetime="new Date(set.updatedAt).toISOString()">更新于 {{ dateFormatter.format(set.updatedAt) }}</time>
+          </div>
+          <div v-if="tags.length" class="library-bank__tags">
+            <span v-for="type in tags.slice(0, 3)" :key="type" class="level-tag">{{ QUESTION_TYPE_LABELS[type] }}</span>
+            <span v-if="tags.length > 3" class="muted small">等 {{ tags.length }} 类</span>
+          </div>
+
+          <ImportNotices :warnings="set.importWarnings" />
+
+          <div class="library-bank__actions">
+            <button v-if="set.questions.length || set.ocr?.pages.length" type="button" class="btn-ghost" :disabled="locked" @click="openBank(set, 'preview')">查看题目</button>
+            <button v-else-if="set.knowledge?.length" type="button" class="btn-ghost" :disabled="locked" @click="openBank(set, 'graph')">打开图谱</button>
+            <button v-if="set.knowledge?.length" type="button" class="btn-ghost" :disabled="locked" @click="openBank(set, 'recite')"><BrainCircuit :size="15" aria-hidden="true" /> 背诵</button>
+            <button v-if="set.questions.length" type="button" class="btn-ghost" :disabled="locked || !enabled" @click="openBank(set, 'practice')"><Swords :size="15" aria-hidden="true" /> 练习</button>
+            <span class="library-bank__spacer" aria-hidden="true" />
+            <button type="button" class="icon-btn icon-btn--flat" aria-label="重命名" title="重命名" :disabled="locked" @click="openEdit('rename', set, $event)"><SquarePen :size="16" aria-hidden="true" /></button>
+            <button type="button" class="icon-btn icon-btn--flat library-bank__delete" aria-label="删除题库" title="删除题库" :disabled="locked" @click="openEdit('delete', set, $event)"><Trash2 :size="16" aria-hidden="true" /></button>
+          </div>
+        </li>
+      </ul>
+
+      <div v-else class="card empty-panel">
+        <h2>没有找到匹配的题库</h2>
+        <button class="btn-outline" type="button" @click="resetFilters">清除筛选</button>
+      </div>
+    </template>
+
+    <div v-else class="card empty-panel">
+      <BookOpen :size="28" aria-hidden="true" />
+      <h2>还没有题库</h2>
+      <p class="muted">上传现成题库，或从讲义、笔记生成练习。</p>
+    </div>
+
+    <dialog
+      ref="dialog"
+      class="library-dialog"
+      aria-labelledby="library-dialog-title"
+      @click.self="closeEdit"
+      @close="afterClose"
+      @cancel="saving && $event.preventDefault()"
+    >
+      <form v-if="action" class="library-dialog__form" @submit.prevent="submitEdit">
+        <header class="library-dialog__head">
+          <h2 id="library-dialog-title">{{ action.mode === 'rename' ? '重命名题库' : '删除题库' }}</h2>
+          <button type="button" class="icon-btn icon-btn--flat" aria-label="关闭" :disabled="saving" @click="closeEdit"><X :size="17" aria-hidden="true" /></button>
+        </header>
+        <label v-if="action.mode === 'rename'" class="library-dialog__label">
+          <span>题库名称</span>
+          <input v-model="title" maxlength="120" required autofocus :disabled="saving" />
+        </label>
+        <p v-else class="muted">删除「{{ action.set.title }}」会移除本机保存的题目、作答记录与错题。</p>
+        <p v-if="dialogError" class="error-line" role="alert">{{ dialogError }}</p>
+        <footer class="library-dialog__foot">
+          <button class="btn-outline" type="button" :autofocus="action.mode === 'delete'" :disabled="saving" @click="closeEdit">取消</button>
+          <button class="btn-dark" :class="{ 'library-dialog__delete': action.mode === 'delete' }" type="submit" :disabled="locked">
+            {{ saving ? '处理中…' : action.mode === 'rename' ? '保存名称' : '确认删除' }}
+          </button>
+        </footer>
+      </form>
+    </dialog>
+  </section>
+</template>
+
+<style scoped>
+.library-page {
+  width: min(var(--page-width), 100%);
+  margin-inline: auto;
+  padding: clamp(20px, 4vh, 36px) var(--gutter) 56px;
+}
+
+.library-filters {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 10px;
+  padding: 12px;
+  margin-bottom: 16px;
+}
+
+.library-search {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+  padding: 0 11px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: #fff;
+  color: var(--muted);
+}
+
+.library-search svg {
+  flex: none;
+}
+
+.library-search input {
+  width: 100%;
+  min-width: 0;
+  min-height: 40px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.library-search:focus-within {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+
+.library-search input:focus-visible {
+  outline: none;
+}
+
+.library-select select {
+  width: 100%;
+  min-height: 42px;
+  background: #fff;
+}
+
+.library-result-count {
+  margin: 0 0 10px;
+}
+
+.library-banks {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.library-bank {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 12px;
+  padding: clamp(14px, 2vw, 21px);
+}
+
+.library-bank__top {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.library-bank__icon {
+  display: grid;
+  width: 38px;
+  height: 38px;
+  flex: none;
+  place-items: center;
+  border-radius: var(--radius-sm);
+  background: var(--blue-wash);
+  color: var(--blue);
+}
+
+.library-bank__text {
+  min-width: 0;
+}
+
+.library-bank__text h2,
+.library-bank__text p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.library-bank__text h2 {
+  font-size: 18px;
+  line-height: 1.35;
+}
+
+.library-bank__text p {
+  margin-top: 4px;
+}
+
+.library-bank__details,
+.library-bank__tags,
+.library-bank__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+}
+
+.library-bank__details time {
+  color: var(--muted);
+}
+
+.library-bank__actions {
+  gap: 4px;
+  margin-top: auto;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.library-bank__spacer {
+  flex: 1;
+}
+
+.library-bank__delete:not(:disabled):hover {
+  background: var(--alert-wash);
+  color: var(--alert);
+}
+
+.library-page > .banner {
+  margin-bottom: 14px;
+}
+
+.library-page .empty-panel h2,
+.library-page .empty-panel p {
+  margin: 0;
+}
+
+.library-dialog {
+  width: min(430px, calc(100vw - 28px));
+  max-width: none;
+  max-height: calc(100dvh - 28px);
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel-solid);
+  color: var(--ink);
+  box-shadow: var(--shadow-lg);
+}
+
+.library-dialog::backdrop {
+  background: rgb(16 18 23 / 45%);
+}
+
+.library-dialog__form,
+.library-dialog__label {
+  display: grid;
+  gap: 8px;
+}
+
+.library-dialog__form {
+  gap: 16px;
+  padding: 20px;
+}
+
+.library-dialog__form p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.library-dialog__head,
+.library-dialog__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.library-dialog__head h2 {
+  margin: 0;
+  font-size: 19px;
+}
+
+.library-dialog__foot {
+  justify-content: flex-end;
+}
+
+.library-dialog__delete {
+  border-color: var(--alert);
+  background: var(--alert);
+  box-shadow: none;
+}
+
+.library-dialog__delete:not(:disabled):hover {
+  border-color: #a52b16;
+  background: #a52b16;
+}
+
+@media (max-width: 720px) {
+  .library-banks {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .library-filters {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .library-search {
+    grid-column: 1 / -1;
+  }
+}
+</style>

@@ -5,6 +5,8 @@ import TimelineSculpture from './components/TimelineSculpture'
 import TimelineTray from './components/TimelineTray'
 import BackButton from './components/BackButton'
 import ConversationSidebar from './components/ConversationSidebar'
+import WorkspaceRail from './components/WorkspaceRail'
+import StudyWorkspace from './study/StudyWorkspace'
 import { HistoryDrawer } from './components/SessionList'
 import SettingsPage from './components/SettingsPage'
 import MemberDialog from './components/MemberDialog'
@@ -116,6 +118,9 @@ export default function App() {
   const [stage, setStage] = useState('idle')
   const [importPanelKey, setImportPanelKey] = useState(0)
   const [conversationId, setConversationId] = useState(null)
+  const [studyView, setStudyView] = useState(null)
+  const studyOpened = useRef(false)
+  const lastConversation = useRef(null)
   const [viewKey, setViewKey] = useState(null)
   const [importActivities, setImportActivities] = useState({})
   const importActivity = importActivities[conversationId || viewKey] || null
@@ -132,6 +137,11 @@ export default function App() {
   const [runId, setRunId] = useState(() => makeRunId())
   const [meta, setMeta] = useState(null)
   const [video, setVideo] = useState(null)
+  useEffect(() => {
+    if (conversationId && video?.jobId) {
+      lastConversation.current = { conversationId, sourceId: video.jobId }
+    }
+  }, [conversationId, video?.jobId])
   const [uploadProgress, setUploadProgress] = useState(0)
   const [maskMounted, setMaskMounted] = useState(false)
   const [analysis, setAnalysis] = useState(EMPTY_ANALYSIS)
@@ -1115,6 +1125,7 @@ export default function App() {
   const removeSession = async (id) => {
     try {
       await deleteSession(id)
+      if (lastConversation.current?.conversationId === id) lastConversation.current = null
       agentSessions.remove(id)
       updateActivity(id, () => undefined)
       if (conversationId === id) reset()
@@ -1174,6 +1185,36 @@ export default function App() {
       setImportPanelKey((key) => key + 1)
     })
     if (finished) document.querySelector('.import-control__link')?.focus({ preventScroll: true })
+  }
+
+  const returnToChat = (id) => {
+    setStudyView(null)
+    const target = typeof id === 'string' ? id : null
+    if (inConversation && (!target || target === conversationId || target === video?.jobId)) return
+    if (stage === 'ready' && video && !target) {
+      enterChat()
+      return
+    }
+    const pending = target || lastConversation.current?.sourceId
+    if (pending) {
+      void openSession(pending)
+    } else {
+      setHistoryOpen(true)
+    }
+  }
+
+  const navigateWorkspace = (view) => {
+    if (view === 'home') {
+      setStudyView(null)
+      if (stage !== 'idle') void goBack()
+    } else if (view === 'chat') {
+      returnToChat()
+    } else {
+      setHistoryOpen(false)
+      setSidebarDrawerOpen(false)
+      studyOpened.current = true
+      setStudyView(view)
+    }
   }
 
   const toggleFrame = (frame) =>
@@ -1311,10 +1352,13 @@ export default function App() {
 
   const mobileProcessing = mobile && meta && ['uploading', 'analyzing', 'ready'].includes(stage)
   const desktopTitle = video?.title
+  const workspaceView = studyView || (inConversation ? 'chat' : 'home')
+  const studyConversation = conversationId ? { conversationId, sourceId: video?.jobId } : lastConversation.current
 
   return (
-    <>
-    <div data-sidebar={desktopLayout && sidebarOpen || undefined}
+    <div className="workspace-shell" data-study={studyView && !publicDemo ? '' : undefined}>
+    <WorkspaceRail active={workspaceView} onNavigate={navigateWorkspace} />
+    <div hidden={Boolean(studyView)} data-sidebar={desktopLayout && sidebarOpen || undefined}
       className={`app app--${stage === 'uploading' ? 'idle app--uploading' : stage}${mobileProcessing ? ' app--mobile-processing' : ''}${desktopLayout ? ' app--desktop-chat' : ''}`}>
       {mobileProcessing ? (
         <MobileProcessing
@@ -1560,8 +1604,12 @@ export default function App() {
 
       <ClickSpark />
     </div>
+    {studyOpened.current ? (
+      <StudyWorkspace view={workspaceView} sessions={sessions} conversationId={studyConversation?.conversationId}
+        sourceId={studyConversation?.sourceId} publicDemo={publicDemo} onReturnToChat={returnToChat} />
+    ) : null}
     {settingsTab ? <SettingsPage tab={settingsTab} onTabChange={changeSettingsTab} accountFocus={settingsFocus} entranceOrigin={settingsEntranceOrigin}
       onClose={closeSettings} publicDemo={publicDemo} onModelChange={setVisionEnabled} /> : null}
-    </>
+    </div>
   )
 }

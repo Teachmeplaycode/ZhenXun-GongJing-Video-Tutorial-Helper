@@ -936,6 +936,11 @@ qwen-local-torch = [
     { name = "torch", version = "2.15.0", source = { registry = "https://pypi.org/simple" }, marker = "(sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'linux' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
     { name = "torch", version = "2.15.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform == 'linux' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
 ]
+study = [
+    { name = "pillow", version = "12.3.0", source = { registry = "https://pypi.org/simple" }, marker = "extra == 'extra-16-gongjing-backend-qwen-local-torch'" },
+    { name = "pillow", version = "13.0.0", source = { registry = "https://pypi.org/simple" }, marker = "extra == 'extra-16-gongjing-backend-qwen-local-mlx' or extra != 'extra-16-gongjing-backend-qwen-local-torch'" },
+    { name = "pymupdf" },
+]
 
 [package.dev-dependencies]
 dev = [
@@ -955,7 +960,9 @@ requires-dist = [
     { name = "mlx-whisper", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'", specifier = ">=0.4.3" },
     { name = "numpy", specifier = ">=2.4.6" },
     { name = "opencv-python-headless", specifier = ">=5.0.0.93" },
+    { name = "pillow", marker = "extra == 'study'", specifier = ">=10.4" },
     { name = "playwright", specifier = ">=1.64.0" },
+    { name = "pymupdf", marker = "extra == 'study'", specifier = ">=1.24,<2" },
     { name = "pyobjc-framework-quartz", marker = "sys_platform == 'darwin'", specifier = ">=10" },
     { name = "pyobjc-framework-vision", marker = "sys_platform == 'darwin'", specifier = ">=10" },
     { name = "python-multipart", specifier = ">=0.0.12" },
@@ -967,7 +974,7 @@ requires-dist = [
     { name = "trafilatura", specifier = ">=2.0" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.32" },
 ]
-provides-extras = ["cloud", "qwen-local-mlx", "qwen-local-torch"]
+provides-extras = ["study", "cloud", "qwen-local-mlx", "qwen-local-torch"]
 
 [package.metadata.requires-dev]
 dev = [{ name = "pytest", specifier = ">=8" }]
@@ -1437,7 +1444,7 @@ name = "jinja2"
 version = "3.1.6"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "markupsafe" },
+    { name = "markupsafe", marker = "sys_platform == 'darwin' or extra == 'extra-16-gongjing-backend-qwen-local-torch'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/df/bf/f7da0350254c0ed7c72f3e33cef02e048281fec7ecec5f032d4aac52226b/jinja2-3.1.6.tar.gz", hash = "sha256:0137fb05990d35f1275a587e9aee6d56da821fc83491a0fb838183be43f66d6d", size = 245115, upload-time = "2025-03-05T20:05:02.478Z" }
 wheels = [
@@ -1888,7 +1895,7 @@ name = "miniaudio"
 version = "1.73"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "cffi" },
+    { name = "cffi", marker = "sys_platform == 'darwin'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/1b/8b/2da6a5df7be82ff56810bd90fb79ef3574b2ffd121caa168d3cba4498f9d/miniaudio-1.73.tar.gz", hash = "sha256:6652da7e60fabde24d4f3b56c062d4be5f3bfb626818c5a2877f2c782d6e2c4f", size = 1143250, upload-time = "2026-11-10T20:11:18.627Z" }
 wheels = [
@@ -2042,16 +2049,16 @@ name = "mlx-audio"
 version = "0.5.8"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "huggingface-hub", version = "2.2.0", source = { registry = "https://pypi.org/simple" } },
-    { name = "miniaudio" },
-    { name = "mlx" },
-    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version < '3.12' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
-    { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version >= '3.12' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
-    { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version < '3.12' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
-    { name = "scipy", version = "1.18.1", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version >= '3.12' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
-    { name = "sounddevice" },
-    { name = "tqdm" },
-    { name = "transformers", version = "5.24.1", source = { registry = "https://pypi.org/simple" } },
+    { name = "huggingface-hub", version = "2.2.0", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform == 'darwin'" },
+    { name = "miniaudio", marker = "sys_platform == 'darwin'" },
+    { name = "mlx", marker = "sys_platform == 'darwin'" },
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version < '3.12' and sys_platform == 'darwin' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (python_full_version >= '3.12' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform != 'darwin' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
+    { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version >= '3.12' and sys_platform == 'darwin' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (python_full_version < '3.12' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform != 'darwin' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
+    { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version < '3.12' and sys_platform == 'darwin' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (python_full_version >= '3.12' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform != 'darwin' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
+    { name = "scipy", version = "1.18.1", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version >= '3.12' and sys_platform == 'darwin' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (python_full_version < '3.12' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform != 'darwin' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
+    { name = "sounddevice", marker = "sys_platform == 'darwin'" },
+    { name = "tqdm", marker = "sys_platform == 'darwin'" },
+    { name = "transformers", version = "5.24.1", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform == 'darwin'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/cd/a6/c75b328fc1059d0a3d56cf8330e9df6745dfe8c6ec38a3c6cfef2d42ad5f/mlx_audio-0.5.8.tar.gz", hash = "sha256:55a7378a4d27dddeba2d989f71f255ce70498b3f1c27928a8b1fb0baf3577d9e", size = 1762499, upload-time = "2026-10-05T18:31:07.108Z" }
 wheels = [
@@ -2073,20 +2080,18 @@ name = "mlx-whisper"
 version = "0.4.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "huggingface-hub", version = "0.36.2", source = { registry = "https://pypi.org/simple" }, marker = "(sys_platform != 'emscripten' and sys_platform != 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'emscripten' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
-    { name = "huggingface-hub", version = "2.2.0", source = { registry = "https://pypi.org/simple" }, marker = "extra == 'extra-16-gongjing-backend-qwen-local-mlx' or extra != 'extra-16-gongjing-backend-qwen-local-torch'" },
-    { name = "mlx", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (sys_platform == 'emscripten' and extra != 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (sys_platform == 'win32' and extra != 'extra-16-gongjing-backend-qwen-local-torch')" },
-    { name = "more-itertools", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (sys_platform == 'emscripten' and extra != 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (sys_platform == 'win32' and extra != 'extra-16-gongjing-backend-qwen-local-torch')" },
-    { name = "numba", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (sys_platform == 'emscripten' and extra != 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (sys_platform == 'win32' and extra != 'extra-16-gongjing-backend-qwen-local-torch')" },
-    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version < '3.12' and sys_platform != 'emscripten' and sys_platform != 'win32') or (python_full_version < '3.12' and sys_platform == 'emscripten' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (python_full_version < '3.12' and sys_platform == 'emscripten' and extra != 'extra-16-gongjing-backend-qwen-local-torch') or (python_full_version < '3.12' and sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (python_full_version < '3.12' and sys_platform == 'win32' and extra != 'extra-16-gongjing-backend-qwen-local-torch') or (python_full_version >= '3.12' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
-    { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version >= '3.12' and sys_platform != 'emscripten' and sys_platform != 'win32') or (python_full_version >= '3.12' and sys_platform == 'emscripten' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (python_full_version >= '3.12' and sys_platform == 'emscripten' and extra != 'extra-16-gongjing-backend-qwen-local-torch') or (python_full_version >= '3.12' and sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (python_full_version >= '3.12' and sys_platform == 'win32' and extra != 'extra-16-gongjing-backend-qwen-local-torch') or (python_full_version < '3.12' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
-    { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version < '3.12' and sys_platform != 'emscripten' and sys_platform != 'win32') or (python_full_version < '3.12' and sys_platform == 'emscripten' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (python_full_version < '3.12' and sys_platform == 'emscripten' and extra != 'extra-16-gongjing-backend-qwen-local-torch') or (python_full_version < '3.12' and sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (python_full_version < '3.12' and sys_platform == 'win32' and extra != 'extra-16-gongjing-backend-qwen-local-torch') or (python_full_version >= '3.12' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
-    { name = "scipy", version = "1.18.1", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version >= '3.12' and sys_platform != 'emscripten' and sys_platform != 'win32') or (python_full_version >= '3.12' and sys_platform == 'emscripten' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (python_full_version >= '3.12' and sys_platform == 'emscripten' and extra != 'extra-16-gongjing-backend-qwen-local-torch') or (python_full_version >= '3.12' and sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (python_full_version >= '3.12' and sys_platform == 'win32' and extra != 'extra-16-gongjing-backend-qwen-local-torch') or (python_full_version < '3.12' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
-    { name = "tiktoken", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (sys_platform == 'emscripten' and extra != 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (sys_platform == 'win32' and extra != 'extra-16-gongjing-backend-qwen-local-torch')" },
-    { name = "torch", version = "2.15.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform == 'darwin' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (sys_platform == 'darwin' and extra != 'extra-16-gongjing-backend-qwen-local-torch') or (extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
-    { name = "torch", version = "2.15.0", source = { registry = "https://pypi.org/simple" }, marker = "(sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'emscripten' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'linux' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
-    { name = "torch", version = "2.15.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform == 'linux' or (sys_platform != 'darwin' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (sys_platform != 'darwin' and extra != 'extra-16-gongjing-backend-qwen-local-torch') or (extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
-    { name = "tqdm", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (sys_platform == 'emscripten' and extra != 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (sys_platform == 'win32' and extra != 'extra-16-gongjing-backend-qwen-local-torch')" },
+    { name = "huggingface-hub", version = "0.36.2", source = { registry = "https://pypi.org/simple" }, marker = "(sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'emscripten' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'linux' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
+    { name = "huggingface-hub", version = "2.2.0", source = { registry = "https://pypi.org/simple" }, marker = "(sys_platform == 'darwin' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (sys_platform == 'darwin' and extra != 'extra-16-gongjing-backend-qwen-local-torch') or (extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
+    { name = "mlx", marker = "sys_platform == 'darwin' or (sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'emscripten' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'linux' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
+    { name = "more-itertools", marker = "sys_platform == 'darwin' or (sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'emscripten' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'linux' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
+    { name = "numba", marker = "sys_platform == 'darwin' or (sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'emscripten' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'linux' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version < '3.12' and sys_platform == 'darwin') or (python_full_version < '3.12' and sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (python_full_version >= '3.12' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'emscripten' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'linux' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
+    { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version >= '3.12' and sys_platform == 'darwin') or (python_full_version >= '3.12' and sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (python_full_version < '3.12' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'emscripten' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'linux' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
+    { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version < '3.12' and sys_platform == 'darwin') or (python_full_version < '3.12' and sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (python_full_version >= '3.12' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'emscripten' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'linux' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
+    { name = "scipy", version = "1.18.1", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version >= '3.12' and sys_platform == 'darwin') or (python_full_version >= '3.12' and sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (python_full_version < '3.12' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'emscripten' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'linux' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
+    { name = "tiktoken", marker = "sys_platform == 'darwin' or (sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'emscripten' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'linux' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
+    { name = "torch", version = "2.15.0", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform == 'darwin' or (sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'emscripten' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'linux' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
+    { name = "tqdm", marker = "sys_platform == 'darwin' or (sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'emscripten' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'linux' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/22/b7/a35232812a2ccfffcb7614ba96a91338551a660a0e9815cee668bf5743f0/mlx_whisper-0.4.3-py3-none-any.whl", hash = "sha256:6b82b6597a994643a3e5496c7bc229a672e5ca308458455bfe276e76ae024489", size = 890544, upload-time = "2025-08-29T14:56:13.815Z" },
@@ -2304,9 +2309,9 @@ name = "numba"
 version = "0.68.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "llvmlite" },
-    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12' or (extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
-    { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12' or (extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
+    { name = "llvmlite", marker = "sys_platform == 'darwin' or extra == 'extra-16-gongjing-backend-qwen-local-torch'" },
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version < '3.12' and sys_platform == 'darwin') or (python_full_version < '3.12' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
+    { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version >= '3.12' and sys_platform == 'darwin') or (python_full_version >= '3.12' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/4e/cd/e8280f9ffa30fea9fabc5341223701231fcc5d53a31f51419d42d4bec3a6/numba-0.68.0.tar.gz", hash = "sha256:8a781de54b980b98f43bff7f1093701b5f07c80d031c7cfa8a87493d8bf73f2d", size = 2855363, upload-time = "2026-09-30T15:05:44.721Z" }
 wheels = [
@@ -3324,6 +3329,24 @@ wheels = [
 ]
 
 [[package]]
+name = "pymupdf"
+version = "1.28.2"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/a3/fb/b6761fa2d5266f2cdb24c3b91f4023070ab7848381417678e7a289a1d52a/pymupdf-1.28.2.tar.gz", hash = "sha256:5e0be7908a715aa20333caddd73f1d6f01e4cd0c26e869fa2dd0b7f344da2249", size = 87903557, upload-time = "2026-08-06T21:43:23.321Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/b4/51/550c9a75c4ff3245cb4ecb7bb95cbe2ab7374230b8e2b7a1f7259444150b/pymupdf-1.28.2-cp310-abi3-macosx_10_15_x86_64.whl", hash = "sha256:5fc315b425ff1f7afdd1ea2f348205cb19b806767daae7ce4d64115799c2bae1", size = 24645079, upload-time = "2026-08-06T21:37:25.001Z" },
+    { url = "https://files.pythonhosted.org/packages/fa/01/3591f781b417b382a8487a2356e927acfe858b1043bab0ec47f6805bb109/pymupdf-1.28.2-cp310-abi3-macosx_11_0_arm64.whl", hash = "sha256:7113846b35dbf0a033f088e4f4fb543dabeb4b0b12c112966a1ca1ee2d5eacae", size = 23875605, upload-time = "2026-08-06T21:37:40.369Z" },
+    { url = "https://files.pythonhosted.org/packages/d2/86/4a68f080b71b46802178346af46486e1697508e760855ff5f3b218a6dff7/pymupdf-1.28.2-cp310-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:3050a233dde1211efe89ada74e2add6238436434159f46097a1423aad2842545", size = 25095554, upload-time = "2026-08-06T21:37:58.485Z" },
+    { url = "https://files.pythonhosted.org/packages/c7/06/dace3e27af26690cb20bead80dbac42941b0841eb689b8aabbd67dde16f0/pymupdf-1.28.2-cp310-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:397d6715c1f0df7548a92d0afd8ce370fc48fa47aeefac16be2bc04a16a8227f", size = 25762500, upload-time = "2026-08-06T21:38:17.438Z" },
+    { url = "https://files.pythonhosted.org/packages/e5/61/4146dfa1d8172a1ce8d59f0eed94896ddefb8deb2274534d0522fbb8abf5/pymupdf-1.28.2-cp310-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:f89fb2d86d07d643a269f17a093105057e20c79c1d06c103b53600067b6d2b01", size = 25986309, upload-time = "2026-08-06T21:38:35.472Z" },
+    { url = "https://files.pythonhosted.org/packages/52/60/1fb6e64676f7500ebe89054b9e5bbbe14d3101c92d5f1a40ac9a35227673/pymupdf-1.28.2-cp310-abi3-win32.whl", hash = "sha256:530ef543a3885b3b81cb72a854e7c5a625a9233201221132bb6c31698c6a2bdb", size = 18525353, upload-time = "2026-08-06T21:38:47.697Z" },
+    { url = "https://files.pythonhosted.org/packages/4a/61/d563bbccba262f9dd6d2d35ccb72593648184d886188efb12d9ce8f34dd6/pymupdf-1.28.2-cp310-abi3-win_amd64.whl", hash = "sha256:ebd244918798502d7b4504c90410d1711a4d7675a32584ca30f1bab419ecbffe", size = 19826532, upload-time = "2026-08-06T21:39:00.213Z" },
+    { url = "https://files.pythonhosted.org/packages/e2/93/08f404a1f0155fe24137cf2d3aabd3e2b4b08c62053ed89c60f2611be3e9/pymupdf-1.28.2-cp310-abi3-win_arm64.whl", hash = "sha256:ffe91a24edc75c80da2a4b62f50fc0f54632d34fc8fe4cbc48e5c7ff07cf8fb4", size = 19759252, upload-time = "2026-08-06T21:39:12.937Z" },
+    { url = "https://files.pythonhosted.org/packages/58/8c/d897dcd32a25b58186c968b15ce4324ca029e9d96460de12325314e390be/pymupdf-1.28.2-cp313-abi3-pyemscripten_2025_0_wasm32.whl", hash = "sha256:2e1b574c0fd2cb238021033fd3c0f9c4388816638df064e4bfb56d9d81736dc8", size = 18399403, upload-time = "2026-08-06T21:39:25.008Z" },
+    { url = "https://files.pythonhosted.org/packages/f6/f1/de34a1c53fe2bf8c6e71db84b0ced782d408970c9810d2b456a2ae96814c/pymupdf-1.28.2-cp314-cp314t-manylinux_2_28_x86_64.whl", hash = "sha256:fd481ed48bef56305c41fb7e05a055c03345c899c7b101dad086258b438f8168", size = 25802333, upload-time = "2026-08-06T21:39:41.426Z" },
+]
+
+[[package]]
 name = "pyobjc-core"
 version = "12.2.2"
 source = { registry = "https://pypi.org/simple" }
@@ -3344,7 +3367,7 @@ name = "pyobjc-framework-cocoa"
 version = "12.2.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "pyobjc-core", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (sys_platform == 'emscripten' and extra != 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (sys_platform == 'win32' and extra != 'extra-16-gongjing-backend-qwen-local-torch')" },
+    { name = "pyobjc-core", marker = "sys_platform == 'darwin' or (sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'emscripten' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'linux' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/75/76/49c6da2c6a831020b4854ba20079d5a1030474bffc776b7b73c2eeff8c15/pyobjc_framework_cocoa-12.2.2.tar.gz", hash = "sha256:c96c0ef69a71afbbb0e6a7d594b455c5fe47d62e0db376ee7a2b4b828c16ace9", size = 3132831, upload-time = "2026-08-11T19:44:02.288Z" }
 wheels = [
@@ -3363,8 +3386,8 @@ name = "pyobjc-framework-coreml"
 version = "12.2.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "pyobjc-core", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (sys_platform == 'emscripten' and extra != 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (sys_platform == 'win32' and extra != 'extra-16-gongjing-backend-qwen-local-torch')" },
-    { name = "pyobjc-framework-cocoa", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (sys_platform == 'emscripten' and extra != 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (sys_platform == 'win32' and extra != 'extra-16-gongjing-backend-qwen-local-torch')" },
+    { name = "pyobjc-core", marker = "sys_platform == 'darwin' or (sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'emscripten' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'linux' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
+    { name = "pyobjc-framework-cocoa", marker = "sys_platform == 'darwin' or (sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'emscripten' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'linux' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/b7/3b/c835535e7aef41afc953e5597ea41e693b7bae80d753ab74b9721e07cba5/pyobjc_framework_coreml-12.2.2.tar.gz", hash = "sha256:3e6abe134634adbcc0c1e843826e42df86e63beb3bc7e8e4a914e93179ae1e75", size = 49750, upload-time = "2026-08-11T19:44:14.011Z" }
 wheels = [
@@ -3383,8 +3406,8 @@ name = "pyobjc-framework-quartz"
 version = "12.2.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "pyobjc-core", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (sys_platform == 'emscripten' and extra != 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (sys_platform == 'win32' and extra != 'extra-16-gongjing-backend-qwen-local-torch')" },
-    { name = "pyobjc-framework-cocoa", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (sys_platform == 'emscripten' and extra != 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (sys_platform == 'win32' and extra != 'extra-16-gongjing-backend-qwen-local-torch')" },
+    { name = "pyobjc-core", marker = "sys_platform == 'darwin' or (sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'emscripten' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'linux' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
+    { name = "pyobjc-framework-cocoa", marker = "sys_platform == 'darwin' or (sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'emscripten' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'linux' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/35/b1/426a37c7ae37280b3ffca2571fb48f211946aee2f4ca31a603ed1943c4a7/pyobjc_framework_quartz-12.2.2.tar.gz", hash = "sha256:810f97b210cfd93704d240860286dfd6df09f9f1c52525fc5c2166723aea3f9e", size = 3218295, upload-time = "2026-08-11T19:45:15.189Z" }
 wheels = [
@@ -3403,10 +3426,10 @@ name = "pyobjc-framework-vision"
 version = "12.2.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "pyobjc-core", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (sys_platform == 'emscripten' and extra != 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (sys_platform == 'win32' and extra != 'extra-16-gongjing-backend-qwen-local-torch')" },
-    { name = "pyobjc-framework-cocoa", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (sys_platform == 'emscripten' and extra != 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (sys_platform == 'win32' and extra != 'extra-16-gongjing-backend-qwen-local-torch')" },
-    { name = "pyobjc-framework-coreml", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (sys_platform == 'emscripten' and extra != 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (sys_platform == 'win32' and extra != 'extra-16-gongjing-backend-qwen-local-torch')" },
-    { name = "pyobjc-framework-quartz", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (sys_platform == 'emscripten' and extra != 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (sys_platform == 'win32' and extra != 'extra-16-gongjing-backend-qwen-local-torch')" },
+    { name = "pyobjc-core", marker = "sys_platform == 'darwin' or (sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'emscripten' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'linux' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
+    { name = "pyobjc-framework-cocoa", marker = "sys_platform == 'darwin' or (sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'emscripten' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'linux' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
+    { name = "pyobjc-framework-coreml", marker = "sys_platform == 'darwin' or (sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'emscripten' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'linux' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
+    { name = "pyobjc-framework-quartz", marker = "sys_platform == 'darwin' or (sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'emscripten' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'linux' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/ea/bf/31e8bcae94047b365592ab7533096a4025c0306a8a312b65bcbf57e073ec/pyobjc_framework_vision-12.2.2.tar.gz", hash = "sha256:a6bf78e8dca145c6a78fd8d5f925b6da54649a60a1464b81ff405bca4a08406b", size = 73289, upload-time = "2026-08-11T19:45:41.877Z" }
 wheels = [
@@ -3715,10 +3738,10 @@ name = "requests"
 version = "2.34.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "certifi" },
-    { name = "charset-normalizer" },
-    { name = "idna" },
-    { name = "urllib3" },
+    { name = "certifi", marker = "sys_platform == 'darwin' or extra == 'extra-16-gongjing-backend-qwen-local-torch'" },
+    { name = "charset-normalizer", marker = "sys_platform == 'darwin' or extra == 'extra-16-gongjing-backend-qwen-local-torch'" },
+    { name = "idna", marker = "sys_platform == 'darwin' or extra == 'extra-16-gongjing-backend-qwen-local-torch'" },
+    { name = "urllib3", marker = "sys_platform == 'darwin' or extra == 'extra-16-gongjing-backend-qwen-local-torch'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/ac/c3/e2a2b89f2d3e2179abd6d00ebd70bff6273f37fb3e0cc209f48b39d00cbf/requests-2.34.2.tar.gz", hash = "sha256:f288924cae4e29463698d6d60bc6a4da69c89185ad1e0bcc4104f584e960b9ed", size = 142856, upload-time = "2026-05-14T19:25:27.735Z" }
 wheels = [
@@ -3730,8 +3753,8 @@ name = "rich"
 version = "15.0.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "markdown-it-py" },
-    { name = "pygments" },
+    { name = "markdown-it-py", marker = "(sys_platform != 'darwin' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'darwin' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (extra != 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
+    { name = "pygments", marker = "(sys_platform != 'darwin' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'darwin' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (extra != 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/c0/8f/0722ca900cc807c13a6a0c696dacf35430f72e0ec571c4275d2371fca3e9/rich-15.0.0.tar.gz", hash = "sha256:edd07a4824c6b40189fb7ac9bc4c52536e9780fbbfbddf6f1e2502c31b068c36", size = 230680, upload-time = "2026-04-12T08:24:00.75Z" }
 wheels = [
@@ -3846,7 +3869,7 @@ resolution-markers = [
     "python_full_version < '3.12' and sys_platform == 'darwin' and extra != 'extra-16-gongjing-backend-qwen-local-mlx' and extra != 'extra-16-gongjing-backend-qwen-local-torch'",
 ]
 dependencies = [
-    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12' or (extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version < '3.12' and sys_platform == 'darwin') or (python_full_version < '3.12' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/7a/97/5a3609c4f8d58b039179648e62dd220f89864f56f7357f5d4f45c29eb2cc/scipy-1.17.1.tar.gz", hash = "sha256:95d8e012d8cb8816c226aef832200b1d45109ed4464303e997c5b13122b297c0", size = 30573822, upload-time = "2026-02-23T00:26:24.851Z" }
 wheels = [
@@ -3933,7 +3956,7 @@ resolution-markers = [
     "python_full_version >= '3.12' and sys_platform == 'darwin' and extra != 'extra-16-gongjing-backend-qwen-local-mlx' and extra != 'extra-16-gongjing-backend-qwen-local-torch'",
 ]
 dependencies = [
-    { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12' or (extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
+    { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version >= '3.12' and sys_platform == 'darwin') or (python_full_version >= '3.12' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/7e/74/66de6258867beb2ef08f35f9f2ac017a52cacd5081714d239ff1a442d458/scipy-1.18.1.tar.gz", hash = "sha256:52c4b7422442aba924d03ad4019852b08a92e64ea187b933135687bfe2747307", size = 30781235, upload-time = "2026-08-21T23:28:50.599Z" }
 wheels = [
@@ -4124,7 +4147,7 @@ name = "sounddevice"
 version = "0.5.6"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "cffi" },
+    { name = "cffi", marker = "sys_platform == 'darwin'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/ec/db/0c890e2d9aab9ba284021efc02e1d3aebfecab1b611762d7434602209bcf/sounddevice-0.5.6.tar.gz", hash = "sha256:8ec9fbfde2e32f020b167e348f3ab3bac6625a5f15af524d790108ac7147a410", size = 1120094, upload-time = "2026-08-17T07:55:05.048Z" }
 wheels = [
@@ -4235,7 +4258,7 @@ name = "sympy"
 version = "1.14.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "mpmath" },
+    { name = "mpmath", marker = "sys_platform == 'darwin' or extra == 'extra-16-gongjing-backend-qwen-local-torch'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/83/d3/803453b36afefb7c2bb238361cd4ae6125a569b4db67cd9e79846ba2d68c/sympy-1.14.0.tar.gz", hash = "sha256:d3d3fe8df1e5a0b42f0e7bdf50541697dbe7d23746e894990c030e2b05e72517", size = 7793921, upload-time = "2025-04-27T18:05:01.611Z" }
 wheels = [
@@ -4256,8 +4279,8 @@ name = "tiktoken"
 version = "0.14.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "regex", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (sys_platform == 'emscripten' and extra != 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (sys_platform == 'win32' and extra != 'extra-16-gongjing-backend-qwen-local-torch')" },
-    { name = "requests", marker = "(sys_platform != 'emscripten' and sys_platform != 'win32') or (sys_platform == 'emscripten' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (sys_platform == 'emscripten' and extra != 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (sys_platform == 'win32' and extra != 'extra-16-gongjing-backend-qwen-local-torch')" },
+    { name = "regex", marker = "sys_platform == 'darwin' or (sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'emscripten' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'linux' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
+    { name = "requests", marker = "sys_platform == 'darwin' or (sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'emscripten' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'linux' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/66/62/167a842aa0429d45f5e797354fd4343a96f6043d67d0513c675c7b8d36e6/tiktoken-0.14.0.tar.gz", hash = "sha256:231dec90efcdccf1b565a1416107736f1e09b1a08fe736ef9d6363e626d03874", size = 38898, upload-time = "2026-08-17T19:49:49.514Z" }
 wheels = [
@@ -4417,54 +4440,30 @@ wheels = [
 [[package]]
 name = "torch"
 version = "2.15.0"
-source = { registry = "https://download.pytorch.org/whl/cpu" }
-resolution-markers = [
-    "python_full_version >= '3.12' and sys_platform == 'darwin'",
-    "python_full_version < '3.12' and sys_platform == 'darwin'",
-]
-dependencies = [
-    { name = "filelock", marker = "(sys_platform == 'darwin' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (sys_platform == 'darwin' and extra != 'extra-16-gongjing-backend-qwen-local-torch') or (extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
-    { name = "fsspec", marker = "(sys_platform == 'darwin' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (sys_platform == 'darwin' and extra != 'extra-16-gongjing-backend-qwen-local-torch') or (extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
-    { name = "jinja2", marker = "(sys_platform == 'darwin' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (sys_platform == 'darwin' and extra != 'extra-16-gongjing-backend-qwen-local-torch') or (extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
-    { name = "networkx", version = "3.6.1", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version < '3.12' and sys_platform == 'darwin' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (python_full_version < '3.12' and sys_platform == 'darwin' and extra != 'extra-16-gongjing-backend-qwen-local-torch') or (python_full_version >= '3.12' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform != 'darwin' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
-    { name = "networkx", version = "3.7", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version >= '3.12' and sys_platform == 'darwin' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (python_full_version >= '3.12' and sys_platform == 'darwin' and extra != 'extra-16-gongjing-backend-qwen-local-torch') or (python_full_version < '3.12' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform != 'darwin' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
-    { name = "setuptools", marker = "(sys_platform == 'darwin' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (sys_platform == 'darwin' and extra != 'extra-16-gongjing-backend-qwen-local-torch') or (extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
-    { name = "sympy", marker = "(sys_platform == 'darwin' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (sys_platform == 'darwin' and extra != 'extra-16-gongjing-backend-qwen-local-torch') or (extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
-    { name = "typing-extensions", marker = "(sys_platform == 'darwin' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (sys_platform == 'darwin' and extra != 'extra-16-gongjing-backend-qwen-local-torch') or (extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
-]
-wheels = [
-    { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.15.0-cp311-cp311-macosx_14_0_arm64.whl", hash = "sha256:e808b63d616a43b326e1a5677d45a2e5babe7a8ce27edb03ddb48e7dd9b6d663", upload-time = "2026-10-28T13:16:57Z" },
-    { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.15.0-cp312-cp312-macosx_14_0_arm64.whl", hash = "sha256:593e5fd0c204284890d1c3dff643be34e549e1d24523e13402510f960d4da438", upload-time = "2026-10-28T13:17:02Z" },
-    { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.15.0-cp313-cp313-macosx_14_0_arm64.whl", hash = "sha256:fbefd73b521d3c75c5a1d7c77056b2c6339b81468d14d4e33c55f525418a5855", upload-time = "2026-10-28T13:17:07Z" },
-    { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.15.0-cp314-cp314-macosx_14_0_arm64.whl", hash = "sha256:0d2b2d9674fa0b9b3f50e83231aa6545a0b19e437a52f0af939a224faaa45515", upload-time = "2026-10-28T13:17:13Z" },
-    { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.15.0-cp314-cp314t-macosx_14_0_arm64.whl", hash = "sha256:628f54cb55a2363a5f14471a80c1b6efb63724449d2611ad2772fb5d4c42d19d", upload-time = "2026-10-28T13:17:20Z" },
-    { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.15.0-cp315-cp315-macosx_14_0_arm64.whl", hash = "sha256:06a686eb717cd3d1662363082820be45497318887c596d691af0af0c7649c8f0", upload-time = "2026-10-28T13:17:25Z" },
-    { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.15.0-cp315-cp315t-macosx_14_0_arm64.whl", hash = "sha256:02ac0b22211c1984e5dc002d2e57fdbc13d32116537ea6ae1a0c9d07cafce0c9", upload-time = "2026-10-28T13:17:32Z" },
-]
-
-[[package]]
-name = "torch"
-version = "2.15.0"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version >= '3.14' and sys_platform == 'emscripten'",
-    "python_full_version >= '3.14' and sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32'",
-    "python_full_version == '3.13.*' and sys_platform == 'emscripten'",
-    "python_full_version == '3.13.*' and sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32'",
-    "python_full_version == '3.12.*' and sys_platform == 'emscripten'",
-    "python_full_version == '3.12.*' and sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32'",
-    "python_full_version < '3.12' and sys_platform == 'emscripten'",
-    "python_full_version < '3.12' and sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32'",
+    "python_full_version >= '3.14' and sys_platform == 'emscripten' and extra != 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch'",
+    "python_full_version >= '3.14' and sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra != 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch'",
+    "python_full_version == '3.13.*' and sys_platform == 'emscripten' and extra != 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch'",
+    "python_full_version == '3.13.*' and sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra != 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch'",
+    "python_full_version == '3.12.*' and sys_platform == 'emscripten' and extra != 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch'",
+    "python_full_version == '3.12.*' and sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra != 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch'",
+    "python_full_version >= '3.12' and sys_platform == 'darwin' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra != 'extra-16-gongjing-backend-qwen-local-torch'",
+    "python_full_version >= '3.12' and sys_platform == 'darwin' and extra != 'extra-16-gongjing-backend-qwen-local-mlx' and extra != 'extra-16-gongjing-backend-qwen-local-torch'",
+    "python_full_version < '3.12' and sys_platform == 'emscripten' and extra != 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch'",
+    "python_full_version < '3.12' and sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra != 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch'",
+    "python_full_version < '3.12' and sys_platform == 'darwin' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra != 'extra-16-gongjing-backend-qwen-local-torch'",
+    "python_full_version < '3.12' and sys_platform == 'darwin' and extra != 'extra-16-gongjing-backend-qwen-local-mlx' and extra != 'extra-16-gongjing-backend-qwen-local-torch'",
 ]
 dependencies = [
-    { name = "filelock", marker = "(sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'linux' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
-    { name = "fsspec", marker = "(sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'linux' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
-    { name = "jinja2", marker = "(sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'linux' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
-    { name = "networkx", version = "3.6.1", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version < '3.12' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (python_full_version >= '3.12' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'linux' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
-    { name = "networkx", version = "3.7", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version >= '3.12' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (python_full_version < '3.12' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'linux' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
-    { name = "setuptools", marker = "(sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'linux' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
-    { name = "sympy", marker = "(sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'linux' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
-    { name = "typing-extensions", marker = "(sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'linux' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
+    { name = "filelock", marker = "sys_platform == 'darwin' or (sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'linux' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
+    { name = "fsspec", marker = "sys_platform == 'darwin' or (sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'linux' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
+    { name = "jinja2", marker = "sys_platform == 'darwin' or (sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'linux' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
+    { name = "networkx", version = "3.6.1", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version < '3.12' and sys_platform == 'darwin') or (python_full_version < '3.12' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (python_full_version >= '3.12' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'linux' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
+    { name = "networkx", version = "3.7", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version >= '3.12' and sys_platform == 'darwin') or (python_full_version >= '3.12' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (python_full_version < '3.12' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'linux' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
+    { name = "setuptools", marker = "sys_platform == 'darwin' or (sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'linux' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
+    { name = "sympy", marker = "sys_platform == 'darwin' or (sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'linux' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
+    { name = "typing-extensions", marker = "sys_platform == 'darwin' or (sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'linux' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/2d/a5/fa947e2bbb072933f8c0ad5e02bd11126bcfc2b624fe234ac29a7b63600c/torch-2.15.0-cp311-cp311-macosx_14_0_arm64.whl", hash = "sha256:e808b63d616a43b326e1a5677d45a2e5babe7a8ce27edb03ddb48e7dd9b6d663", size = 138527954, upload-time = "2026-10-28T15:16:30.29Z" },
@@ -4512,14 +4511,14 @@ resolution-markers = [
     "python_full_version < '3.12' and sys_platform == 'linux'",
 ]
 dependencies = [
-    { name = "filelock", marker = "sys_platform == 'linux' or sys_platform == 'win32' or (sys_platform != 'darwin' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (sys_platform != 'darwin' and extra != 'extra-16-gongjing-backend-qwen-local-torch') or (extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
-    { name = "fsspec", marker = "sys_platform == 'linux' or sys_platform == 'win32' or (sys_platform != 'darwin' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (sys_platform != 'darwin' and extra != 'extra-16-gongjing-backend-qwen-local-torch') or (extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
-    { name = "jinja2", marker = "sys_platform == 'linux' or sys_platform == 'win32' or (sys_platform != 'darwin' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (sys_platform != 'darwin' and extra != 'extra-16-gongjing-backend-qwen-local-torch') or (extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
-    { name = "networkx", version = "3.6.1", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version < '3.12' and sys_platform == 'linux') or (python_full_version < '3.12' and sys_platform == 'win32') or (python_full_version < '3.12' and sys_platform != 'darwin' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (python_full_version < '3.12' and sys_platform != 'darwin' and extra != 'extra-16-gongjing-backend-qwen-local-torch') or (python_full_version >= '3.12' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'darwin' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
-    { name = "networkx", version = "3.7", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version >= '3.12' and sys_platform == 'linux') or (python_full_version >= '3.12' and sys_platform == 'win32') or (python_full_version >= '3.12' and sys_platform != 'darwin' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (python_full_version >= '3.12' and sys_platform != 'darwin' and extra != 'extra-16-gongjing-backend-qwen-local-torch') or (python_full_version < '3.12' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'darwin' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
-    { name = "setuptools", marker = "sys_platform == 'linux' or sys_platform == 'win32' or (sys_platform != 'darwin' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (sys_platform != 'darwin' and extra != 'extra-16-gongjing-backend-qwen-local-torch') or (extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
-    { name = "sympy", marker = "sys_platform == 'linux' or sys_platform == 'win32' or (sys_platform != 'darwin' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (sys_platform != 'darwin' and extra != 'extra-16-gongjing-backend-qwen-local-torch') or (extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
-    { name = "typing-extensions", marker = "sys_platform == 'linux' or sys_platform == 'win32' or (sys_platform != 'darwin' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (sys_platform != 'darwin' and extra != 'extra-16-gongjing-backend-qwen-local-torch') or (extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
+    { name = "filelock", marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
+    { name = "fsspec", marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
+    { name = "jinja2", marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
+    { name = "networkx", version = "3.6.1", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version < '3.12' and sys_platform == 'linux' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (python_full_version < '3.12' and sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'linux' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
+    { name = "networkx", version = "3.7", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version >= '3.12' and sys_platform == 'linux' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (python_full_version >= '3.12' and sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'linux' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
+    { name = "setuptools", marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
+    { name = "sympy", marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
+    { name = "typing-extensions", marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
 ]
 wheels = [
     { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.15.0%2Bcpu-cp311-cp311-linux_s390x.whl", hash = "sha256:ef0bd617c9439a54d698d95fb7c3f63efcc48c29efdd42b177e87d862cb574fa", upload-time = "2026-10-28T13:17:54Z" },
@@ -4632,16 +4631,16 @@ resolution-markers = [
     "python_full_version < '3.12' and sys_platform == 'darwin'",
 ]
 dependencies = [
-    { name = "huggingface-hub", version = "2.2.0", source = { registry = "https://pypi.org/simple" } },
-    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version < '3.12' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
-    { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version >= '3.12' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
-    { name = "packaging" },
-    { name = "pyyaml" },
-    { name = "regex" },
-    { name = "safetensors" },
-    { name = "tokenizers", version = "0.23.3", source = { registry = "https://pypi.org/simple" } },
-    { name = "tqdm" },
-    { name = "typer" },
+    { name = "huggingface-hub", version = "2.2.0", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform == 'darwin'" },
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version < '3.12' and sys_platform == 'darwin' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (python_full_version >= '3.12' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform != 'darwin' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
+    { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version >= '3.12' and sys_platform == 'darwin' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (python_full_version < '3.12' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform != 'darwin' and extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
+    { name = "packaging", marker = "sys_platform == 'darwin'" },
+    { name = "pyyaml", marker = "sys_platform == 'darwin'" },
+    { name = "regex", marker = "sys_platform == 'darwin'" },
+    { name = "safetensors", marker = "sys_platform == 'darwin'" },
+    { name = "tokenizers", version = "0.23.3", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform == 'darwin'" },
+    { name = "tqdm", marker = "sys_platform == 'darwin'" },
+    { name = "typer", marker = "sys_platform == 'darwin'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/cb/35/b341c8fddb57f9b404438d048ff0d41d6523b3c6440f8eeed0bb3f4e1725/transformers-5.24.1.tar.gz", hash = "sha256:71fae247d9ad61f553fb84de2089f427f5ff2c080686f9deb51e660487e8c270", size = 10758394, upload-time = "2026-11-24T16:11:46.481Z" }
 wheels = [
@@ -4662,11 +4661,11 @@ name = "typer"
 version = "0.29.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "annotated-doc" },
-    { name = "colorama", marker = "sys_platform == 'win32'" },
-    { name = "pydantic" },
-    { name = "rich" },
-    { name = "shellingham" },
+    { name = "annotated-doc", marker = "(sys_platform != 'darwin' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'darwin' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (extra != 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
+    { name = "colorama", marker = "(sys_platform == 'win32' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
+    { name = "pydantic", marker = "(sys_platform != 'darwin' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'darwin' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (extra != 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
+    { name = "rich", marker = "(sys_platform != 'darwin' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'darwin' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (extra != 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
+    { name = "shellingham", marker = "(sys_platform != 'darwin' and extra == 'extra-16-gongjing-backend-qwen-local-torch') or (sys_platform == 'darwin' and extra == 'extra-16-gongjing-backend-qwen-local-mlx') or (extra != 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/f4/8f/4583099c74623e04610d9df01ff58a9217935e88fdbd4b14167ebe99c134/typer-0.29.3.tar.gz", hash = "sha256:8189a53bb9684dc551e0b61e71904b323214884f2eb14bfe71aa859ae980d10a", size = 205982, upload-time = "2026-11-26T08:20:50.693Z" }
 wheels = [

@@ -1,0 +1,334 @@
+<script setup lang="ts">
+import { computed, onMounted, watch } from 'vue'
+import { ArrowRight, BrainCircuit, Check, Loader2, Minus, Plus, Swords, X } from 'lucide-vue-next'
+import FileDrop from '../components/FileDrop.vue'
+import AiImportSettings from '../components/AiImportSettings.vue'
+import ImportNotices from '../components/ImportNotices.vue'
+import MasteryRing from '../components/MasteryRing.vue'
+import QuestionTypePicker from '../components/QuestionTypePicker.vue'
+import { useReviewStore } from '../stores/review'
+import { MATH_QUESTION_TYPES, READING_WRITING_QUESTION_TYPES, type ImportMode, type QuestionType, type StudySet } from '../types'
+import { questionTypePickerOptions } from '../services/questions/typePickerOptions'
+
+const store = useReviewStore()
+
+const typeOptions = questionTypePickerOptions(['choice', 'true_false', 'blank', 'short', ...MATH_QUESTION_TYPES, ...READING_WRITING_QUESTION_TYPES])
+
+const materialMode = computed(() => store.importMode === 'material')
+const canSearchPractice = computed(() => store.aiSettings?.provider === 'deepseek' && store.aiSettings.hasApiKey)
+const includesReading = computed(() => store.materialOptions.types.includes('reading'))
+watch(canSearchPractice, (available) => {
+  if (!available) store.materialOptions.search = false
+}, { immediate: true })
+
+const job = computed(() => store.aiJob)
+const batch = computed(() => store.importBatch)
+const batchCompleted = computed(() => batch.value.filter((item) => item.status === 'complete').length)
+const batchFailed = computed(() => batch.value.filter((item) => item.status === 'failed').length)
+const batchCancelled = computed(() => batch.value.filter((item) => item.status === 'cancelled').length)
+const batchHandled = computed(() => batchCompleted.value + batchFailed.value + batchCancelled.value)
+const showBatch = computed(() => batch.value.length > 1 || batchFailed.value > 0 || batchCancelled.value > 0
+  || batch.value.some((item) => item.importWarnings?.length))
+const batchStatus = {
+  queued: '排队中', processing: '处理中', complete: '已入库', failed: '导入失败', cancelled: '已取消',
+}
+
+const stages = computed(() => {
+  const labels = materialMode.value || job.value?.mode === 'knowledge'
+    ? ['提炼知识点', '构建关系', '按知识点出题']
+    : ['识别文件', '整理题目', 'AI 复核']
+  const stage = job.value?.stage ?? ''
+  let current = 0
+  if (/关系|归纳完成/.test(stage)) current = 1
+  if (/出题|找题|复核|整理第/.test(stage)) current = 2
+  if (materialMode.value && /整理第/.test(stage)) current = 0
+  if (!materialMode.value && /整理/.test(stage)) current = 1
+  if (!materialMode.value && /复核/.test(stage)) current = 2
+  return labels.map((label, index) => ({ label, state: index < current ? 'done' : index === current ? 'active' : 'todo' }))
+})
+
+const recent = computed(() => store.recentSets.slice(0, 5))
+
+function setMode(mode: ImportMode) {
+  store.importMode = mode
+  if (mode === 'material') store.aiImportEnabled = true
+}
+
+function stepPerPoint(delta: number) {
+  store.materialOptions.perPoint = Math.min(4, Math.max(1, store.materialOptions.perPoint + delta))
+}
+
+function updateMaterialTypes(types: QuestionType[]) {
+  const reading = types.includes('reading')
+  if (reading !== includesReading.value) store.materialOptions.search = reading && canSearchPractice.value
+  store.materialOptions.types = types
+}
+
+function summaryLine(set: StudySet) {
+  const summary = store.setSummaries[set.id]
+  const parts = []
+  if (set.knowledge?.length) parts.push(`${set.knowledge.length} 个知识点`)
+  parts.push(`${set.questions.length} 题`)
+  if (summary?.due) parts.push(`${summary.due} 个待复习`)
+  if (summary?.mistakes) parts.push(`${summary.mistakes} 道错题`)
+  return parts.join(' · ')
+}
+
+function ringValue(set: StudySet) {
+  const summary = store.setSummaries[set.id]
+  if (!set.knowledge?.length || !summary?.explored) return null
+  return summary.sync
+}
+
+function updatedText(set: StudySet) {
+  const days = Math.floor((Date.now() - set.updatedAt) / 86_400_000)
+  if (days <= 0) return '今天'
+  if (days === 1) return '昨天'
+  return `${days} 天前`
+}
+
+async function open(set: StudySet, target: 'auto' | 'recite' | 'practice') {
+  await store.loadStudySet(set)
+  if (target === 'recite') store.openStation('recite')
+  if (target === 'practice') store.openPractice()
+}
+
+onMounted(() => {
+  void store.loadSetSummaries()
+})
+</script>
+
+<template>
+  <section class="home">
+    <div class="home-main">
+      <header class="home-intro">
+        <h1>把学习资料，<br />变成记得住的知识。</h1>
+        <p>上传讲义或笔记，Agent 会整理知识点、出题并安排背诵。每次作答和背诵都会更新你的掌握度。</p>
+      </header>
+
+      <section class="composer card" aria-label="上传资料">
+        <div class="composer-head">
+          <div class="segmented" role="radiogroup" aria-label="资料类型">
+            <button type="button" role="radio" :aria-checked="materialMode" :class="{ active: materialMode }" :disabled="store.importing" @click="setMode('material')">学习资料</button>
+            <button type="button" role="radio" :aria-checked="!materialMode" :class="{ active: !materialMode }" :disabled="store.importing" @click="setMode('questions')">现成题库</button>
+          </div>
+          <AiImportSettings />
+        </div>
+
+        <section v-if="showBatch" class="import-batch" aria-label="批量导入">
+          <div class="import-batch__heading">
+            <div role="status" aria-live="polite">
+              <h2>{{ store.importing ? '正在导入文件' : '文件导入结果' }}</h2>
+              <p class="muted small">{{ batchHandled }} / {{ batch.length }} 个已处理 · {{ batchCompleted }} 个已入库<template v-if="batchFailed"> · {{ batchFailed }} 个失败</template><template v-if="batchCancelled"> · {{ batchCancelled }} 个取消</template></p>
+            </div>
+            <button v-if="store.importing" type="button" class="btn-ghost" :disabled="store.importCancelRequested" @click="store.cancelFileImports()"><X :size="15" /> {{ store.importCancelRequested ? '正在取消…' : '取消导入' }}</button>
+          </div>
+          <progress v-if="store.importing" :value="batchHandled" :max="batch.length" aria-label="批量导入进度" />
+          <ul class="import-batch__list">
+            <li v-for="item in batch" :key="item.id">
+              <span class="import-batch__name" :title="item.name">{{ item.name }}</span>
+              <span class="import-batch__status" :class="`import-batch__status--${item.status}`">{{ batchStatus[item.status] }}</span>
+              <p v-if="item.error" class="import-batch__error">{{ item.error }}</p>
+              <ImportNotices class="import-batch__notice" :warnings="item.importWarnings" />
+            </li>
+          </ul>
+          <div v-if="!store.importing && (batchFailed || batchCompleted)" class="import-batch__actions">
+            <button v-if="batchFailed" type="button" class="btn-outline" @click="store.retryFailedImports()">重试失败文件</button>
+            <button v-if="batchCompleted" type="button" class="btn-dark" @click="store.openLibrary()">查看题库 <ArrowRight :size="15" /></button>
+          </div>
+        </section>
+
+        <div v-if="job && store.importing" class="job" role="status" aria-live="polite">
+          <ol class="job-stages">
+            <li v-for="stage in stages" :key="stage.label" :class="stage.state">
+              <span class="job-mark">
+                <Check v-if="stage.state === 'done'" :size="13" />
+                <Loader2 v-else-if="stage.state === 'active'" :size="13" class="spin" />
+              </span>
+              {{ stage.label }}
+            </li>
+          </ol>
+          <p class="job-stage">{{ job.stage }}</p>
+          <div class="job-counts">
+            <div v-if="materialMode"><strong>{{ job.knowledgeCount ?? 0 }}</strong><span>知识点</span></div>
+            <div><strong>{{ job.questionCount }}</strong><span>题目</span></div>
+          </div>
+          <progress v-if="job.totalBatches" :value="job.completedBatches" :max="job.totalBatches" aria-label="处理进度" />
+          <progress v-else aria-label="处理进度" />
+          <button v-if="!showBatch" type="button" class="btn-ghost" :disabled="store.importCancelRequested" @click="batch.length ? store.cancelFileImports() : store.cancelAiImport()"><X :size="15" /> {{ store.importCancelRequested ? '正在取消…' : '取消' }}</button>
+        </div>
+        <FileDrop v-else-if="!store.importing || !showBatch" :busy="store.importing" :mode="store.importMode" @files="store.importFiles" />
+
+        <div v-if="materialMode && !store.importing" class="composer-options">
+          <div class="stepper" role="group" aria-label="每个知识点出题数">
+            <span>每个知识点出</span>
+            <button type="button" aria-label="减少" :disabled="store.materialOptions.perPoint <= 1" @click="stepPerPoint(-1)"><Minus :size="14" /></button>
+            <output>{{ store.materialOptions.perPoint }}</output>
+            <button type="button" aria-label="增加" :disabled="store.materialOptions.perPoint >= 4" @click="stepPerPoint(1)"><Plus :size="14" /></button>
+            <span>道题</span>
+          </div>
+          <QuestionTypePicker :model-value="store.materialOptions.types" :options="typeOptions" heading="出题题型" required @update:model-value="updateMaterialTypes" />
+          <label class="switch-row composer-options__search">
+            <span>
+              <strong>联网找练习</strong>
+              <small id="practice-search-hint" class="muted">{{ canSearchPractice ? (includesReading ? '使用 DeepSeek Search API，搜索按次计费。' : '用 DeepSeek 搜索已有练习，缺少合适题目时由 AI 补齐。搜索按次计费。') : '在设置中选择 DeepSeek 并填写 API Key 后可用。' }}</small>
+              <small v-if="includesReading" class="muted">{{ store.materialOptions.search ? '阅读理解优先使用资料里的英文原文。没有原文时，按资料词汇和主题联网找英文文章。' : '本次只从资料里的英文原文出阅读题。没有原文时会跳过阅读理解。' }}</small>
+            </span>
+            <input v-model="store.materialOptions.search" type="checkbox" role="switch" class="switch-input" aria-label="联网找练习" aria-describedby="practice-search-hint" :disabled="!canSearchPractice" />
+          </label>
+        </div>
+        <div v-else-if="!store.importing" class="composer-options">
+          <label class="check"><input v-model="store.aiImportEnabled" type="checkbox" /> 用 AI 整理题干、选项和答案</label>
+          <label v-if="!store.aiImportEnabled" class="check"><input v-model="store.textOcrEnabled" type="checkbox" /> 为文本生成页图，方便框选</label>
+        </div>
+
+        <button v-if="!store.importing && store.aiJob?.status === 'processing'" type="button" class="btn-ghost" @click="store.resumeAiImport()">继续查看上次的处理进度</button>
+        <p v-if="store.error" class="error-line" role="alert">{{ store.error }}</p>
+      </section>
+    </div>
+
+    <aside class="home-side">
+      <template v-if="recent.length">
+        <header class="side-head">
+          <h2>继续学习</h2>
+          <button type="button" class="btn-ghost" @click="store.openLibrary()">全部题库 <ArrowRight :size="15" /></button>
+        </header>
+        <ul class="set-list">
+          <li v-for="set in recent" :key="set.id" class="set-card card" :class="{ current: store.currentSet?.id === set.id }">
+            <button type="button" class="set-card__main" :disabled="store.importing" @click="open(set, 'auto')">
+              <MasteryRing :value="ringValue(set)" :size="56" />
+              <span class="set-card__text">
+                <strong>{{ set.title }}</strong>
+                <small>{{ summaryLine(set) }}</small>
+                <small class="muted">{{ updatedText(set) }}更新</small>
+              </span>
+              <ArrowRight :size="18" class="set-card__go" aria-hidden="true" />
+            </button>
+            <div class="set-card__actions">
+              <button v-if="set.knowledge?.length" type="button" class="btn-ghost" :disabled="store.importing" @click="open(set, 'recite')">
+                <BrainCircuit :size="15" /> 背诵<span v-if="store.setSummaries[set.id]?.due" class="badge">{{ store.setSummaries[set.id].due }}</span>
+              </button>
+              <button type="button" class="btn-ghost" :disabled="store.importing || !set.questions.length" @click="open(set, 'practice')"><Swords :size="15" /> 练习</button>
+            </div>
+          </li>
+        </ul>
+      </template>
+
+      <template v-else>
+        <header class="side-head"><h2>上传后你会得到</h2></header>
+        <ol class="preview-steps">
+          <li class="card">
+            <span class="step-index">1</span>
+            <div>
+              <strong>知识点</strong>
+              <p class="preview-sample"><b>归一化</b> 把特征线性缩放到 [0,1]，对异常值敏感。</p>
+            </div>
+          </li>
+          <li class="card">
+            <span class="step-index">2</span>
+            <div>
+              <strong>按知识点出的题</strong>
+              <p class="preview-sample">归一化依赖最大值和最小值，因此对 <u>　异常值　</u> 很敏感。</p>
+            </div>
+          </li>
+          <li class="card">
+            <span class="step-index">3</span>
+            <div>
+              <strong>掌握度与复习安排</strong>
+              <p class="preview-sample preview-sample--row"><MasteryRing :value="0.62" :size="40" :stroke="4" /> 下次背诵：3 天后</p>
+            </div>
+          </li>
+        </ol>
+      </template>
+    </aside>
+  </section>
+</template>
+
+<style scoped>
+.import-batch {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.import-batch__heading,
+.import-batch__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.import-batch__heading h2 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.import-batch__heading p {
+  margin: 4px 0 0;
+}
+
+.import-batch progress {
+  width: 100%;
+  height: 7px;
+  accent-color: var(--blue);
+}
+
+.import-batch__list {
+  display: grid;
+  gap: 1px;
+  max-height: 200px;
+  overflow-y: auto;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.import-batch__list > li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 8px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+}
+
+.import-batch__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.import-batch__status {
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.import-batch__status--processing {
+  color: var(--blue);
+}
+
+.import-batch__status--failed,
+.import-batch__error {
+  color: var(--bad, #bc2424);
+}
+
+.import-batch__notice {
+  grid-column: 1 / -1;
+}
+
+.import-batch__error {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.import-batch__actions {
+  justify-content: flex-end;
+}
+</style>
