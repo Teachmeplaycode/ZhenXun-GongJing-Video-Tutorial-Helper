@@ -49,7 +49,11 @@ class Pacer:
         loop = asyncio.get_running_loop()
         wait = self.last + self.interval - loop.time()
         if wait > 0:
-            await asyncio.sleep(wait)
+            try:
+                await asyncio.sleep(wait)
+            except asyncio.CancelledError:
+                self.lock.release()
+                raise
 
     async def __aexit__(self, *exc):
         self.last = asyncio.get_running_loop().time()

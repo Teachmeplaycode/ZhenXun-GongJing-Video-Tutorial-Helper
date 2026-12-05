@@ -1,15 +1,16 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import { BookOpen, BrainCircuit, Search, SquarePen, Swords, Trash2, Upload, X } from 'lucide-vue-next'
+import { BookOpen, BrainCircuit, ChartNoAxesCombined, Network, Search, SquarePen, Swords, Trash2, Upload, X } from 'lucide-vue-next'
 import ImportNotices from '../components/ImportNotices.vue'
 import { isPracticeQuestion } from '../services/questions/questionTypes'
 import { QUESTION_TYPE_LABELS } from '../services/questions/visualQuestion'
 import { useReviewStore } from '../stores/review'
 import { QUESTION_TYPES, type QuestionType, type StudySet } from '../types'
 
-type OpenTarget = 'preview' | 'practice' | 'recite' | 'graph'
+type OpenTarget = 'preview' | 'practice' | 'recite' | 'graph' | 'memory'
 type EditAction = 'rename' | 'delete'
 
+const props = defineProps<{ requestPractice?: () => void }>()
 const store = useReviewStore()
 const query = ref('')
 const questionType = ref<QuestionType | ''>('')
@@ -73,13 +74,18 @@ async function openBank(set: StudySet, target: OpenTarget) {
   try {
     if (store.currentSet?.id !== set.id) await store.loadStudySet(set)
     if (target === 'practice') store.openPractice()
-    else if (target === 'recite' || target === 'graph') store.openStation(target)
-    else store.goTo(1)
+    else if (target === 'preview') store.goTo(1)
+    else store.openStation(target)
   } catch (error) {
     openError.value = error instanceof Error ? error.message : '无法打开题库，请重试'
   } finally {
     opening.value = false
   }
+}
+
+function openImport() {
+  if (props.requestPractice) props.requestPractice()
+  else store.goTo(0)
 }
 
 async function openEdit(mode: EditAction, set: StudySet, event: MouseEvent) {
@@ -133,7 +139,7 @@ async function submitEdit() {
         <p class="muted">{{ banks.length }} 个题库 · {{ totalQuestions }} 道题</p>
       </div>
       <div class="page-head__actions">
-        <button class="btn-dark" type="button" @click="store.goTo(0)"><Upload :size="16" aria-hidden="true" /> 导入文件</button>
+        <button class="btn-dark" type="button" @click="openImport"><Upload :size="16" aria-hidden="true" /> {{ requestPractice ? '导入资料' : '导入文件' }}</button>
       </div>
     </header>
 
@@ -188,7 +194,10 @@ async function submitEdit() {
 
           <div class="library-bank__actions">
             <button v-if="set.questions.length || set.ocr?.pages.length" type="button" class="btn-ghost" :disabled="locked" @click="openBank(set, 'preview')">查看题目</button>
-            <button v-else-if="set.knowledge?.length" type="button" class="btn-ghost" :disabled="locked" @click="openBank(set, 'graph')">打开图谱</button>
+            <button v-if="set.knowledge?.length && (requestPractice || (!set.questions.length && !set.ocr?.pages.length))" type="button" class="btn-ghost" :disabled="locked" @click="openBank(set, 'graph')">
+              <Network v-if="requestPractice" :size="15" aria-hidden="true" /> {{ requestPractice ? '知识图谱' : '打开图谱' }}
+            </button>
+            <button v-if="requestPractice && set.knowledge?.length" type="button" class="btn-ghost" :disabled="locked" @click="openBank(set, 'memory')"><ChartNoAxesCombined :size="15" aria-hidden="true" /> 记忆曲线</button>
             <button v-if="set.knowledge?.length" type="button" class="btn-ghost" :disabled="locked" @click="openBank(set, 'recite')"><BrainCircuit :size="15" aria-hidden="true" /> 背诵</button>
             <button v-if="set.questions.length" type="button" class="btn-ghost" :disabled="locked || !enabled" @click="openBank(set, 'practice')"><Swords :size="15" aria-hidden="true" /> 练习</button>
             <span class="library-bank__spacer" aria-hidden="true" />
@@ -207,7 +216,7 @@ async function submitEdit() {
     <div v-else class="card empty-panel">
       <BookOpen :size="28" aria-hidden="true" />
       <h2>还没有题库</h2>
-      <p class="muted">上传现成题库，或从讲义、笔记生成练习。</p>
+      <p class="muted">{{ requestPractice ? '从学习练习导入资料，或根据视频生成题库。' : '上传现成题库，或从讲义、笔记生成练习。' }}</p>
     </div>
 
     <dialog

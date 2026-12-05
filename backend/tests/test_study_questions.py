@@ -1,4 +1,5 @@
 """FrameSeek generates native Recall study sets using only available learning evidence."""
+import asyncio
 import json
 
 import pytest
@@ -43,6 +44,7 @@ class FakeModel:
 @pytest.fixture
 def setup(tmp_path, monkeypatch):
     monkeypatch.setattr(router.visitors, "enabled", lambda: False)
+    monkeypatch.setattr(router, "web_enabled", lambda: True)
     video = ResolvedVideo("bilibili", "test-video", "https://www.bilibili.com/video/test", "线性方程教程", 90, [])
     job = FrameJob("session-1", video, None, tmp_path / "session-1", count=2)
     job.transcript = Transcript("done", segments=[Segment(12, 20, "先消去未知数后回代")])
@@ -131,3 +133,103 @@ def test_public_demo_does_not_expose_personal_study_generation(setup, monkeypatc
     monkeypatch.setattr(router.visitors, "enabled", lambda: True)
     assert client.post("/api/study/questions", json={"question_count": 3, "session_id": job.id}).status_code == 403
     assert not model.calls
+
+
+def test_explicit_web_topic_generates_questions_with_search_references(setup, monkeypatch):
+    client, model, _ = setup
+    calls = []
+
+    async def search(query, *, limit):
+        calls.append((query, limit))
+        return [
+            router.web.SearchResult("无效地址", "javascript:example()", "无效摘要"),
+            router.web.SearchResult("空摘要", "https://example.org/empty", "   "),
+            router.web.SearchResult("线性方程讲义", "https://example.org/equations", "先消元再回代。" + "字" * 1200),
+            router.web.SearchResult("重复材料", "https://example.org/equations", "重复摘要"),
+        ]
+
+    monkeypatch.setattr(router.web, "search", search)
+    result = client.post("/api/study/questions", json={
+        "topic": "  线性方程  ", "web": True, "question_count": 1, "instruction": "生成一道选择题",
+    })
+    assert result.status_code == 200
+    assert calls == [("线性方程", 6)]
+    data = result.json()
+    assert data["title"] == "线性方程" and not data["importWarnings"]
+    assert data["questions"][0]["reference"] == {
+        "title": "网页摘要 · 线性方程讲义", "url": "https://example.org/equations",
+    }
+    assert "重复摘要" not in data["text"] and "无效摘要" not in data["text"]
+    assert len(data["text"].split("】", 1)[1]) == 1000
+    assert json.loads(model.calls[0][0][1]["content"][0]["text"])["出题主题"] == "线性方程"
+
+
+def test_web_search_is_opt_in_and_receives_only_explicit_topic(setup, monkeypatch):
+    client, _, job = setup
+    queries = []
+
+    async def search(query, *, limit):
+        queries.append(query)
+        return [router.web.SearchResult("线性方程", "https://example.org/equations", "消元和回代")]
+
+    monkeypatch.setattr(router.web, "search", search)
+    request = {
+        "session_id": job.id, "question_count": 1, "topic": "线性方程", "instruction": "本地出题要求",
+        "previous_questions": ["本地题目"], "material": {"text": "本地资料"},
+    }
+    local = client.post("/api/study/questions", json=request)
+    assert local.status_code == 200 and not queries
+    assert "网页摘要" not in local.json()["text"]
+    web = client.post("/api/study/questions", json={**request, "web": True})
+    assert web.status_code == 200 and queries == ["线性方程"]
+    assert "网页摘要" in web.json()["text"] and "本地资料" in web.json()["text"]
+
+
+@pytest.mark.parametrize("fields", [
+    {"topic": "线性方程"},
+    {"web": True, "topic": "   "},
+    {"web": True, "topic": "长" * 301},
+    {"web": "true", "topic": "线性方程"},
+])
+def test_web_only_requests_require_valid_topic_and_explicit_opt_in(setup, monkeypatch, fields):
+    client, model, _ = setup
+
+    async def search(*args, **kwargs):
+        pytest.fail("Invalid study input must not be sent to search providers")
+
+    monkeypatch.setattr(router.web, "search", search)
+    assert client.post("/api/study/questions", json=fields).status_code == 422
+    assert not model.calls
+
+
+@pytest.mark.parametrize("mode,status,detail", [
+    ("empty", 422, "没有找到可用于出题的网页摘要"),
+    ("provider error", 503, "网页搜索暂时不可用"),
+    ("timeout", 503, "网页搜索暂时不可用"),
+    ("disabled", 503, "网页搜索已在设置中关闭"),
+])
+def test_search_errors_are_actionable_and_fall_back_to_local_evidence(setup, monkeypatch, mode, status, detail):
+    client, model, _ = setup
+
+    async def search(query, *, limit):
+        if mode == "empty":
+            return []
+        if mode == "timeout":
+            await asyncio.sleep(1)
+        if mode == "disabled":
+            pytest.fail("The backend web switch disables provider calls")
+        raise router.web.WebError("upstream private diagnostic")
+
+    monkeypatch.setattr(router.web, "search", search)
+    monkeypatch.setattr(router, "web_enabled", lambda: mode != "disabled")
+    if mode == "timeout":
+        monkeypatch.setattr(router, "WEB_SEARCH_TIMEOUT", 0)
+    request = {"topic": "线性方程", "web": True, "question_count": 1}
+    result = client.post("/api/study/questions", json=request)
+    assert result.status_code == status and detail in result.json()["detail"]
+    assert "upstream private diagnostic" not in result.text and not model.calls
+
+    result = client.post("/api/study/questions", json={**request, "material": {"text": "先消元再回代。"}})
+    assert result.status_code == 200 and len(model.calls) == 1
+    assert detail in result.json()["importWarnings"][0]
+    assert "本次使用已有学习资料" in result.json()["importWarnings"][0]

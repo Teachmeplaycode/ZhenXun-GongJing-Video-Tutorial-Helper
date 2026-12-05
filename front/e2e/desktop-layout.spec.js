@@ -74,8 +74,9 @@ test('desktop sidebar opens settings over the conversation and starts a fresh co
   await expect(page.locator('.home-composer__input')).toBeVisible()
   await expect(page.locator('.home-composer__input')).toHaveValue('')
   await expect(page.locator('.home-composer__input')).toBeFocused()
-  await expect(sidebar).toBeHidden()
-  await expect(page.locator('.topbar__title')).toHaveCount(0)
+  await expect(sidebar).toBeVisible()
+  await expect(page.getByRole('heading', { name: '对话', exact: true })).toBeVisible()
+  await expect(page.locator('.magazine-hero')).toHaveCount(0)
   expect(mock.sessions.map((session) => session.summary.id)).toEqual(['walking', 'interview'])
 })
 

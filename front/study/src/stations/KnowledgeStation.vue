@@ -9,6 +9,7 @@ import { useReviewStore } from '../stores/review'
 import { MASTERY_LABELS } from '../services/knowledge/mastery'
 import type { MasteryLevel } from '../types'
 
+defineProps<{ embedded?: boolean }>()
 const store = useReviewStore()
 const chapterFilter = ref('')
 // On phones the overview starts collapsed so the graph itself stays visible.
@@ -98,6 +99,7 @@ function select(id: string | null) {
     />
 
     <aside class="map-overview card" aria-label="掌握情况">
+      <h1 v-if="embedded" class="map-bank-title">{{ store.currentSet?.title }}</h1>
       <button type="button" class="map-overview__head" :aria-expanded="statsOpen" @click="statsOpen = !statsOpen">
         <span>
           <span class="metric-xl">{{ Math.round(metrics.sync * 100) }}<small>%</small></span>

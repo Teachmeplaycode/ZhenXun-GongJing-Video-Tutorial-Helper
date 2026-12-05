@@ -1,0 +1,137 @@
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { createPinia } from 'pinia'
+import { h } from 'vue'
+import { afterEach, expect, it, vi } from 'vitest'
+import { useFrameSeekBridge } from './frameSeekBridge'
+import { useReviewStore } from './stores/review'
+import type { ImportedText, QuestionVisual, StudySet } from './types'
+
+const channel = 'frameseek-study'
+let wrapper: VueWrapper | undefined
+let parentFrame: HTMLIFrameElement | undefined
+
+async function setupBridge() {
+  parentFrame = document.createElement('iframe')
+  document.body.append(parentFrame)
+  const parent = parentFrame.contentWindow!
+  vi.stubGlobal('parent', parent)
+  const sent = vi.spyOn(parent, 'postMessage').mockImplementation(() => undefined)
+  const store = useReviewStore(createPinia())
+  vi.spyOn(store, 'init').mockResolvedValue(undefined)
+  vi.spyOn(store, 'loadSetSummaries').mockResolvedValue(undefined)
+  vi.spyOn(store, 'loadStudySet').mockResolvedValue(undefined)
+  const persist = vi.spyOn(store, 'persistImportedFile')
+  wrapper = mount({ setup() { useFrameSeekBridge(store); return () => h('div') } })
+  await flushPromises()
+
+  const send = (data: Record<string, unknown>, origin = window.location.origin, source = parent) => {
+    window.dispatchEvent(new MessageEvent('message', { origin, source, data: { channel, ...data } }))
+  }
+  const result = async (requestId: string) => {
+    await vi.waitFor(() => expect(sent.mock.calls.some(([message]) => message.requestId === requestId)).toBe(true))
+    return sent.mock.calls.find(([message]) => message.requestId === requestId)?.[0]
+  }
+  const read = (file: File) => send({ type: 'read-material', requestId: 'read', file })
+  return { persist, read, result, send, sent, store }
+}
+
+afterEach(() => {
+  wrapper?.unmount()
+  wrapper = undefined
+  parentFrame?.remove()
+  parentFrame = undefined
+  delete document.documentElement.dataset.frameseekTheme
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
+
+it('returns numbered lecture notes as context without silently storing questions', async () => {
+  const { persist, read, result } = await setupBridge()
+  const text = '# 课程笔记\n\n1. 修改器\n镜像修改器可以复用模型的一半。\n2. 材质\n粗糙度调节高光范围。'
+  read(new File([text], 'Blender 课程.md'))
+  const message = await result('read')
+  expect(message).toEqual({ channel, type: 'material-result', requestId: 'read', ok: true, material: { title: 'Blender 课程', text } })
+  expect(persist).not.toHaveBeenCalled()
+})
+
+it.each([
+  { text: '1. 哪种修改器可制作对称模型？\nA. 镜像\nB. 倒角\n答案：A', answer: 'A', type: 'choice', count: 2 },
+  { text: '1. 简述镜像修改器的作用。\n参考答案：沿指定轴复制并对称几何体。', answer: '沿指定轴复制并对称几何体。', type: 'short', count: 0 },
+])('recognizes existing $type exercises and writes them only after confirmation', async ({ text, answer, type, count }) => {
+  const { persist, read, result, send, store } = await setupBridge()
+  const set: StudySet = { id: 'saved-bank', title: '题库', sourceFile: '题库.txt', questions: [], createdAt: 1, updatedAt: 1 }
+  persist.mockResolvedValue(set)
+  store.recentSets = [set]
+  read(new File([text], '题库.txt'))
+  const parsed = await result('read')
+  expect(parsed.ok).toBe(true)
+  expect(parsed.quiz.questions[0]).toMatchObject({ type, answer })
+  expect(parsed.quiz.questions[0].options).toHaveLength(count)
+  expect(persist).not.toHaveBeenCalled()
+  const persistId = '9b806e38-90c5-433d-b691-b5f1830376cf'
+  send({ type: 'import-quiz', requestId: 'save', persistId, payload: parsed.quiz })
+  expect(await result('save')).toMatchObject({ type: 'import-result', ok: true, setId: 'saved-bank' })
+  expect(persist).toHaveBeenCalledWith(parsed.quiz, `video_${persistId}`)
+  send({ type: 'open-set', requestId: 'open', setId: 'saved-bank' })
+  expect(await result('open')).toMatchObject({ type: 'open-result', ok: true })
+})
+
+it('finishes a PDF scan and retains the native OCR question, crop, pages and asset', async () => {
+  const { persist, read, result } = await setupBridge()
+  const text = '1. 哪种修改器可制作对称模型？\nA. 镜像\nB. 倒角\n答案：A'
+  const visual: QuestionVisual = {
+    source: 'ocr', assetId: 'p1', pageNumber: 1, pageWidth: 100, pageHeight: 100,
+    box: { x: 0, y: 0, width: 1, height: 1 }, lineIds: ['l1'], confidence: 0.9, engine: 'pdf_text',
+  }
+  const initial: ImportedText = {
+    title: '带图测验', sourceFile: '带图测验.pdf', text: '',
+    ocr: { mode: 'auto', sourceKind: 'pdf', jobId: 'scan', status: 'processing', processedPages: 0, totalPages: 1, pages: [], assets: [] },
+  }
+  const complete: ImportedText = {
+    ...initial, text,
+    ocr: {
+      ...initial.ocr!, status: 'complete', processedPages: 1,
+      pages: [{ pageNumber: 1, assetId: 'p1', width: 100, height: 100, lines: [], candidates: [{
+        id: 'q1', pageNumber: 1, type: 'choice', stem: '哪种修改器可制作对称模型？', options: [{ label: 'A', text: '镜像' }, { label: 'B', text: '倒角' }],
+        answer: 'A', raw: text, confidence: 0.9, warnings: [], ignored: false, reviewState: 'confirmed', engine: 'pdf_text', visual,
+      }] }],
+      assets: [{ id: 'p1', mimeType: 'image/png', dataUrl: 'data:image/png;base64,AA==', width: 100, height: 100 }],
+    },
+  }
+  const fetchMock = vi.fn().mockResolvedValueOnce(Response.json(initial)).mockResolvedValueOnce(Response.json(complete))
+  vi.stubGlobal('fetch', fetchMock)
+  read(new File(['pdf'], '带图测验.pdf'))
+  const message = await result('read')
+  expect(message.quiz.ocr).toEqual(complete.ocr)
+  expect(message.quiz.questions[0]).toMatchObject({ visual, answer: 'A', type: 'choice', ocrReviewState: 'confirmed' })
+  expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining('/api/ocr/jobs/scan?afterPage=0'), expect.any(Object))
+  expect(persist).not.toHaveBeenCalled()
+})
+
+it('does not convert an unreadable image page into a quiz', async () => {
+  const { read, result } = await setupBridge()
+  const output: ImportedText = {
+    title: '普通讲义截图', sourceFile: '普通讲义截图.png', text: '',
+    ocr: {
+      mode: 'auto', sourceKind: 'image', status: 'complete',
+      pages: [{ pageNumber: 1, assetId: 'p1', width: 100, height: 100, lines: [], candidateCount: 1 }], assets: [],
+    },
+  }
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(Response.json(output)))
+  read(new File(['image'], '普通讲义截图.png'))
+  expect(await result('read')).toMatchObject({ type: 'material-result', ok: false, error: expect.stringContaining('没有读取到文字') })
+})
+
+it('honors the parent-window, origin and channel boundaries for materials and theme', async () => {
+  const { send, sent } = await setupBridge()
+  const file = new File(['材料'], '课程.txt')
+  send({ type: 'read-material', requestId: 'wrong-origin', file }, 'https://example.com')
+  send({ type: 'read-material', requestId: 'wrong-window', file }, window.location.origin, window)
+  send({ type: 'read-material', requestId: 'wrong-channel', file, channel: 'another-channel' })
+  send({ type: 'theme', theme: 'dark' }, 'https://example.com')
+  await flushPromises()
+  expect(sent.mock.calls.map(([message]) => message.type)).toEqual(['ready', 'material'])
+  expect(document.documentElement.dataset.frameseekTheme).toBeUndefined()
+  send({ type: 'theme', theme: 'dark' })
+  expect(document.documentElement.dataset.frameseekTheme).toBe('dark')
+})

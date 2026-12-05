@@ -4,6 +4,7 @@ import { ChevronDown, Settings2 } from 'lucide-vue-next'
 import { useReviewStore } from '../stores/review'
 import AssistSwitch from './AssistSwitch.vue'
 
+const props = defineProps<{ embedded?: boolean }>()
 const store = useReviewStore()
 const assistOpen = ref(false)
 const assistRoot = ref<HTMLElement | null>(null)
@@ -13,11 +14,13 @@ type Tab = { id: string; label: string; enabled: boolean; active: boolean; badge
 const tabs = computed<Tab[]>(() => {
   const set = store.currentSet
   const flow = !store.station
-  const library: Tab = { id: 'library', label: '题库', enabled: true, active: store.station === 'library', go: () => store.openLibrary() }
-  if (!set) return [library]
+  const library: Tab = { id: 'library', label: '题库', enabled: true, active: store.station === 'library' || Boolean(props.embedded && flow && store.slideIndex === 0), go: () => store.openLibrary() }
+  const graph: Tab = { id: 'graph', label: props.embedded ? '知识图谱' : '图谱', enabled: store.hasKnowledge, active: store.station === 'graph', go: () => store.openStation('graph') }
+  const memory: Tab = { id: 'memory', label: '记忆曲线', enabled: store.hasKnowledge, active: store.station === 'memory', go: () => store.openStation('memory') }
+  const knowledgeTabs = props.embedded ? [library, graph, memory] : [library, graph]
+  if (!set) return props.embedded ? knowledgeTabs : [library]
   return [
-    library,
-    { id: 'graph', label: '图谱', enabled: store.hasKnowledge, active: store.station === 'graph', go: () => store.openStation('graph') },
+    ...knowledgeTabs,
     { id: 'recite', label: '背诵', enabled: store.hasKnowledge, active: store.station === 'recite', badge: store.hasKnowledge ? store.graphMetrics.due : 0, go: () => store.openStation('recite') },
     { id: 'bank', label: '核对题目', enabled: true, active: flow && store.slideIndex === 1, go: () => store.goTo(1) },
     { id: 'practice', label: '练习', enabled: Boolean(set?.questions.length), active: flow && (store.slideIndex === 2 || store.slideIndex === 3), go: () => store.openPractice() },
@@ -45,14 +48,14 @@ onBeforeUnmount(() => document.removeEventListener('click', onDocumentClick))
 </script>
 
 <template>
-  <header class="app-header">
+  <header class="app-header" :data-embedded="embedded || undefined">
     <a class="skip-link" href="#review-content">跳到正文</a>
-    <button type="button" class="brand" aria-label="返回首页" @click="store.goTo(0)">
+    <button v-if="!embedded" type="button" class="brand" aria-label="返回首页" @click="store.goTo(0)">
       <svg viewBox="0 0 100 100" width="22" height="22" aria-hidden="true"><path d="M50 0C53 36 64 47 100 50C64 53 53 64 50 100C47 64 36 53 0 50C36 47 47 36 50 0Z" fill="var(--blue)" /></svg>
       <span>Recall</span>
     </button>
 
-    <button v-if="store.currentSet" type="button" class="set-switch" title="切换题库" @click="store.openLibrary()">
+    <button v-if="store.currentSet && !embedded" type="button" class="set-switch" title="切换题库" @click="store.openLibrary()">
       <span>{{ store.currentSet.title }}</span>
       <ChevronDown :size="14" aria-hidden="true" />
     </button>

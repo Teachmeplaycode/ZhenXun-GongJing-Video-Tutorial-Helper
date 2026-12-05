@@ -120,6 +120,21 @@ def test_search_tries_backends_in_order(monkeypatch):
         asyncio.run(web.search("q"))
 
 
+def test_pacer_releases_lock_when_cancelled_before_provider_call():
+    async def exercise():
+        pacer = web.Pacer(60)
+        pacer.last = asyncio.get_running_loop().time()
+        pending = asyncio.create_task(pacer.__aenter__())
+        await asyncio.sleep(0)
+        assert pacer.lock.locked()
+        pending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+        assert not pacer.lock.locked()
+
+    asyncio.run(exercise())
+
+
 
 def test_deepseek_search_brings_authority_site_and_date(monkeypatch):
     seen = {}

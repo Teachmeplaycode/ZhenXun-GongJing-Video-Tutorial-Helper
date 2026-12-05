@@ -156,7 +156,8 @@ export default function App() {
   const [sessionsError, setSessionsError] = useState('')
   const [historyOpen, setHistoryOpen] = useState(false)
   const inConversation = stage === 'chat' || stage === 'pictures'
-  const desktopLayout = !mobile && inConversation
+  const chatLobby = stage === 'chat-lobby'
+  const desktopLayout = !mobile && (inConversation || chatLobby)
   const [dockedSidebar, setDockedSidebar] = useState(() => window.matchMedia(DOCKED_SIDEBAR).matches)
   const [sidebarPinned, setSidebarPinned] = useState(() => {
     try { return localStorage.getItem(SIDEBAR_PREFERENCE) !== '0' } catch { return true }
@@ -1008,13 +1009,13 @@ export default function App() {
   }
 
   // A source has its own timeline, while the conversation keeps its messages and attachments.
-  const openSession = async (id, at = null, withinConversation = false, reload = null) => {
+  const openSession = async (id, at = null, withinConversation = false, { reload = null, direct = false } = {}) => {
     setHistoryOpen(false)
     setSidebarDrawerOpen(false)
     sessionRequestRef.current?.abort()
-    const switching = stage === 'chat' || stage === 'pictures'
+    const switching = inConversation || chatLobby
     if (!withinConversation && id === conversationId && switching && at == null) return
-    if (id === video?.jobId) {
+    if (id && id === video?.jobId) {
       if (stage === 'ready') enterChat()
       if (switching && at != null) {
         if (meta?.kind === 'images') focusPicture(at)
@@ -1027,12 +1028,30 @@ export default function App() {
     const { signal } = controller
     let saved
     try {
+      if (!id && direct) {
+        const revision = ++sessionListRevision.current
+        const recent = await listSessions({ signal })
+        if (signal.aborted) return
+        if (revision === sessionListRevision.current) {
+          setSessions(recent)
+          setSessionsError('')
+        }
+        id = recent[0]?.id
+        if (!id) {
+          sessionRequestRef.current = null
+          return
+        }
+      }
       saved = await getSession(withinConversation ? conversationId : id, { signal })
     } catch (err) {
       if (signal.aborted) return
       sessionRequestRef.current = null
+      if (direct && id && err.status === 404) {
+        if (lastConversation.current?.sourceId === id) lastConversation.current = null
+        setSessions((list) => list.filter((session) => session.id !== id))
+      }
       setSessionsError(err.message)
-      if (!desktopLayout || !dockedSidebar || !sidebarOpen) setHistoryOpen(true)
+      if (!direct && !chatLobby && (!desktopLayout || !dockedSidebar || !sidebarOpen)) setHistoryOpen(true)
       return
     }
     if (signal.aborted) return
@@ -1105,14 +1124,14 @@ export default function App() {
         }
       }
     }
-    if (switching || reload) apply()
+    if (switching || reload || direct) apply()
     else wipeThrough(apply)
   }
 
   useEffect(() => {
     if (performance.getEntriesByType('navigation')[0]?.type !== 'reload') return
     const remembered = window.history.state?.frameSeekConversation
-    if (remembered?.id) openSession(remembered.id, null, false, remembered)
+    if (remembered?.id) openSession(remembered.id, null, false, { reload: remembered })
     // The stored entry describes the workspace before this mount.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
@@ -1178,29 +1197,31 @@ export default function App() {
     sessionRequestRef.current?.abort()
     return wipeThrough(() => reset({ midWipe: true }))
   }
-  const newConversation = async () => {
-    sessionRequestRef.current?.abort()
-    const finished = await wipeThrough(() => {
-      reset({ midWipe: true })
-      setImportPanelKey((key) => key + 1)
-    })
-    if (finished) document.querySelector('.import-control__link')?.focus({ preventScroll: true })
+  const newConversation = () => {
+    reset()
+    setHistoryOpen(false)
+    setStage('chat-lobby')
+    setImportPanelKey((key) => key + 1)
+    requestAnimationFrame(() => document.querySelector('.import-control__link')?.focus({ preventScroll: true }))
   }
 
   const returnToChat = (id) => {
     setStudyView(null)
+    setHistoryOpen(false)
+    if (dockedSidebar && !sidebarOpen) setSidebarOpen(true)
     const target = typeof id === 'string' ? id : null
     if (inConversation && (!target || target === conversationId || target === video?.jobId)) return
     if (stage === 'ready' && video && !target) {
       enterChat()
       return
     }
-    const pending = target || lastConversation.current?.sourceId
-    if (pending) {
-      void openSession(pending)
-    } else {
-      setHistoryOpen(true)
+    if (!inConversation && !chatLobby) {
+      abortRef.current?.abort()
+      setMaskMounted(false)
+      setStage('chat-lobby')
     }
+    const next = target || lastConversation.current?.sourceId || sessions[0]?.id
+    void openSession(next, null, false, { direct: true })
   }
 
   const navigateWorkspace = (view) => {
@@ -1210,6 +1231,7 @@ export default function App() {
     } else if (view === 'chat') {
       returnToChat()
     } else {
+      sessionRequestRef.current?.abort()
       setHistoryOpen(false)
       setSidebarDrawerOpen(false)
       studyOpened.current = true
@@ -1226,7 +1248,7 @@ export default function App() {
 
   // Kept uploads can retry OCR too; the backend checks that the original source still exists.
   const canRetry = Boolean(video?.jobId)
-  const showSculpture = !inConversation
+  const showSculpture = !inConversation && !chatLobby
   const homeScene = stage === 'idle' || stage === 'uploading'
   const sculptureMode = stage === 'analyzing' || stage === 'ready' ? 'analyzing' : 'idle'
   const settledFrames = analysis.frames + (analysis.missing || 0)
@@ -1351,12 +1373,12 @@ export default function App() {
   ) : null
 
   const mobileProcessing = mobile && meta && ['uploading', 'analyzing', 'ready'].includes(stage)
-  const desktopTitle = video?.title
-  const workspaceView = studyView || (inConversation ? 'chat' : 'home')
+  const desktopTitle = chatLobby ? '对话' : video?.title
+  const workspaceView = studyView || (inConversation || chatLobby ? 'chat' : 'home')
   const studyConversation = conversationId ? { conversationId, sourceId: video?.jobId } : lastConversation.current
 
   return (
-    <div className="workspace-shell" data-study={studyView && !publicDemo ? '' : undefined}>
+    <div className="workspace-shell">
     <WorkspaceRail active={workspaceView} onNavigate={navigateWorkspace} />
     <div hidden={Boolean(studyView)} data-sidebar={desktopLayout && sidebarOpen || undefined}
       className={`app app--${stage === 'uploading' ? 'idle app--uploading' : stage}${mobileProcessing ? ' app--mobile-processing' : ''}${desktopLayout ? ' app--desktop-chat' : ''}`}>
@@ -1424,11 +1446,11 @@ export default function App() {
                   <IconPlus size={16} />
                 </button>
               ) : null}
-              <button type="button" className="desktop-topbar__button desktop-topbar__bench bench__handle"
+              {inConversation ? <button type="button" className="desktop-topbar__button desktop-topbar__bench bench__handle"
                 aria-expanded={workbenchOpen} aria-controls="bench-body" onClick={() => setWorkbenchOpen(!workbenchOpen)}>
                 <IconPanel side="right" size={17} /><span>工作台</span>
                 {workbenchBusy ? <span className="bench__busy" aria-label="工作台里有任务正在处理" /> : null}
-              </button>
+              </button> : null}
             </>
           ) : (
             <button type="button" className="btn btn--ghost btn--history" onClick={() => setHistoryOpen(true)} aria-haspopup="dialog">
@@ -1490,11 +1512,14 @@ export default function App() {
         ) : null}
 
         {/* Kept visible while uploading so the slide can open into the upload screen. */}
-        <div ref={uiLayerRef} className="layer layer--ui" hidden={stage !== 'idle' && stage !== 'uploading'}>
+        <div ref={uiLayerRef} className={chatLobby ? 'layer layer--chat chat-lobby' : 'layer layer--ui'}
+          hidden={!chatLobby && stage !== 'idle' && stage !== 'uploading'}>
+          {chatLobby && sessionsError && (!desktopLayout || !sidebarOpen) ? <p role="status">{sessionsError}</p> : null}
           <ImportPanel
             key={importPanelKey}
+            compact={chatLobby}
             showDesktopDetails={!mobile}
-            active={stage === 'idle' && !settingsTab}
+            active={(stage === 'idle' || chatLobby) && !settingsTab}
             onStart={start}
             slideRef={slideRef}
             externalError={importError}
@@ -1526,7 +1551,7 @@ export default function App() {
           </div>
         ) : null}
 
-        {inConversation || video && analysis.index ? (
+        {!chatLobby && (inConversation || video && analysis.index) ? (
           <div className="layer layer--chat" hidden={!inConversation} data-player={player && !desktopLayout ? '' : undefined}>
             <EvidenceContext.Provider value={source}>
               {chatStage}
@@ -1606,7 +1631,7 @@ export default function App() {
     </div>
     {studyOpened.current ? (
       <StudyWorkspace view={workspaceView} sessions={sessions} conversationId={studyConversation?.conversationId}
-        sourceId={studyConversation?.sourceId} publicDemo={publicDemo} onReturnToChat={returnToChat} />
+        sourceId={studyConversation?.sourceId} theme={theme} publicDemo={publicDemo} onOpenPractice={() => navigateWorkspace('practice')} />
     ) : null}
     {settingsTab ? <SettingsPage tab={settingsTab} onTabChange={changeSettingsTab} accountFocus={settingsFocus} entranceOrigin={settingsEntranceOrigin}
       onClose={closeSettings} publicDemo={publicDemo} onModelChange={setVisionEnabled} /> : null}

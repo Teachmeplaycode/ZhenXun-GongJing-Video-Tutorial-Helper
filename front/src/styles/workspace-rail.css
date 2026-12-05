@@ -11,13 +11,6 @@
   padding-block-end: var(--workspace-rail-bottom);
 }
 
-.workspace-shell[data-study] {
-  --workspace-rail-surface: #f1f2f6;
-  --workspace-rail-ink: #17181c;
-  --workspace-rail-muted: #545862;
-  background: var(--workspace-rail-surface);
-}
-
 .workspace-shell > .app[hidden] { display: none; }
 
 .workspace-rail {

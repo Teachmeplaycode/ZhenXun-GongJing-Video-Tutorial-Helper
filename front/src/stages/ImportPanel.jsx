@@ -28,7 +28,7 @@ function isImage(file) {
   return file.type.startsWith('image/') || /\.(jpe?g|png|webp|bmp|gif)$/i.test(file.name)
 }
 
-export default function ImportPanel({ showDesktopDetails = true, active = true, onStart, slideRef, externalError = '', onClearError, onShowAccounts, publicDemo = false, samples = [], onOpenSample = null }) {
+export default function ImportPanel({ compact = false, showDesktopDetails = true, active = true, onStart, slideRef, externalError = '', onClearError, onShowAccounts, publicDemo = false, samples = [], onOpenSample = null }) {
   const [picking, setPicking] = useState(false)
   const [file, setFile] = useState(null)
   const [pics, setPics] = useState([])
@@ -149,7 +149,8 @@ export default function ImportPanel({ showDesktopDetails = true, active = true, 
   }
 
   return (
-    <section className="magazine-hero">
+    <section className={compact ? 'chat-lobby__import' : 'magazine-hero'} aria-label={compact ? '新会话素材' : undefined}>
+      {!compact ? <>
       {showDesktopDetails ? <><HomeMotifs active={active} /><HomePointerScan active={active} /></> : null}
       <div className="magazine-hero__brand" data-exit>
         <div className="magazine-hero__brand-layout">
@@ -169,6 +170,7 @@ export default function ImportPanel({ showDesktopDetails = true, active = true, 
           </p>
         </div>
       </div>
+      </> : null}
       <div className="import-entry">
         <div
           ref={slideRef}
@@ -255,15 +257,15 @@ export default function ImportPanel({ showDesktopDetails = true, active = true, 
             ) : null}
           </p>
         ) : null}
-        <div className="import-entry__footer" data-exit>
+        {!compact ? <div className="import-entry__footer" data-exit>
           <button type="button" className="import-entry__sample" aria-expanded={samples.length ? picking : undefined}
             onClick={(event) => (samples.length && onOpenSample ? setPicking((v) => !v) : onStart({ file: null, task, trigger: event.currentTarget }))}>
             先用示例视频体验 <i aria-hidden="true" /><IconArrowRight size={14} />
           </button>
           <a className="import-entry__ref" href="https://ynvan.com/?ref=zhenxun" target="_blank" rel="noopener noreferrer"
             title="「求原图」：免登录下载无水印视频、原图，转 GIF 和实况照片">只想下载视频、原图或做 GIF？去「求原图」↗</a>
-        </div>
-        {picking && samples.length ? (
+        </div> : null}
+        {!compact && picking && samples.length ? (
           <ul className="sample-list" aria-label="示例视频">
             {samples.map((s) => (
               <li key={s.id}>

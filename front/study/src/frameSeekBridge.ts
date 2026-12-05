@@ -1,11 +1,22 @@
 import { onMounted, onUnmounted, watch } from 'vue'
+import { importStudyFile } from './services/importers/fileImporter'
+import { attachOcrVisuals } from './services/importers/ocrVisuals'
+import { annotatedAnswerMarker, hasAnnotatedSections, specializedPromptType } from './services/parser/annotatedQuestions'
+import { parseQuestions } from './services/parser/questionParser'
 import type { useReviewStore } from './stores/review'
-import type { ImportedText, StudySet } from './types'
+import type { ImportedText, ParsedQuestion, StudySet } from './types'
 
 const CHANNEL = 'frameseek-study'
 const MATERIAL_LIMIT = 12_000
+const UPLOAD_TEXT_LIMIT = 36_000
+const UPLOAD_TITLE_LIMIT = 180
+const STUDY_VIEWS = ['knowledge', 'practice', 'mistakes', 'memory'] as const
+const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
+const NUMBERED_STEM = /^(?:#{1,6}\s*)?(?:\d+[.．、)]|[（(]\d+[）)]|[①-⑳]|[一二三四五六七八九十]+[、.．])\s*/
+const QUESTION_SECTION = /^(?:#{1,6}\s*)?(?:(?:[一二三四五六七八九十]+|\d+)[、.．)]\s*)?(?:.*(?:练习题|测试题|试题|试卷|题库)|(?:单选|多选|单项选择|多项选择|选择|填空|判断|问答|简答|编程|论述|计算|作图|证明)题|(?:practice|review) questions|quiz|exam)\s*(?:[（(][^）)]*[）)])?\s*[:：]?$/i
+const QUESTION_PROMPT = /[?？]|_{2,}|[（(]\s*[)）]|^(?:请(?:问|回答|说明|写出)|简述|阐述|解释|举例|列举|分析|比较|选择|判断|填入|写出|指出|翻译|试论|论述|根据.*回答|(?:what|which|who|why|when|where|how|describe|explain|identify|compare|list|calculate|prove|solve)\b)/i
 type ReviewStore = ReturnType<typeof useReviewStore>
-type StudyView = 'knowledge' | 'practice' | 'mistakes'
+type StudyView = (typeof STUDY_VIEWS)[number]
 
 function currentMaterial(set: StudySet | null) {
   if (!set) return null
@@ -30,11 +41,11 @@ async function navigate(store: ReviewStore, view: StudyView) {
   if (!store.currentSet) {
     const candidate = view === 'knowledge'
       ? store.recentSets.find((set) => Boolean(set.knowledge?.length))
-      : store.recentSets.find((set) => Boolean(store.setSummaries[set.id]?.mistakes)) || store.recentSets[0]
+      : (view === 'mistakes' && store.recentSets.find((set) => Boolean(store.setSummaries[set.id]?.mistakes))) || store.recentSets[0]
     if (candidate && !store.importing && !store.submitting) await store.loadStudySet(candidate)
   }
-  if (store.currentSet && (view === 'mistakes' || store.hasKnowledge)) {
-    store.openStation(view === 'knowledge' ? 'graph' : 'mistakes')
+  if (store.currentSet && (view !== 'knowledge' || store.hasKnowledge)) {
+    store.openStation(view === 'knowledge' ? 'graph' : view)
   } else {
     store.openLibrary()
   }
@@ -47,31 +58,115 @@ function isQuizPayload(payload: unknown): payload is ImportedText {
     && Array.isArray(candidate.questions) && candidate.questions.length > 0
 }
 
+function isStructuredQuestion(question: ParsedQuestion, hasSection: boolean) {
+  const [firstLine = '', ...lines] = question.raw.trim().split('\n')
+  const stem = firstLine.replace(NUMBERED_STEM, '').trim() || question.stem
+  const numbered = NUMBERED_STEM.test(firstLine)
+  const prompt = QUESTION_PROMPT.test(stem) || Boolean(specializedPromptType(stem))
+  const labels = new Set(Array.from(question.raw.matchAll(/(?:^|\s)([A-H])\s*[.．、)]/gi), (match) => match[1].toUpperCase()))
+  const options = new Set(question.options.filter((option) => option.text.trim()).map((option) => option.label.trim().toUpperCase())
+    .filter((label) => labels.has(label)))
+  const hasOptions = options.has('A') && options.has('B')
+  const explicitAnswer = Boolean(question.answer.trim()) && lines.some((line) => annotatedAnswerMarker.test(line))
+  return (hasOptions && (numbered || prompt))
+    || (explicitAnswer && (prompt || (numbered && question.type === 'true_false')))
+    || (hasSection && numbered && prompt)
+}
+
+function existingQuestionBank(imported: ImportedText): ImportedText | undefined {
+  if (imported.questions?.length) return imported
+  const hasSection = imported.text.split('\n').some((line) => QUESTION_SECTION.test(line.trim()))
+    || hasAnnotatedSections(imported.text)
+  const ocr = imported.ocr
+  const candidates = ocr?.pages.flatMap((page) => (page.candidates ?? []).map((candidate) => ({
+    id: `q_${page.pageNumber}_${candidate.id}`,
+    type: candidate.type,
+    stem: candidate.stem,
+    options: candidate.options,
+    answer: candidate.answer,
+    raw: candidate.raw,
+    confidence: candidate.confidence,
+    warnings: candidate.warnings,
+    enabled: !candidate.ignored && candidate.reviewState !== 'ignored',
+    ignored: candidate.ignored || candidate.reviewState === 'ignored',
+    ocrReviewState: candidate.reviewState,
+    visual: { ...candidate.visual, engine: candidate.engine },
+  } satisfies ParsedQuestion))) ?? []
+  const fromCandidates = candidates.filter((question) => question.enabled && isStructuredQuestion(question, hasSection))
+  if (fromCandidates.length) return { ...imported, questions: fromCandidates }
+
+  const parsed = parseQuestions(imported.text).filter((question) => isStructuredQuestion(question, hasSection))
+  if (!parsed.length) return undefined
+  return {
+    ...imported,
+    questions: ocr ? attachOcrVisuals(parsed, ocr.pages, ocr.sourceKind === 'text' ? 'synthetic_text' : 'ocr') : parsed,
+  }
+}
+
 export function useFrameSeekBridge(store: ReviewStore) {
   const embedded = window.parent !== window
   let ready = false
   let disposed = false
   let queue = Promise.resolve()
+  const controller = new AbortController()
 
   const send = (message: Record<string, unknown>) => {
     if (embedded && !disposed) window.parent.postMessage({ channel: CHANNEL, ...message }, window.location.origin)
   }
 
+  const readMaterial = async (requestId: string, file: unknown) => {
+    try {
+      if (!(file instanceof File)) throw new Error('未收到学习资料文件，请重新选择。')
+      const initial = await importStudyFile(file, undefined, controller.signal)
+      const imported = await store.collectOcrImport(initial, controller.signal)
+      const quiz = existingQuestionBank(imported)
+      const text = imported.text.trim().slice(0, UPLOAD_TEXT_LIMIT).trimEnd()
+      if (!text && !quiz) throw new Error('没有读取到文字或题目，请上传带文字的 PDF、DOCX、Markdown 或 TXT。')
+      const title = (imported.title.trim() || '学习资料').slice(0, UPLOAD_TITLE_LIMIT)
+      send({ type: 'material-result', requestId, ok: true, material: { title, text }, ...(quiz ? { quiz } : {}) })
+    } catch (error) {
+      send({ type: 'material-result', requestId, ok: false, error: error instanceof Error ? error.message : '无法读取学习资料' })
+    }
+  }
+
   const receive = (event: MessageEvent) => {
     if (!ready || event.origin !== window.location.origin || event.source !== window.parent || event.data?.channel !== CHANNEL) return
     const message = event.data
+    if (message.type === 'theme') {
+      if (message.theme === 'light' || message.theme === 'dark') document.documentElement.dataset.frameseekTheme = message.theme
+      return
+    }
+    const requestId = typeof message.requestId === 'string' && message.requestId.length <= 128 ? message.requestId : ''
+    if (message.type === 'read-material' && requestId) {
+      void readMaterial(requestId, message.file)
+      return
+    }
     queue = queue.then(async () => {
       if (disposed) return
-      if (message.type === 'navigate' && ['knowledge', 'practice', 'mistakes'].includes(message.view)) {
+      if (message.type === 'navigate' && STUDY_VIEWS.includes(message.view)) {
         await navigate(store, message.view)
         return
       }
-      if (message.type !== 'import-quiz' || typeof message.requestId !== 'string' || !message.requestId || message.requestId.length > 128) return
-      const { requestId } = message
+      if (!requestId) return
+      if (message.type === 'open-set') {
+        try {
+          const set = store.recentSets.find((item) => item.id === message.setId)
+          if (!set) throw new Error('找不到这套题库。')
+          if (store.importing || store.submitting) throw new Error('请等待当前学习任务结束，再打开题库。')
+          if (store.currentSet?.id !== set.id) await store.loadStudySet(set)
+          store.goTo(1)
+          send({ type: 'open-result', requestId, ok: true })
+        } catch (error) {
+          send({ type: 'open-result', requestId, ok: false, error: error instanceof Error ? error.message : '无法打开题库' })
+        }
+        return
+      }
+      if (message.type !== 'import-quiz') return
       try {
         if (!isQuizPayload(message.payload)) throw new Error('出题结果不完整')
         if (store.importing || store.submitting) throw new Error('请等待当前学习任务结束，再接收题目')
-        const set = await store.persistImportedFile({ ...message.payload, text: message.payload.text || '' }, `video_${requestId}`)
+        const persistId = typeof message.persistId === 'string' && UUID.test(message.persistId) ? message.persistId : requestId
+        const set = await store.persistImportedFile({ ...message.payload, text: message.payload.text || '' }, `video_${persistId}`)
         await store.loadStudySet(set)
         store.goTo(1)
         void store.loadSetSummaries()
@@ -101,6 +196,9 @@ export function useFrameSeekBridge(store: ReviewStore) {
 
   onUnmounted(() => {
     disposed = true
+    controller.abort()
     window.removeEventListener('message', receive)
   })
+
+  return { requestPractice: () => send({ type: 'open-practice' }) }
 }

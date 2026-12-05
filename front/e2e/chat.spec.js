@@ -739,14 +739,13 @@ test('a hand-framed replay comes back with its session', async ({ page }) => {
   await expect(page.locator('.msg--manual .viz-replay__strip button')).toHaveCount(3) // the replay itself stays in the chat
 })
 
-test('a new session goes to an empty importer behind the pixel wipe', async ({ page }) => {
-  await page.emulateMedia({ reducedMotion: 'no-preference' }) // the suite turns motion off; this test is about it
+test('a new session opens a fresh composer inside the conversation workspace', async ({ page }) => {
   await start(page)
   await enterChat(page)
   await expect(page.locator('.wipe')).toBeHidden()
   await page.getByRole('button', { name: '新会话', exact: true }).click()
-  await expect(page.locator('.wipe')).toBeVisible() // the cells cover the switch
   await expect(page.locator('.wipe')).toBeHidden()
+  await expect(page.getByRole('region', { name: '新会话素材' })).toBeVisible()
   await expect(page.locator('.import-control__link')).toBeVisible()
   await expect(page.locator('.import-control__link')).toHaveValue('')
   await expect(page.locator('.composer__input')).toBeHidden()
