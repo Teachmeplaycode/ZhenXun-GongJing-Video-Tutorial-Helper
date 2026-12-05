@@ -76,23 +76,21 @@ class VisionRouter:
             return
         model = self.vision.config.model
         yield VisionProgress(model, len(done), len(images))
-        window = IMAGE_BATCH_SIZE * VISION_CONCURRENCY
-        for start in range(0, len(missing), window):
-            tasks = [asyncio.create_task(self._describe_batch(images, missing[i:i + IMAGE_BATCH_SIZE]))
-                     for i in range(start, min(start + window, len(missing)), IMAGE_BATCH_SIZE)]
-            try:
-                for task in asyncio.as_completed(tasks):
-                    batch = await task
-                    done.update(batch)
-                    self.cache.update(batch)
-                    while len(self.cache) > 192:
-                        self.cache.popitem(last=False)
-                    yield VisionProgress(model, len(done), len(images))
-            finally:
-                for task in tasks:
-                    if not task.done():
-                        task.cancel()
-                await asyncio.gather(*tasks, return_exceptions=True)
+        tasks = [asyncio.create_task(self._describe_batch(images, missing[i:i + IMAGE_BATCH_SIZE]))
+                 for i in range(0, len(missing), IMAGE_BATCH_SIZE)]
+        try:
+            for task in asyncio.as_completed(tasks):
+                batch = await task
+                done.update(batch)
+                self.cache.update(batch)
+                while len(self.cache) > 192:
+                    self.cache.popitem(last=False)
+                yield VisionProgress(model, len(done), len(images))
+        finally:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     async def describe(self, images: dict[str, dict]) -> dict[str, str]:
         done = {key: self.cache[key] for key in images if key in self.cache}

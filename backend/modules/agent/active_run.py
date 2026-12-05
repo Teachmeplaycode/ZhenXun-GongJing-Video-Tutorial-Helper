@@ -15,6 +15,7 @@ Integrates active video perception designs across two progressive modes (`AGENT_
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import math
 import re
@@ -1116,13 +1117,39 @@ async def run_active_agent(
 
     s1_usage = stage1_raw_usage if stage1_raw_text else None
     s1_summary, s1_ans = split_cot_and_answer(stage1_raw_text)
-    if not s1_ans or TOOL_MARKUP.search(s1_ans):
+    need_s1_wrapup = not s1_ans or bool(TOOL_MARKUP.search(s1_ans))
+
+    # Stage 2A blind review is strictly isolated from Stage 1's draft; when Stage 1 needs a wrapup
+    # call in two_stage mode, overlap both VLM requests instead of waiting sequentially.
+    s2_prefetch = None
+    blind_messages: list[dict] = []
+    global_img_n = detail_img_n = 0
+    if two_stage and need_s1_wrapup:
+        blind_messages, global_img_n, detail_img_n = _build_blind_full_review_messages(
+            job, state, question, attachments=attachments, history=past
+        )
+
+        async def _run_stage2a_prefetch():
+            await asyncio.sleep(0)  # let stage1 initiate its request first for deterministic ordering
+            u, chunks, buffered = Usage(), [], []
+            try:
+                with exact():
+                    async with aclosing(collect_model(blind_messages, u, "stage2a", chunks)) as evs:
+                        async for ev in evs:
+                            buffered.append(ev)
+                return u, chunks, buffered, None
+            except LLMError as exc:
+                return u, chunks, buffered, exc
+
+    if need_s1_wrapup:
         online_messages.append({"role": "user", "content": STAGE1_WRAPUP_PROMPT})
         steps += 1
         s1_usage, chunks = Usage(), []
         try:
             with exact():
                 async with aclosing(collect_model(online_messages, s1_usage, "stage1", chunks)) as events:
+                    if two_stage:
+                        s2_prefetch = asyncio.create_task(_run_stage2a_prefetch())
                     async for event in events:
                         yield event
             s1_summary, s1_ans = split_cot_and_answer("".join(chunks))
@@ -1131,6 +1158,9 @@ async def run_active_agent(
             if TOOL_MARKUP.search(s1_ans):
                 s1_ans = LEAKED
         except LLMError as err:
+            if s2_prefetch is not None and not s2_prefetch.done():
+                s2_prefetch.cancel()
+                await asyncio.gather(s2_prefetch, return_exceptions=True)
             add_usage(s1_usage.prompt_tokens, s1_usage.completion_tokens, s1_usage.cached_tokens)
             if two_stage:
                 yield tool_ev("stage1", "output", stderr=err.message, exit_code=1)
@@ -1138,6 +1168,11 @@ async def run_active_agent(
             yield {"type": "run.error", "code": err.code, "message": err.message,
                    "retryable": err.retryable, "model": model, "usage": total_usage()}
             return
+        except BaseException:
+            if s2_prefetch is not None and not s2_prefetch.done():
+                s2_prefetch.cancel()
+                await asyncio.gather(s2_prefetch, return_exceptions=True)
+            raise
         add_usage(s1_usage.prompt_tokens, s1_usage.completion_tokens, s1_usage.cached_tokens)
 
     state.stage1_reasoning = s1_summary
@@ -1191,9 +1226,10 @@ async def run_active_agent(
     # ==================== Stage 2A: Holistic Full-Video Blind Review ====================
     yield {"type": "progress.update", "step": "结合全片顺序关键帧与证据池完整复习（Stage 2A）", "percent": 80}
     steps += 1
-    blind_messages, global_img_n, detail_img_n = _build_blind_full_review_messages(
-        job, state, question, attachments=attachments, history=past
-    )
+    if not blind_messages:
+        blind_messages, global_img_n, detail_img_n = _build_blind_full_review_messages(
+            job, state, question, attachments=attachments, history=past
+        )
     yield tool_ev("stage2a", "started", tool_name="review.stage2a_blind")
     yield tool_ev("stage2a", "input", input={"kind": "params", "params": {
         "isolated": True,
@@ -1203,10 +1239,17 @@ async def run_active_agent(
     }})
     s2_u, stage2_chunks = Usage(), []
     try:
-        with exact():
-            async with aclosing(collect_model(blind_messages, s2_u, "stage2a", stage2_chunks)) as events:
-                async for event in events:
-                    yield event
+        if s2_prefetch is not None:
+            s2_u, stage2_chunks, buffered_evs, s2_err = await s2_prefetch
+            for event in buffered_evs:
+                yield event
+            if s2_err is not None:
+                raise s2_err
+        else:
+            with exact():
+                async with aclosing(collect_model(blind_messages, s2_u, "stage2a", stage2_chunks)) as events:
+                    async for event in events:
+                        yield event
         s2_summary, s2_ans = split_cot_and_answer("".join(stage2_chunks))
         if not s2_ans or TOOL_MARKUP.search(s2_ans):
             raise LLMError("empty", "复核模型未返回可用总结", True)
