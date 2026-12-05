@@ -18,6 +18,8 @@ async function enterChat(page) {
   await page.locator('.import-control__submit').click()
   await expect(page.locator('.import-activity__source[data-status="done"]')).toBeVisible()
   await expect(page.locator('.composer__input')).toBeVisible()
+  await expect(lastAnswer(page).locator('.streaming-text')).toHaveText('视频概览已完成。')
+  await expect(page.locator('button[aria-label="停止"]')).toHaveCount(0)
 }
 
 async function ask(page, question) {
@@ -28,15 +30,21 @@ async function ask(page, question) {
 const lastAnswer = (page) => page.locator('.msg--assistant').last()
 
 test('link opens the chat and streams material into it', async ({ page }) => {
-  await start(page)
+  const mock = await start(page)
   await page.locator('.import-control__link').fill(LINK)
   await expect(page.locator('.import-control__submit')).toHaveAccessibleName('解析链接')
   await page.locator('.import-control__submit').click()
   const activity = page.getByRole('region', { name: '来源和解析进度' })
   await expect(activity).toContainText('语音 12 句')
   await expect(activity).toContainText('画面 8/8')
-  await expect(page.locator('.chat__empty h1')).toHaveText('关于这段视频，你想知道什么？')
+  await expect(lastAnswer(page).locator('.streaming-text')).toHaveText('视频概览已完成。')
   await expect(page.locator('.tl-sheet')).toHaveCount(8)
+  expect(mock.runsSent()).toHaveLength(1)
+  await page.reload()
+  await page.locator('.btn--history').click()
+  await page.locator('.history .session-item').first().locator('.session-item__open').click()
+  await expect(lastAnswer(page).locator('.streaming-text')).toHaveText('视频概览已完成。')
+  expect(mock.runsSent()).toHaveLength(1)
 })
 
 test('a failed link is explained in the conversation', async ({ page }) => {
@@ -111,8 +119,8 @@ test('the 联网 switch travels with the question', async ({ page }) => {
   await expect(page.locator('.chip-btn', { hasText: '联网' })).toHaveAttribute('aria-pressed', 'false')
   await ask(page, '第二个问题')
   await expect(page.locator('.bubble__options').last()).toHaveText('不联网')
-  await expect.poll(() => mock.runsSent().length).toBe(2)
-  const [first, second] = mock.runsSent()
+  await expect.poll(() => mock.explicitRunsSent().length).toBe(2)
+  const [first, second] = mock.explicitRunsSent()
   expect([first.web, first.papers]).toEqual([true, true])
   expect([second.web, second.papers]).toEqual([false, true])
 })
@@ -170,8 +178,8 @@ test('regenerate asks the same question again', async ({ page }) => {
   await ask(page, '同一个问题')
   await expect(lastAnswer(page).locator('.msg-footer')).toBeVisible()
   await lastAnswer(page).locator('button[aria-label="重新回答"]').click()
-  await expect.poll(() => mock.runsSent().map((b) => b.question)).toEqual(['同一个问题', '同一个问题'])
-  await expect(page.locator('.msg--assistant')).toHaveCount(2)
+  await expect.poll(() => mock.explicitRunsSent().map((b) => b.question)).toEqual(['同一个问题', '同一个问题'])
+  await expect(page.locator('.msg--assistant')).toHaveCount(3)
 })
 
 test('a clip studio card is saved with its session and comes back on reopening', async ({ page }) => {
@@ -606,7 +614,7 @@ test('frame a stretch on the timeline: replay it now, or ask about it', async ({
   await expect(card.locator('.viz-replay__stamp')).not.toContainText(' 1/4', { timeout: 5000 })
   await expect(page.locator('.tl-sheet.is-extra[data-kind="replay"]')).toHaveCount(4)
   expect(mock.requests.filter((r) => r.path.endsWith('/replay')).map((r) => r.body)).toEqual([{ start: a, end: b }])
-  expect(mock.runsSent()).toEqual([]) // no model involved
+  expect(mock.explicitRunsSent()).toEqual([]) // no model involved
 
   // Esc closes the menu without doing anything
   menu = await frame(page, 0.2, 0.3)
@@ -617,7 +625,7 @@ test('frame a stretch on the timeline: replay it now, or ask about it', async ({
   await menu.getByRole('menuitem', { name: '带着这段提问' }).click()
   await expect(page.locator('.clip-chip')).toContainText('慢放')
   await page.locator('.composer__input').press('Enter') // no question typed: the stretch alone is enough
-  await expect.poll(() => mock.runsSent().map((r) => r.question)).toEqual([expect.stringMatching(/^慢放 \d\d:\d\d(\.\d)? 到 \d\d:\d\d(\.\d)?：这段发生了什么？$/)])
+  await expect.poll(() => mock.explicitRunsSent().map((r) => r.question)).toEqual([expect.stringMatching(/^慢放 \d\d:\d\d(\.\d)? 到 \d\d:\d\d(\.\d)?：这段发生了什么？$/)])
   await expect(page.locator('.clip-chip')).toHaveCount(0)
 })
 
@@ -657,7 +665,7 @@ test('"我要片段的 GIF" opens the clip studio, not the model: pick, tune, ma
   await expect(card.locator('.clip-studio__readout')).toContainText('起点 00:54.0')
   await expect(card.locator('.clip-studio__readout')).toContainText('终点 00:58.0')
   await expect(card.getByRole('tab', { name: 'GIF 动图' })).toHaveAttribute('aria-selected', 'true')
-  expect(mock.runsSent()).toEqual([]) // no model involved
+  expect(mock.explicitRunsSent()).toEqual([]) // no model involved
 
   // 画面范围: 1:1 makes a centred square of the picture; a corner drag shrinks it, keeping the shape
   await card.getByRole('radio', { name: '1:1' }).click()
@@ -697,7 +705,7 @@ test('"我要片段的 GIF" opens the clip studio, not the model: pick, tune, ma
   await page.locator('.composer__input').fill('截一段 00:10-00:20 的视频片段 mp4')
   await page.locator('.composer__input').press('Enter')
   await expect(page.locator('.clip-studio').last().getByRole('tab', { name: /MP4/ })).toHaveAttribute('aria-selected', 'true')
-  expect(mock.runsSent()).toEqual([])
+  expect(mock.explicitRunsSent()).toEqual([])
 })
 
 test('a question about cutting or GIFs in the video is answered, not taken for a clip request', async ({ page }) => {
@@ -705,7 +713,7 @@ test('a question about cutting or GIFs in the video is answered, not taken for a
   await enterChat(page)
   await page.locator('.composer__input').fill('剪映里怎么导出这一段片段？')
   await page.locator('.composer__input').press('Enter')
-  await expect.poll(() => mock.runsSent().map((r) => r.question)).toEqual(['剪映里怎么导出这一段片段？'])
+  await expect.poll(() => mock.explicitRunsSent().map((r) => r.question)).toEqual(['剪映里怎么导出这一段片段？'])
   await expect(page.locator('.clip-studio')).toHaveCount(0)
 })
 

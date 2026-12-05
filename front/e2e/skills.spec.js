@@ -121,6 +121,6 @@ test('skills: a skill is its own block in the answer, and the answer may use tab
   await expect(answer.locator('.md-pre')).toContainText('CYP3A4')
   await expect(answer.locator('.md-quote')).toHaveText('吃药前请咨询医生。')
   await expect(answer.locator('.ev-chip--knowledge')).toHaveCount(2)
-  await expect(page.locator('.msg--user .bubble--user')).toContainText('这个视频说得对吗')
+  await expect(page.locator('.msg--user .bubble--user').last()).toContainText('这个视频说得对吗')
   await page.screenshot({ path: 'test-results/chat-skill.png' })
 })

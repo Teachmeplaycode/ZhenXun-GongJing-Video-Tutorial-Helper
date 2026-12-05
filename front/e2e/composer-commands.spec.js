@@ -13,6 +13,7 @@ async function chat(page, setup) {
   await page.locator('.import-control__submit').click()
   await expect(page.locator('.import-activity__source[data-status="done"]')).toBeVisible()
   await expect(page.locator('.composer__input')).toBeVisible()
+  await expect(page.locator('.msg--assistant .msg-footer')).toHaveCount(1)
   return mock
 }
 async function pick(page, key) {
@@ -62,8 +63,8 @@ test('commands: the request and sent bubble retain command identity separately f
   await pick(page, '核实')
   await page.locator('.composer__input').fill(NOTE)
   await page.locator('.composer__input').press('Enter')
-  await expect.poll(() => mock.runsSent().length).toBe(1)
-  expect(mock.runsSent()[0]).toMatchObject({ question: NOTE, command: '核实' })
+  await expect.poll(() => mock.explicitRunsSent().length).toBe(1)
+  expect(mock.explicitRunsSent()[0]).toMatchObject({ question: NOTE, command: '核实' })
   const user = page.locator('.msg--user').last()
   await expect(user.locator('.message-command')).toContainText('核实')
   await expect(user.locator('.bubble__text')).toHaveText(NOTE)
@@ -77,8 +78,8 @@ test('commands: a skill can run without pretending its instruction was user-writ
   await expect(command(page)).toContainText('技能')
   await expect(page.getByRole('button', { name: '发送', exact: true })).toBeEnabled()
   await page.getByRole('button', { name: '发送', exact: true }).click()
-  await expect.poll(() => mock.runsSent().length).toBe(1)
-  expect(mock.runsSent()[0]).toMatchObject({ question: '', command: '科普核查' })
+  await expect.poll(() => mock.explicitRunsSent().length).toBe(1)
+  expect(mock.explicitRunsSent()[0]).toMatchObject({ question: '', command: '科普核查' })
   const user = page.locator('.msg--user').last()
   await expect(user.locator('.message-command')).toContainText('科普核查')
   await expect(user).not.toContainText('用科普核查技能，逐条核查')
@@ -104,9 +105,9 @@ test('commands: a selected task disables inline ghost text but ordinary question
   await page.getByRole('button', { name: '移除任务', exact: true }).click()
   await page.locator('.composer__input').fill('这是普通问题')
   await page.locator('.composer__input').press('Enter')
-  await expect.poll(() => mock.runsSent().length).toBe(1)
-  expect(mock.runsSent()[0].question).toBe('这是普通问题')
-  expect(mock.runsSent()[0].command || null).toBeNull()
+  await expect.poll(() => mock.explicitRunsSent().length).toBe(1)
+  expect(mock.explicitRunsSent()[0].question).toBe('这是普通问题')
+  expect(mock.explicitRunsSent()[0].command || null).toBeNull()
   await expect(page.locator('.msg--user .message-command')).toHaveCount(0)
 })
 
@@ -118,7 +119,7 @@ test('commands: IME Enter does not choose or submit and Escape leaves the typed 
   await input.evaluate((element) => element.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, isComposing: true, keyCode: 229 })))
   await expect(page.locator('.slash-menu')).toBeVisible()
   await expect(command(page)).toHaveCount(0)
-  expect(mock.runsSent()).toEqual([])
+  expect(mock.explicitRunsSent()).toEqual([])
   await input.press('Escape')
   await expect(page.locator('.slash-menu')).toHaveCount(0)
   await expect(input).toHaveValue('/科')
@@ -155,8 +156,8 @@ test('commands: regeneration retains the task, custom question, frame and tool s
   await page.locator('.composer__input').press('Enter')
   await expect(page.locator('.msg--assistant .msg-footer').last()).toBeVisible()
   await page.getByRole('button', { name: '重新回答', exact: true }).last().click()
-  await expect.poll(() => mock.runsSent().length).toBe(2)
-  for (const body of mock.runsSent()) {
+  await expect.poll(() => mock.explicitRunsSent().length).toBe(2)
+  for (const body of mock.explicitRunsSent()) {
     expect(body).toMatchObject({ question: NOTE, command: '核实', web: false, papers: false, scope: { type: 'frames', frames: [2] } })
   }
   await expect(page.locator('.msg--user .message-command')).toHaveCount(2)
@@ -180,8 +181,8 @@ test('commands: reopening history restores task metadata and regeneration does n
   await expect(users.last().locator('.message-command')).toContainText('核实')
   await expect(users.last().locator('.bubble__text')).toHaveText(NOTE)
   await page.getByRole('button', { name: '重新回答', exact: true }).last().click()
-  await expect.poll(() => mock.runsSent().length).toBe(1)
-  expect(mock.runsSent()[0]).toMatchObject({ question: NOTE, command: '核实', web: false, papers: true, scope: { type: 'frames', frames: [2] } })
+  await expect.poll(() => mock.explicitRunsSent().length).toBe(1)
+  expect(mock.explicitRunsSent()[0]).toMatchObject({ question: NOTE, command: '核实', web: false, papers: true, scope: { type: 'frames', frames: [2] } })
 })
 
 test('commands: a custom time is sent as user text with the selected slow-motion task', async ({ page }) => {
@@ -189,9 +190,9 @@ test('commands: a custom time is sent as user text with the selected slow-motion
   await pick(page, '慢放')
   await page.locator('.composer__input').fill('重点看 01:00 到 01:05，观察手部动作。')
   await page.locator('.composer__input').press('Enter')
-  await expect.poll(() => mock.runsSent().length).toBe(1)
-  expect(mock.runsSent()[0]).toMatchObject({ question: '重点看 01:00 到 01:05，观察手部动作。', command: '慢放' })
-  expect(mock.runsSent()[0].question).not.toContain('00:00')
+  await expect.poll(() => mock.explicitRunsSent().length).toBe(1)
+  expect(mock.explicitRunsSent()[0]).toMatchObject({ question: '重点看 01:00 到 01:05，观察手部动作。', command: '慢放' })
+  expect(mock.explicitRunsSent()[0].question).not.toContain('00:00')
 })
 
 test('commands: the GIF task still opens the local clip studio instead of asking the model', async ({ page }) => {
@@ -206,8 +207,8 @@ test('commands: the GIF task still opens the local clip studio instead of asking
   expect(mock.studios[0]).toMatchObject({ command: 'GIF', text: '00:10 到 00:14', start: 10, end: 14, format: 'gif' })
   expect(mock.studios[0].text).not.toContain('我要这段的 GIF')
   await expect(page.locator('.msg--user .message-command')).toHaveAttribute('data-command', 'GIF')
-  await expect(page.locator('.msg--user .bubble__text')).toHaveText('00:10 到 00:14')
-  expect(mock.runsSent()).toEqual([])
+  await expect(page.locator('.msg--user .bubble__text').last()).toHaveText('00:10 到 00:14')
+  expect(mock.explicitRunsSent()).toEqual([])
 })
 
 test('commands: empty-supplement GIF history restores the task token and its clip studio', async ({ page }) => {
@@ -227,7 +228,7 @@ test('commands: empty-supplement GIF history restores the task token and its cli
   await expect(page.locator('.clip-studio')).toBeVisible()
   await expect(page.locator('.clip-studio__readout')).toContainText('起点 00:10.0')
   await expect(page.locator('.clip-studio__readout')).toContainText('终点 00:14.0')
-  expect(mock.runsSent()).toEqual([])
+  expect(mock.explicitRunsSent()).toEqual([])
 })
 
 for (const [width, theme] of [[360, 'light'], [390, 'dark'], [430, 'light']]) {

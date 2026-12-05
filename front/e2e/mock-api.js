@@ -2,6 +2,7 @@
 // cost nothing and give the same result every time. Responses follow backend/app.py's shapes.
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
+import { VIDEO_IMPORT_OVERVIEW } from '../src/lib/importProgress.js'
 
 const FRAME = readFileSync(fileURLToPath(new URL('./fixtures/frame.jpg', import.meta.url)))
 const CLIP = readFileSync(fileURLToPath(new URL('./fixtures/playback.mp4', import.meta.url))) // 40 s, for the player
@@ -273,6 +274,10 @@ export class MockApi {
 
   runsSent() {
     return this.requests.filter((r) => r.path === '/api/agent/runs').map((r) => r.body)
+  }
+
+  explicitRunsSent() {
+    return this.runsSent().filter(({ question }) => question !== VIDEO_IMPORT_OVERVIEW)
   }
 
   snapshot(jobId, { done = false, v = video() } = {}) {
@@ -666,10 +671,15 @@ export class MockApi {
         messages.push({ id: messages.length + 1, role: 'user', content: body.question, status: 'done', frames: body.scope?.frames || [],
           ...turn })
       }
-      const gate = this.gate
-      this.gate = null
+      const overview = body.question === VIDEO_IMPORT_OVERVIEW
+      const gate = overview ? null : this.gate
+      if (!overview) this.gate = null
       if (gate) await gate.promise
-      const events = (this.runs.shift() || researchAnswer()).map((e) => ({ run_id: 'r1', ...e }))
+      const response = overview ? [
+        { type: 'assistant.message.delta', delta: '视频概览已完成。' },
+        { type: 'run.completed', elapsed_ms: 200, summary: '自动概览' },
+      ] : this.runs.shift() || researchAnswer()
+      const events = response.map((e) => ({ run_id: 'r1', ...e }))
       if (messages) {
         const sourceVideo = body.turn_id && (this.sourceJobs.get(body.video_id)?.snapshot.video
           || this.sessions.find((session) => session.summary.id === body.video_id)?.detail.video)

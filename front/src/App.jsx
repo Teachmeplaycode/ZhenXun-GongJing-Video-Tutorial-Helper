@@ -41,7 +41,7 @@ import { DUR, EASE, prefersReducedMotion } from './lib/motion'
 import { captureWindowOrigin } from './lib/window-motion'
 import { fmtTime, makeRunId } from './lib/format'
 import { BRAND } from './config/workspace'
-import { hasSourceIssue, importProgressPatch } from './lib/importProgress'
+import { hasSourceIssue, importProgressPatch, videoImportOverview } from './lib/importProgress'
 import { samplingSpec } from './components/SamplingOptions'
 import { loadSwitches } from './components/Composer'
 import { clipIntent } from './lib/clipIntent'
@@ -614,6 +614,7 @@ export default function App() {
 
   const runImport = async ({ links, file, images, task, sampling }, draftKey, viewSignal) => {
     const signal = importSignal()
+    const autoWatch = !task && Boolean(links?.length)
     const localName = file?.name || `${images?.length || 0} 张图片`
     const sources = links?.length ? links.map((url, order) => ({ key: `${draftKey}:${order}`, url, title: url, order, sampling, status: 'resolving' }))
       : [{ title: localName, status: 'uploading', upload: 0 }]
@@ -622,7 +623,7 @@ export default function App() {
     let rootItem = null
     let destination = 'chat'
     let pageSwapped = false
-    updateActivity(key, () => ({ task, sources, showActivity: true }))
+    updateActivity(key, () => ({ task, autoWatch, sources, showActivity: true }))
     wipeThrough(() => {
       if (viewSignal.aborted) return
       pageSwapped = true
@@ -681,13 +682,16 @@ export default function App() {
     }
     const others = await Promise.all(sources.slice(next).map((source, index) => importOne(source, next + index)))
     if (!rootId || signal.aborted) return
-    if (viewSignal.aborted && task && (rootItem.kind === 'images' || !clipIntent(task))) {
+    if (viewSignal.aborted && !agentSessions.snapshot(rootId, []).length) {
       const ready = [rootItem, ...others.filter(Boolean)]
-      const sent = submitAgentQuestion({
-        agentSessions, conversationKey: rootId, videoId: rootItem.id, video: { jobId: rootItem.id, title: rootItem.title },
-        sources: ready, question: task, options: { ...loadSwitches(), sourceIds: ready.map((item) => item.id) },
-      })
-      if (sent) updateActivity(rootId, (activity) => activity && { ...activity, submitted: true })
+      const overview = autoWatch ? videoImportOverview(ready) : null
+      const initial = task && (rootItem.kind === 'images' || !clipIntent(task)) ? {
+        question: task, options: { ...loadSwitches(), sourceIds: ready.map((item) => item.id) },
+      } : overview
+      if (initial && submitAgentQuestion({
+        agentSessions, conversationKey: rootId, videoId: rootItem.id,
+        video: { jobId: rootItem.id, title: rootItem.title }, sources: ready, ...initial,
+      })) updateActivity(rootId, (activity) => activity && { ...activity, submitted: true })
     }
     refreshSessions()
   }

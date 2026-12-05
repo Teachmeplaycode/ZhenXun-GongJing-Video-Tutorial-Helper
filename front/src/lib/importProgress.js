@@ -1,5 +1,16 @@
 export const speechRetryable = (item) => ['failed', 'unavailable'].includes(item?.status)
 
+export const VIDEO_IMPORT_OVERVIEW = '请按时间顺序观看视频，分段记录重要发现，最后总结主要内容。'
+
+export function videoImportOverview(sources = []) {
+  const ready = sources.filter(({ id }) => id)
+  if (!ready.length || ready.some(({ kind }) => kind !== 'video')) return null
+  return {
+    question: VIDEO_IMPORT_OVERVIEW,
+    options: { sourceIds: ready.map(({ id }) => id), web: false, papers: false },
+  }
+}
+
 export const hasSourceIssue = (source) => Boolean(source.error || source.retryError || source.missing
   || speechRetryable(source.transcript) || source.screentext?.status === 'failed')
 
