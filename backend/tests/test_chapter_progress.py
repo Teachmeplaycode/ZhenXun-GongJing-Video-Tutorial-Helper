@@ -1,5 +1,6 @@
 """Chapters use available evidence now and refresh when later evidence arrives."""
 import asyncio
+import threading
 
 import cv2
 import numpy as np
@@ -43,6 +44,41 @@ def test_available_frames_do_not_wait_for_speech_or_ocr(scenario, monkeypatch):
 
     monkeypatch.setattr('modules.chapters.router.asyncio.sleep', no_wait)
     asyncio.run(service.wait_inputs(job))
+
+
+def test_chapter_poll_caches_off_loop_and_evicts_idle_jobs(scenario, monkeypatch):
+    job, service, _, _ = scenario
+    second = FrameJob('second', job.video, None, job.root / 'second', count=1)
+    jobs = {job.id: job, second.id: second}
+    service.get_job = jobs.__getitem__
+    for item in jobs.values():
+        save(item.root, 'done', [Chapter(0, 300, '标题', '内容')])
+
+    calls = []
+    loop_thread = threading.get_ident()
+    prepare = service.inputs
+
+    def prepare_off_loop(item):
+        assert threading.get_ident() != loop_thread
+        calls.append(item.id)
+        return prepare(item)
+
+    monkeypatch.setattr(service, 'inputs', prepare_off_loop)
+    monkeypatch.setattr('modules.chapters.router.POLL_CACHE_SIZE', 1, raising=False)
+    job.transcript.segments = [Segment(0, 60, '原字幕')]
+
+    async def run():
+        await service.get(job.id)
+        await service.get(job.id)
+        assert calls == [job.id]
+        job.transcript.segments[0].text = '修改后的字幕'
+        await service.get(job.id)
+        assert calls == [job.id, job.id]
+        await service.get(second.id)
+        await service.get(job.id)
+        assert calls == [job.id, job.id, second.id, job.id]
+
+    asyncio.run(run())
 
 
 def test_visual_chapters_are_visible_then_refresh_after_ocr(scenario):

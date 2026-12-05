@@ -5,6 +5,7 @@ import asyncio
 import hashlib
 import json
 import time
+from collections import OrderedDict
 
 from fastapi import APIRouter
 
@@ -17,6 +18,7 @@ from .task import FILE, _rows, load, prepare_inputs, run_chapters, save, write_r
 REFRESH_INTERVAL = 30.0  # coalesce arriving frames; completed producers bypass this delay
 MAX_ATTEMPTS = 3  # a temporary model failure gets two retries without polling forever
 INPUT_VERSION = 3  # fingerprint the selected evidence and use a text-aware image budget
+POLL_CACHE_SIZE = 32
 
 
 class ChapterService:
@@ -30,7 +32,7 @@ class ChapterService:
         self.workers: dict[str, asyncio.Task] = {}
         self.running: set[str] = set()
         self.revisions: dict[str, int] = {}
-        self._inputs_cache: dict[str, tuple[tuple, dict]] = {}
+        self._poll_cache: OrderedDict[str, tuple[tuple, str, list[str]]] = OrderedDict()
         self.router = APIRouter()
         self.router.add_api_route('/api/link-jobs/{job_id}/chapters', self.get, methods=['GET'])
 
@@ -86,7 +88,8 @@ class ChapterService:
 
     def _quick_key(self, job) -> tuple:
         return (
-            tuple((slot.index, slot.status, slot.time, self._stat_sig(job.frame_path(slot.index)))
+            tuple((slot.index, slot.status, slot.time,
+                   self._stat_sig(job.frame_path(slot.index)) if slot.status == 'ok' else None)
                   for slot in job.slots),
             tuple(_rows(job.transcript.segments if job.transcript else [])),
             tuple(_rows(job.screentext.segments if job.screentext else [])),
@@ -95,25 +98,33 @@ class ChapterService:
             job.video.duration or 0,
         )
 
-    async def cached_inputs(self, job) -> dict:
+    async def poll_inputs(self, job) -> tuple[str, list[str]]:
+        """Reuse the fingerprint between polls without retaining encoded chapter images."""
         key = self._quick_key(job)
-        hit = self._inputs_cache.get(job.id)
+        hit = self._poll_cache.get(job.id)
         if hit is not None and hit[0] == key:
-            return hit[1]
+            self._poll_cache.move_to_end(job.id)
+            return hit[1], hit[2]
+        revision = self.revisions.get(job.id, 0)
         computed = await asyncio.to_thread(self.inputs, job)
-        self._inputs_cache[job.id] = (key, computed)
-        return computed
+        signature, pending = computed['signature'], computed['pending']
+        if job.id not in self.deleted and revision == self.revisions.get(job.id, 0) and key == self._quick_key(job):
+            self._poll_cache[job.id] = (key, signature, pending)
+            self._poll_cache.move_to_end(job.id)
+            if len(self._poll_cache) > POLL_CACHE_SIZE:
+                self._poll_cache.popitem(last=False)
+        return signature, pending
 
     def remove(self, job_id):
         self.deleted.add(job_id)
-        self._inputs_cache.pop(job_id, None)
+        self._poll_cache.pop(job_id, None)
         worker = self.workers.get(job_id)
         if worker is not None:
             worker.cancel()
 
     def invalidate(self, job):
         self.revisions[job.id] = self.revisions.get(job.id, 0) + 1
-        self._inputs_cache.pop(job.id, None)
+        self._poll_cache.pop(job.id, None)
         (job.root / FILE).unlink(missing_ok=True)
         self.start(job)
 
@@ -191,18 +202,18 @@ class ChapterService:
             return {"status": "unavailable", "chapters": [], "message": "图集没有章节", "summary": ""}
         record = load(job.root)
         if record is not None:
-            inputs = await self.cached_inputs(job)
-            stale = record.get('_inputs') != inputs['signature']
-            finished_source = set(record.get('_pending_sources', [])) - set(inputs['pending'])
+            signature, pending = await self.poll_inputs(job)
+            stale = record.get('_inputs') != signature
+            finished_source = set(record.get('_pending_sources', [])) - set(pending)
             elapsed = time.time() - record.get('_generated_at', 0)
             retryable = record.get('needs_retry') and record.get('_attempts', 0) < MAX_ATTEMPTS
-            if stale and (not inputs['pending'] or finished_source or
+            if stale and (not pending or finished_source or
                           elapsed >= REFRESH_INTERVAL):
                 self.start(job)
             elif retryable and elapsed >= REFRESH_INTERVAL:
                 self.start(job)
             updating = job.id in self.running
-            provisional = bool(inputs['pending']) or stale or bool(retryable)
+            provisional = bool(pending) or stale or bool(retryable)
             if updating:
                 message = '正在补充章节，已有章节仍可使用'
             elif record.get('needs_retry'):
