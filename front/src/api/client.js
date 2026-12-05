@@ -133,8 +133,19 @@ export async function streamAgentRun(request, onEvent, signal, { since = 0, resu
   await followEventStream(connect, since, onEvent, signal, { interrupted, terminal })
 }
 
+export async function replayAgentRun(requestId, onEvent, signal, { since = 0 } = {}) {
+  const endpoint = `${API_BASE || ''}/api/agent/runs/${encodeURIComponent(requestId)}/events`
+  const interrupted = () => disconnected('与分析服务的连接中断')
+  const connect = (cursor, receive) => fetchEventStream(`${endpoint}?since=${cursor}`, {
+    headers: { Accept: 'text/event-stream' },
+    signal,
+  }, receive, interrupted, (status) => `分析服务请求失败（HTTP ${status}）`)
+  const terminal = (event) => event.type === 'run.completed' || event.type === 'run.error'
+  await followEventStream(connect, since, onEvent, signal, { interrupted, terminal })
+}
+
 export const stopAgentRun = (requestId, { signal } = {}) => (
-  linkRequest(`/api/agent/runs/${encodeURIComponent(requestId)}/stop`, { method: 'POST', signal })
+  linkRequest(`/api/agent/runs/${encodeURIComponent(requestId)}/stop?pending=true`, { method: 'POST', signal })
 )
 
 export async function readEventStream(response, onEvent, interrupted) {

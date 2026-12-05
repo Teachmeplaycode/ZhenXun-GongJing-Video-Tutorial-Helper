@@ -237,6 +237,7 @@ export default function MessageBubble({ message, onStop, onTime = null, duration
           <StepGroup part={{ id: 'pending', calls: [], from: null, to: null }} working progress={message.progress?.step} />
         ) : null}
         {message.browser ? <BrowserViewport session={message.browser} onStop={onStop} /> : null}
+        {message.stopError ? <div className="bubble__error" role="alert">{message.stopError}</div> : null}
         {message.error ? <div className="bubble__error">{message.error}</div> : null}
         {settled ? <SkillReports reports={skillReports(message)} onSeek={onTime} /> : null}
         {settled && message.evidence ? <EvidenceSummary evidence={message.evidence} cites={cites} onCites={setCites} /> : null}

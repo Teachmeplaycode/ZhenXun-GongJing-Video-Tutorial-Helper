@@ -57,12 +57,12 @@ async def server(tmp_path, monkeypatch, fake_answer):
             store.close()
 
 
-def job(app, store, name, owner):
+def job(app, store, name, owner, *, parent_id=None):
     video = ResolvedVideo("bilibili", name, f"https://example.invalid/{name}", name, 6, [])
     result = FrameJob(name, video, None, app.DATA_DIR / name, count=2)
     result.transcript, result.screentext = app.Transcript(), app.ScreenText()
     app.jobs[name] = result
-    store.create(result, video.canonical_url, owner=owner)
+    store.create(result, video.canonical_url, owner=owner, parent_id=parent_id)
     return {"video_id": name, "request_id": str(uuid4()), "question": f"Summarize {name}"}
 
 
@@ -222,5 +222,119 @@ def test_replay_window_and_finished_run_expiration(monkeypatch):
             connect(resume=True)
         assert expired.value.status_code == 404
         await runs.shutdown()
+
+    asyncio.run(scenario())
+
+
+def test_refresh_replays_grouped_runs_and_can_stop_from_new_connection(tmp_path, monkeypatch):
+    async def scenario():
+        from modules.agent import recovery
+
+        # A small raw replay window must still preserve the earlier coalesced observations.
+        monkeypatch.setattr(recovery, "MAX_EVENTS", 2)
+        releases = {name: asyncio.Event() for name in ("primary", "attached")}
+        started = {name: asyncio.Event() for name in releases}
+        finishing = asyncio.Event()
+        cleanup = asyncio.Event()
+        calls = []
+
+        async def model(job, *_args, **_kwargs):
+            calls.append(job.id)
+            yield {"type": "assistant.observation.delta", "id": "scene", "delta": "First "}
+            yield {"type": "assistant.observation.delta", "id": "scene", "delta": job.id}
+            yield {"type": "assistant.observation.completed", "id": "scene"}
+            yield {"type": "progress.update", "step": "Continuing"}
+            started[job.id].set()
+            await releases[job.id].wait()
+            yield {"type": "assistant.message.delta", "delta": f"Finished {job.id}"}
+            yield {"type": "run.completed"}
+            if job.id == "attached":
+                finishing.set()
+                await cleanup.wait()
+
+        async with server(tmp_path, monkeypatch, model) as (app, store, base):
+            async with (httpx.AsyncClient(base_url=base, trust_env=False, timeout=5) as first,
+                        httpx.AsyncClient(base_url=base, trust_env=False, timeout=5) as refreshed,
+                        httpx.AsyncClient(base_url=base, trust_env=False, timeout=5) as other):
+                owner = await login(first, "refresh_fixture")
+                refreshed.cookies.update(first.cookies)
+                await login(other, "other_refresh")
+                root = job(app, store, "primary", owner)
+                child = job(app, store, "attached", owner, parent_id="primary")
+                grouped = {"session_id": "primary", "turn_id": "one-turn", "question": "Compare both"}
+                root, child = {**root, **grouped, "source_order": 0}, {**child, **grouped, "source_order": 1}
+
+                async with first.stream("POST", "/api/agent/runs", json=root):
+                    async with first.stream("POST", "/api/agent/runs", json=child):
+                        await asyncio.wait_for(asyncio.gather(*(event.wait() for event in started.values())), 3)
+                # The original browser streams closed; a clean page needs only the session JSON.
+                snapshot = (await refreshed.get("/api/sessions/attached")).json()
+                [user] = snapshot["messages"]
+                assert user["role"] == "user" and user["content"] == "Compare both"
+                active = snapshot["active_runs"]
+                assert [run["request_id"] for run in active] == [root["request_id"], child["request_id"]]
+                for run, source in zip(active, releases):
+                    assert run["user_message_id"] == user["id"]
+                    assert run["turn_id"] == "one-turn" and run["source"]["id"] == source
+                    assert run["since"] == 4
+                    assert run["events"][0]["delta"] == f"First {source}"
+                left, right = (f"/api/agent/runs/{body['request_id']}" for body in (root, child))
+                assert (await other.get("/api/sessions/primary")).status_code == 404
+                assert (await other.get(f"{left}/events?since=4")).status_code == 404
+                assert (await other.post(f"{left}/stop")).status_code == 404
+
+                # One source finishes between fetching the conversation and opening its stream.
+                releases["attached"].set()
+                await asyncio.wait_for(finishing.wait(), 3)
+                boundary = (await refreshed.get("/api/sessions/primary")).json()
+                finishing_answer = boundary["active_runs"][-1]
+                assert finishing_answer["since"] == 5
+                assert all(event["type"] != "run.completed" for event in finishing_answer["events"])
+                assert (await refreshed.post(f"{right}/stop?pending=true")).json() == {"ok": True, "status": "finished"}
+                cleanup.set()
+                replay = await refreshed.get(f"{right}/events?since=4")
+                assert replay.status_code == 200
+                assert [event["type"] for event in events(replay)] == ["assistant.message.delta", "run.completed"]
+                assert events(replay)[0]["delta"] == "Finished attached"
+                assert (await refreshed.post(f"{left}/stop?pending=true")).json() == {"ok": True, "status": "stopped"}
+                [terminal] = events(await refreshed.get(f"{left}/events?since=4"))
+                assert (terminal["type"], terminal["code"]) == ("run.error", "stopped")
+                saved = (await refreshed.get("/api/sessions/primary")).json()
+                assert saved["active_runs"] == []
+                assert [row["status"] for row in saved["messages"]] == ["done", "stopped", "done"]
+                assert len(store.messages("primary")) == 3 and calls == ["primary", "attached"]
+
+    asyncio.run(scenario())
+
+
+def test_stop_intent_can_arrive_before_start_without_affecting_other_owner(tmp_path, monkeypatch):
+    async def scenario():
+        calls = []
+
+        async def model(job, *_args, **_kwargs):
+            calls.append(job.id)
+            yield {"type": "run.completed"}
+
+        async with server(tmp_path, monkeypatch, model) as (app, store, base):
+            async with (httpx.AsyncClient(base_url=base, trust_env=False, timeout=5) as owner_client,
+                        httpx.AsyncClient(base_url=base, trust_env=False, timeout=5) as other):
+                owner = await login(owner_client, "early_stop_owner")
+                body = job(app, store, "pending", owner)
+                route = f"/api/agent/runs/{body['request_id']}/stop"
+                assert (await other.post(f"{route}?pending=true")).status_code == 404
+                await login(other, "early_stop_other")
+                assert (await owner_client.post(f"{route}?pending=true")).json() == {"ok": True, "status": "pending"}
+                for _ in range(2):
+                    [terminal] = events(await owner_client.post("/api/agent/runs", json=body))
+                    assert terminal["type"] == "run.error" and terminal["code"] == "stopped"
+                assert calls == [] and store.messages("pending") == []
+                quota = (await owner_client.get("/api/health")).json()["user"]["questions"]
+                assert quota["used"] == 0
+
+                independent = job(app, store, "independent", owner)
+                route = f"/api/agent/runs/{independent['request_id']}/stop"
+                assert (await other.post(f"{route}?pending=true")).status_code == 200
+                [done] = events(await owner_client.post("/api/agent/runs", json=independent))
+                assert done["type"] == "run.completed" and calls == ["independent"]
 
     asyncio.run(scenario())

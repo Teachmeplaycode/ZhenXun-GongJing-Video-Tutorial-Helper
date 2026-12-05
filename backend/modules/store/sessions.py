@@ -200,15 +200,16 @@ class SessionStore:
                  json.dumps({k: round(v, 4) for k, v in decision.probabilities.items()}), decision.latency_ms))
 
     # ---- messages ------------------------------------------------------------------------
-    def add_message(self, session_id: str, role: str, content: str, *, status: str = "done", data: dict | None = None) -> None:
+    def add_message(self, session_id: str, role: str, content: str, *, status: str = "done", data: dict | None = None) -> int:
         now = time.time()
         with self.db:
-            self.db.execute(
+            inserted = self.db.execute(
                 "INSERT INTO messages (session_id, created, role, content, status, data) VALUES (?, ?, ?, ?, ?, ?)",
                 (session_id, now, role, content, status, json.dumps(data or {}, ensure_ascii=False)))
             self.db.execute("UPDATE sessions SET updated = ? WHERE id = ?", (now, session_id))
+            return inserted.lastrowid
 
-    def add_turn_message(self, session_id: str, role: str, content: str, *, status: str = "done", data: dict) -> None:
+    def add_turn_message(self, session_id: str, role: str, content: str, *, status: str = "done", data: dict) -> int:
         """One question per turn and one answer per source, even when the streams arrive out of order."""
         now = time.time()
         source_id = (data.get("source") or {}).get("id")
@@ -222,6 +223,11 @@ class SessionStore:
                        session_id, role, data["turn_id"], source_id))
             if inserted.rowcount:
                 self.db.execute("UPDATE sessions SET updated = ? WHERE id = ?", (now, session_id))
+                return inserted.lastrowid
+            return self.db.execute(
+                "SELECT id FROM messages WHERE session_id = ? AND role = ? "
+                "AND json_extract(data, '$.turn_id') = ? AND json_extract(data, '$.source.id') IS ?",
+                (session_id, role, data["turn_id"], source_id)).fetchone()["id"]
 
     def messages(self, session_id: str) -> list[dict]:
         rows = self.db.execute(

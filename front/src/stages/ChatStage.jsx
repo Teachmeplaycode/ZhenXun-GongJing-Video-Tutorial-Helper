@@ -57,7 +57,7 @@ export default function ChatStage({
   const desktop = desktopLayout
   const sources = importActivity?.sources
   const preparing = Boolean(sources && (!video?.jobId || sources.some(({ status }) => status === 'resolving' || status === 'uploading')))
-  const { messages, send, regenerate, stop, running, replay, cancelReplay, studio } = useAgentChat({
+  const { messages, send, regenerate, stop, running, stopping, replay, cancelReplay, studio } = useAgentChat({
     agentSessions, conversationKey, videoId: video?.videoId, frames, coverage, video, initialMessages, sources,
   })
   // The workbench sidebar: open or not and which tab, remembered across visits.
@@ -455,6 +455,7 @@ export default function ChatStage({
         command={command}
         setCommand={setCommand}
         running={running}
+        stopping={stopping}
         blocked={preparing}
         onSend={ask}
         onStop={stop}

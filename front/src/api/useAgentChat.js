@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
-import { apiUrl, manualReplay, saveStudio, stopAgentRun, streamAgentRun } from './client'
+import { apiUrl, manualReplay, replayAgentRun, saveStudio, stopAgentRun, streamAgentRun } from './client'
 
 let seq = 0
 const nextId = () => `m${(seq += 1)}`
@@ -96,7 +96,7 @@ export function applyEvent(msg, ev) {
       return { ...msg, evidence: { items: ev.items || [], summary: ev.summary || null } }
     case 'run.completed':
       return {
-        ...msg, status: 'done', progress: null, parts: closeSteps(parts, t),
+        ...msg, status: 'done', progress: null, parts: closeSteps(parts, t), stopPending: false, stopError: null,
         completed: { steps: ev.steps, elapsedMs: ev.elapsed_ms, summary: ev.summary },
       }
     case 'run.error': {
@@ -107,7 +107,7 @@ export function applyEvent(msg, ev) {
         if (p.kind === 'observation' && p.status === 'running') return { ...p, status: 'partial' }
         return p
       })
-      return { ...msg, status: 'error', progress: null, error: ev.message, parts: ended }
+      return { ...msg, status: 'error', progress: null, error: ev.message, parts: ended, stopPending: false, stopError: null }
     }
     default:
       return msg
@@ -146,7 +146,7 @@ export function restoreMessages(saved, frames, activeVideoId = null) {
     }
     // manual: a replay framed by hand on the timeline (no model, no question): shown as its own card.
     out.push({ ...msg, text: m.content, progress: null, status: m.status === 'done' ? 'done' : 'error',
-      manual: m.manual || null, source: m.source || null, turnId: m.turn_id || null, savedId: m.id })
+      manual: m.manual || null, source: m.source || null, turnId: m.turn_id || null, sourceOrder: m.source_order, savedId: m.id })
   }
   return out
 }
@@ -177,14 +177,41 @@ function createAgentSessions() {
     session.messages = fn(session.messages)
     notify(key)
   }
-  const stop = (key) => {
+  const stop = async (key) => {
     const session = sessions.get(key)
-    for (const id of session?.answer?.requests || []) void stopAgentRun(id).catch(() => {})
-    session?.answer?.controller.abort()
     session?.replay?.abort()
+    const active = session?.answer
+    if (!active || active.stopping) return
+    const requests = [...active.requests]
+    if (!requests.length) {
+      active.controller.abort()
+      return
+    }
+    const markStop = (stopPending, stopError) => update(key, session, (list) => list.map((message) => (
+      message.role === 'assistant' && !message.manual && message.status === 'running'
+        ? { ...message, stopPending, stopError } : message
+    )))
+    active.stopping = true
+    markStop(true, null)
+    const controller = new AbortController()
+    const timeout = setTimeout(() => controller.abort(), 10_000)
+    const results = await Promise.allSettled(requests.map((id) => stopAgentRun(id, { signal: controller.signal })))
+    clearTimeout(timeout)
+    if (session.answer !== active) return
+    let failed = false
+    results.forEach((result, index) => {
+      if (result.status === 'fulfilled' && result.value?.ok === true) active.stopAcknowledged.set(requests[index], result.value.status)
+      else failed = true
+    })
+    // An acknowledged stop can race a natural completion. Let the stream's terminal
+    // event settle the answer so we keep the actual result and final text.
+    if (failed) {
+      active.stopping = false
+      markStop(false, '未确认停止，请重试。')
+    }
   }
   const remove = (key) => {
-    stop(key)
+    void stop(key)
     if (sessions.delete(key)) notify(key)
   }
   const dispose = () => {
@@ -208,33 +235,36 @@ export function useAgentChatSessions() {
 }
 
 function beginAnswer(session) {
-  const active = { controller: new AbortController(), requests: new Set() }
+  const active = { controller: new AbortController(), requests: new Set(), stopAcknowledged: new Map() }
   session.answer = active
   return active
 }
 
 // Reattach to the existing assistant message instead of creating another turn.
-async function receiveAnswer(active, request, update, { since = 0, resume = false } = {}) {
+async function receiveAnswer(active, request, update, { since = 0, resume = false, replay = false } = {}) {
   const { controller, requests } = active
   if (request.request_id) requests.add(request.request_id)
   let terminal = null
   let cursor = since
   try {
-    await streamAgentRun(request, (event) => {
+    const receive = (event) => {
       if (event.type === 'run.completed' || event.type === 'run.error') terminal = event
       else update((message) => applyEvent(message, event))
       if (Number.isInteger(event.seq)) cursor = event.seq + 1
-    }, controller.signal, { since, resume })
+    }
+    if (replay) await replayAgentRun(request.request_id, receive, controller.signal, { since })
+    else await streamAgentRun(request, receive, controller.signal, { since, resume })
     if (!terminal) {
       controller.signal.throwIfAborted()
       throw new Error('与分析服务的连接中断')
     }
   } catch (err) {
-    const stopped = controller.signal.aborted || err.name === 'AbortError'
+    const acknowledged = active.stopAcknowledged.get(request.request_id)
+    const stopped = controller.signal.aborted || err.name === 'AbortError' || acknowledged === 'stopped' || acknowledged === 'pending'
     if (!terminal && !stopped && request.request_id && err.code === 'stream_disconnected') {
       return (message) => ({
         ...message, status: 'error', progress: null, error: '连接中断，已保留当前进度',
-        resume: { request, since: cursor },
+        resume: { request, since: cursor, replay }, stopPending: false, stopError: null,
       })
     }
     terminal ??= { type: 'run.error', code: stopped ? 'stopped' : 'client', message: stopped ? '已停止' : err.message }
@@ -242,6 +272,47 @@ async function receiveAnswer(active, request, update, { since = 0, resume = fals
     requests.delete(request.request_id)
   }
   return (message) => applyEvent(message, terminal)
+}
+
+// Match the active answer to the saved question. A grouped turn may already have
+// answers from other sources, so keep the same order as the persisted conversation.
+export function restoreActiveAnswers(agentSessions, conversationKey, initialMessages, runs = []) {
+  if (!runs.length) return
+  const session = agentSessions.open(conversationKey, initialMessages)
+  if (session.answer) return
+  const pending = []
+  const containsQuestion = (messages, run) => messages.some((message) => message.role === 'user' && message.savedId === run.user_message_id)
+  const messages = (runs.every((run) => containsQuestion(session.messages, run)) ? session.messages : initialMessages).slice()
+  for (const run of runs) {
+    const user = messages.findIndex((message) => message.role === 'user' && message.savedId === run.user_message_id)
+    if (user < 0) continue
+    const placeholder = (run.events || []).reduce(applyEvent, {
+      ...emptyAnswer(), turnId: run.turn_id || null, sourceOrder: run.source_order,
+      source: run.turn_id ? run.source : null,
+    })
+    const first = user + 1
+    let index = first
+    if (run.turn_id) {
+      while (index < messages.length && messages[index].role === 'assistant' && messages[index].turnId === run.turn_id
+        && (messages[index].sourceOrder ?? 0) <= run.source_order) index += 1
+    }
+    const interrupted = messages.findIndex((message) => message.resume?.request.request_id === run.request_id)
+    if (interrupted >= 0) messages[interrupted] = placeholder
+    else messages.splice(index, 0, placeholder)
+    if (placeholder.status === 'running') pending.push({ run, id: placeholder.id })
+  }
+  const active = pending.length ? beginAnswer(session) : null
+  for (const { run } of pending) active.requests.add(run.request_id)
+  agentSessions.update(conversationKey, session, () => messages)
+  let remaining = pending.length
+  for (const { run, id } of pending) {
+    const apply = (fn) => agentSessions.update(conversationKey, session, (list) => list.map((message) => message.id === id ? fn(message) : message))
+    receiveAnswer(active, { request_id: run.request_id }, apply, { since: run.since, replay: true }).then((finish) => {
+      remaining -= 1
+      if (!remaining) session.answer = null
+      apply(finish)
+    })
+  }
 }
 
 // Imports can start an answer even while their conversation is out of view.
@@ -309,6 +380,7 @@ export function useAgentChat({ agentSessions, conversationKey, videoId, frames, 
   const open = useCallback(() => agentSessions.open(conversationKey, initialMessages), [agentSessions, conversationKey, initialMessages])
   const update = useCallback((session, fn) => agentSessions.update(conversationKey, session, fn), [agentSessions, conversationKey])
   const running = messages.some((m) => m.role === 'assistant' && m.status === 'running')
+  const stopping = messages.some((m) => m.role === 'assistant' && m.status === 'running' && m.stopPending)
 
   // The selected task stays separate from the question typed by the user.
   const send = useCallback((question, selected, options = {}, onlySource = null) => submitAgentQuestion({
@@ -325,7 +397,7 @@ export function useAgentChat({ agentSessions, conversationKey, videoId, frames, 
       const active = beginAnswer(session)
       const apply = (fn) => update(session, (list) => list.map((m) => m.id === answerId ? fn(m) : m))
       apply((message) => ({ ...message, status: 'running', error: null, resume: null }))
-      return receiveAnswer(active, answer.resume.request, apply, { since: answer.resume.since, resume: true }).then((finish) => {
+      return receiveAnswer(active, answer.resume.request, apply, { since: answer.resume.since, resume: true, replay: answer.resume.replay }).then((finish) => {
         session.answer = null
         apply(finish)
       })
@@ -374,5 +446,5 @@ export function useAgentChat({ agentSessions, conversationKey, videoId, frames, 
     if (video?.jobId) saveStudio(video.jobId, text, range, format, options.command).catch(() => {}) // kept with the session; the card works either way
   }, [video, conversationKey, sources, open, update])
 
-  return { messages, send, regenerate, stop, running, replay, cancelReplay, studio }
+  return { messages, send, regenerate, stop, running, stopping, replay, cancelReplay, studio }
 }

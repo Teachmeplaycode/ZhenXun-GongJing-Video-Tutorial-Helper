@@ -207,6 +207,7 @@ export class MockApi {
     this.sourceJobs = new Map() // video jobs attached to an existing conversation
     this.runs = [] // queued agent answers (event lists); the default answer when empty
     this.gate = null // when set, the next agent run waits for gate.release()
+    this.heldRuns = new Map()
     this.linkError = null // when set, POST /api/link-jobs answers 422 with it
     this.publicDemo = false // the web demo: /api/health says public, accounts are closed
     this.member = null // { name, questions, imports } once signed in
@@ -268,7 +269,7 @@ export class MockApi {
   holdNextRun() {
     let release
     const promise = new Promise((resolve) => { release = resolve })
-    this.gate = { promise }
+    this.gate = { promise, release }
     return release
   }
 
@@ -664,6 +665,15 @@ export class MockApi {
       return json(out)
     }
     if (m && req.method() === 'DELETE') return json({ ok: true })
+    m = path.match(/^\/api\/agent\/runs\/([^/]+)\/stop$/)
+    if (m && req.method() === 'POST') {
+      const held = this.heldRuns.get(m[1])
+      if (held) {
+        held.stopped = true
+        held.release()
+      }
+      return json({ ok: true, status: held ? 'stopped' : 'finished' })
+    }
     if (path === '/api/agent/runs') {
       const messages = this.sessions.find((session) => session.summary.id === (body.session_id || body.video_id))?.detail.messages
       const turn = body.turn_id ? { turn_id: body.turn_id } : {}
@@ -674,8 +684,12 @@ export class MockApi {
       const overview = body.question === VIDEO_IMPORT_OVERVIEW
       const gate = overview ? null : this.gate
       if (!overview) this.gate = null
-      if (gate) await gate.promise
-      const response = overview ? [
+      if (gate) {
+        this.heldRuns.set(body.request_id, gate)
+        await gate.promise
+        this.heldRuns.delete(body.request_id)
+      }
+      const response = gate?.stopped ? [{ type: 'run.error', code: 'stopped', message: '已停止' }] : overview ? [
         { type: 'assistant.message.delta', delta: '视频概览已完成。' },
         { type: 'run.completed', elapsed_ms: 200, summary: '自动概览' },
       ] : this.runs.shift() || researchAnswer()
@@ -685,7 +699,7 @@ export class MockApi {
           || this.sessions.find((session) => session.summary.id === body.video_id)?.detail.video)
         const source = sourceVideo ? { id: body.video_id, title: sourceVideo.title, duration: sourceVideo.duration, kind: sourceVideo.kind || 'video' } : null
         messages.push({ id: messages.length + 1, role: 'assistant', content: events.filter((e) => e.type === 'assistant.message.delta').map((e) => e.delta).join(''),
-          status: 'done', events, ...(source ? { source, source_order: body.source_order, ...turn } : {}) })
+          status: gate?.stopped ? 'stopped' : 'done', events, ...(source ? { source, source_order: body.source_order, ...turn } : {}) })
       }
       try {
         return await stream(events)

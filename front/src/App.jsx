@@ -33,7 +33,7 @@ import SourcePlayer from './components/SourcePlayer'
 import EvidenceBadge from './components/EvidenceBadge'
 import { EvidenceContext } from './lib/evidence'
 import { mockUpload } from './api/mock'
-import { restoreMessages, submitAgentQuestion, useAgentChatSessions } from './api/useAgentChat'
+import { restoreActiveAnswers, restoreMessages, submitAgentQuestion, useAgentChatSessions } from './api/useAgentChat'
 import { pickFrameCount, syntheticFrames } from './lib/video'
 import { startClientOcr } from './lib/clientOcr'
 import { token } from './lib/tokens'
@@ -102,6 +102,13 @@ const visibleScreentext = (screentext, enabled = true) =>
 function readSettingsTab() {
   const match = /^#\/settings(?:\/(model|accounts|runtime))?\/?$/.exec(window.location.hash)
   return match ? match[1] || 'model' : null
+}
+
+function rememberConversation(conversation) {
+  const state = { ...window.history.state }
+  if (conversation) state.frameSeekConversation = conversation
+  else delete state.frameSeekConversation
+  window.history.replaceState(state, '')
 }
 
 export default function App() {
@@ -297,6 +304,13 @@ export default function App() {
   const [activeChapter, setActiveChapter] = useState(null) // index picked in the workbench, lit on the timeline
   const [hoverChapter, setHoverChapter] = useState(null) // index pointed at in the workbench
   const [chatBusy, setChatBusy] = useState(false) // an answer or a replay in progress: no new replay meanwhile
+  useEffect(() => {
+    if (!inConversation || !conversationId || !video?.jobId) return
+    const answering = agentSessions.snapshot(conversationId, []).some(
+      (message) => message.role === 'assistant' && !message.manual && message.status === 'running'
+    )
+    rememberConversation({ id: conversationId, sourceId: video.jobId, answering })
+  }, [agentSessions, inConversation, conversationId, video?.jobId, chatBusy])
   const [clip, setClip] = useState(null) // { start, end } framed on the timeline to ask about
   const [replayRequest, setReplayRequest] = useState(null) // { start, end, key, jobId } framed to replay now
   // A stretch framed on the timeline (or the phone's picker): replay it, ask about it, or cut it out.
@@ -984,7 +998,7 @@ export default function App() {
   }
 
   // A source has its own timeline, while the conversation keeps its messages and attachments.
-  const openSession = async (id, at = null, withinConversation = false) => {
+  const openSession = async (id, at = null, withinConversation = false, reload = null) => {
     setHistoryOpen(false)
     setSidebarDrawerOpen(false)
     sessionRequestRef.current?.abort()
@@ -1012,11 +1026,15 @@ export default function App() {
       return
     }
     if (signal.aborted) return
+    if (reload && !reload.answering && !saved.active_runs?.length) {
+      rememberConversation(null)
+      return
+    }
 
     const root = saved.session_id || (withinConversation ? conversationId : id)
     const same = root === conversationId
     const group = saved.sources?.length ? saved.sources : [saved]
-    const job = group.find((source) => source.job_id === id) || saved
+    const job = group.find((source) => source.job_id === (reload?.sourceId || id)) || saved
     const openingSource = (source) => source.running || pendingEvidence(source.transcript) || pendingEvidence(visibleScreentext(source.screentext))
     const apply = () => {
       if (signal.aborted) return
@@ -1037,7 +1055,11 @@ export default function App() {
       setMaskMounted(false)
       setSource(CACHED_SOURCE)
       const nextFrames = displayJob({ ...job, task: same ? null : saved.task })
-      if (!same) setInitialMessages(restoreMessages(saved.messages || [], nextFrames, job.job_id))
+      if (!same) {
+        const restored = restoreMessages(saved.messages || [], nextFrames, job.job_id)
+        setInitialMessages(restored)
+        restoreActiveAnswers(agentSessions, root, restored, saved.active_runs)
+      }
       setReplayRequest(null)
       setSelected([]); setExtraFrames([]); setHiddenExtras(new Set()); setCited([]); setClip(null); setActiveChapter(null); setHoverChapter(null); setPictureFocus(null)
       setImportError('')
@@ -1073,9 +1095,17 @@ export default function App() {
         }
       }
     }
-    if (switching) apply()
+    if (switching || reload) apply()
     else wipeThrough(apply)
   }
+
+  useEffect(() => {
+    if (performance.getEntriesByType('navigation')[0]?.type !== 'reload') return
+    const remembered = window.history.state?.frameSeekConversation
+    if (remembered?.id) openSession(remembered.id, null, false, remembered)
+    // The stored entry describes the workspace before this mount.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   const openChatSource = (id, at) => {
     const inConversation = importActivity?.sources.some((source) => source.id === id)
@@ -1102,6 +1132,7 @@ export default function App() {
 
   // Back to an empty import screen. Inside a wipe (`midWipe`) the running transition is left alone.
   const reset = ({ midWipe = false } = {}) => {
+    rememberConversation(null)
     sessionRequestRef.current?.abort()
     abortRef.current?.abort()
     if (!midWipe) {
@@ -1494,7 +1525,7 @@ export default function App() {
           })
           setProfileOpen(false)
         }}
-        onSignOut={() => signOut().finally(() => window.location.reload())} />
+        onSignOut={() => { rememberConversation(null); signOut().finally(() => window.location.reload()) }} />
       {guideDialog ? (
         <GuideDialog entranceOrigin={guideDialog.entranceOrigin} signedIn={!publicDemo || Boolean(member?.user)} onClose={closeGuide}
           onStart={(event) => {

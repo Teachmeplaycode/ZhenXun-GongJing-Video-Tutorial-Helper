@@ -61,7 +61,7 @@ function SelectedCommand({ command, onRemove }) {
 // onUpload(file) → { id, url }: a picture for the question (button, paste or drop); a question with
 //   pictures and no text asks where the person is stuck.
 // complete(text, signal) → the rest of the question; hints: questions to complete from without asking.
-export default function Composer({ draft, setDraft, command = null, setCommand, running, blocked = false, onSend, onStop, selected, onRemoveFrame, onClearSelection, onPickFrames, scopeNote, clip = null, onClearClip = null,
+export default function Composer({ draft, setDraft, command = null, setCommand, running, stopping = false, blocked = false, onSend, onStop, selected, onRemoveFrame, onClearSelection, onPickFrames, scopeNote, clip = null, onClearClip = null,
   canImportLinks = false, linksToImport = 0, suggestions = [], onSuggest = null, stuckPill = false, attachmentSourceId = null,
   onUpload = null, complete = null, hints = [], timeline = null, pictures = false }) {
   const [switches, setSwitches] = useState(loadSwitches)
@@ -315,7 +315,7 @@ export default function Composer({ draft, setDraft, command = null, setCommand, 
           {/* the scope first; what the video holds (sentences, captions…) on hover, to keep the row short */}
           <span className="composer__scope mono-sm" title={scopeNote}>{linksToImport ? scopeNote : String(scopeNote || '').split(' · ')[0]}</span>
           {running ? (
-            <button type="button" className="btn btn--dark btn--icon composer__action" onClick={onStop} aria-label="停止" title="停止"><IconStop /></button>
+            <button type="button" className="btn btn--dark btn--icon composer__action" onClick={onStop} disabled={stopping} aria-label="停止" title={stopping ? '正在停止' : '停止'}><IconStop /></button>
           ) : (
             <button type="button" className="btn btn--dark btn--icon composer__action composer__send" onClick={submit} disabled={(!draft.trim() && !clip && !ready.length && !selectedCommand) || blocked || menuOpen || uploading}
               aria-label="发送" title={uploading ? '图片还在上传' : '发送'}><span className="composer__send-label">发送</span><IconSend /></button>

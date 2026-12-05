@@ -33,7 +33,7 @@ from modules.notes.router import NotesService
 from modules.agent import browser, locate, run_agent, web as agent_web
 from modules.agent.commands import CommandKey, compose_question
 from modules.agent.evidence import with_evidence
-from modules.agent.recovery import AgentRuns
+from modules.agent.recovery import ActiveAnswer, AgentRuns
 from modules.agent.tools import AgentTools, TRACE_NAMES
 from modules.export.api import create_router as create_export_router
 from modules.frames import FrameJob, cuts
@@ -1675,6 +1675,7 @@ async def agent_run(body: AgentRequest, since: Annotated[int, Query(ge=0)] = 0, 
     """SSE stream of one answer: progress / tool_call.* / assistant.message.delta / run.completed | run.error."""
     run_id = uuid.uuid4().hex[:12]
     question = compose_question(body.command, body.question)
+    owner = visitors.owner()
 
     async def events():
         answering.add(run_id)
@@ -1728,14 +1729,18 @@ async def agent_run(body: AgentRequest, since: Annotated[int, Query(ge=0)] = 0, 
                 {"id": i, "url": f"/api/link-jobs/{job.id}/attachments/{i}.jpg"} for i in attached],
                 "web": body.web, "papers": body.papers, **({"command": body.command} if body.command else {})}
             if grouped:
-                store.add_turn_message(session_id, "user", body.question,
-                                       data={**user, "turn_id": body.turn_id, "video_id": job.id})
+                user_id = store.add_turn_message(session_id, "user", body.question,
+                                                 data={**user, "turn_id": body.turn_id, "video_id": job.id})
             else:
-                store.add_message(session_id, "user", body.question, data=user)
+                user_id = store.add_message(session_id, "user", body.question, data=user)
         # The answer is saved as its text plus its events in order, consecutive text deltas merged,
         # so the UI can replay where text fell between tool calls. `t` is seconds since the question.
         # Explicit stop, or a legacy stream disconnect, saves what arrived so far.
         text, events, status = [], [], "stopped"
+        if keep and body.request_id is not None:
+            source = conversation_source(job)
+            agent_runs.register_answer(owner, body.request_id,
+                                       ActiveAnswer(session_id, user_id, body.turn_id, source, body.source_order, events))
         started = time.perf_counter()
         calls: dict[str, dict] = {}  # call_id → {name, start, ok, count, ms}
         final: dict = {}
@@ -1756,7 +1761,7 @@ async def agent_run(body: AgentRequest, since: Annotated[int, Query(ge=0)] = 0, 
                             events.append(event)
                     elif event["type"] == "browser.frame":
                         # Screenshots are large: a saved answer keeps only each browse's latest one.
-                        events = [e for e in events if not (e["type"] == "browser.frame" and e.get("call_id") == event.get("call_id"))]
+                        events[:] = [e for e in events if not (e["type"] == "browser.frame" and e.get("call_id") == event.get("call_id"))]
                         events.append(event)
                     else:
                         events.append(event)
@@ -1805,15 +1810,23 @@ async def agent_run(body: AgentRequest, since: Annotated[int, Query(ge=0)] = 0, 
     else:
         data = body.model_dump(mode="json", exclude={"request_id"})
         signature = sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
-        run = agent_runs.attach(visitors.owner(), body.request_id, signature, run_id, events, cursor=since, resume=resume)
+        run = agent_runs.attach(owner, body.request_id, signature, run_id, events, cursor=since, resume=resume)
         content = run.stream(since)
     return StreamingResponse(content, media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
 
 
+@app.get("/api/agent/runs/{request_id}/events")
+async def reattach_agent_run(request_id: UUID, since: Annotated[int, Query(ge=0)] = 0):
+    run = agent_runs.replay(visitors.owner(), request_id, since)
+    return StreamingResponse(run.stream(since), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
+
+
 @app.post("/api/agent/runs/{request_id}/stop")
-async def stop_agent_run(request_id: UUID):
-    await agent_runs.stop(visitors.owner(), request_id)
-    return {"ok": True}
+async def stop_agent_run(request_id: UUID, pending: bool = False):
+    owner = visitors.owner()
+    allow_pending = pending and (not visitors.enabled() or members.account_of(owner) is not None)
+    status = await agent_runs.stop(owner, request_id, pending=allow_pending)
+    return {"ok": True, "status": status} if pending else {"ok": True}
 
 
 def track(calls: dict[str, dict], event: dict) -> None:
@@ -2027,7 +2040,9 @@ async def get_session(session_id: str):
     sources = [snapshot(source) for i in [root_id, *store.children(root_id)] if (source := find_job(i))] if keep else []
     return {**snapshot(job), "session_id": root_id if keep else session_id, "sources": sources,
             "task": store.get(root_id)["task"] if keep else "",
-            "messages": store.conversation_messages(root_id) if keep else [], "sample": session_id in samples()}
+            "messages": store.conversation_messages(root_id) if keep else [],
+            "active_runs": agent_runs.active_answers(visitors.owner(), root_id) if keep else [],
+            "sample": session_id in samples()}
 
 
 @app.get("/api/samples")
