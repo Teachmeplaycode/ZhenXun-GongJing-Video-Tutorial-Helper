@@ -1041,9 +1041,10 @@ class ActiveVideoTools:
         crop_path = crops_dir / crop_name
 
         if not crop_path.is_file():
-            hd_dir = self.job.root / "detail"
-            hd_dir.mkdir(parents=True, exist_ok=True)
-            src_path = hd_dir / f"zoomsrc-{int(round(t * 1000)):09d}.jpg"
+            # Share the same HD cache path as `pause_at` so pausing then cropping reuses one grab.
+            extra_dir = self.job.root / "extra"
+            extra_dir.mkdir(parents=True, exist_ok=True)
+            src_path = extra_dir / f"{int(round(t * 100)):08d}-hd.jpg"
             got_hd = src_path.is_file() or await self.base.sharp(t, src_path, DETAIL_WIDTH)
             if not got_hd:
                 ok_slots = [s for s in self.job.in_time_order() if s.status == "ok" and self.job.frame_path(s.index).is_file()]
