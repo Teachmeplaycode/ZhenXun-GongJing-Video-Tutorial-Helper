@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
-import { apiUrl, manualReplay, saveStudio, streamAgentRun } from './client'
+import { apiUrl, manualReplay, saveStudio, stopAgentRun, streamAgentRun } from './client'
 
 let seq = 0
 const nextId = () => `m${(seq += 1)}`
+const requestId = () => globalThis.crypto.randomUUID?.()
+  ?? Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('')
 
 // An answer is a sequence of parts in the order they happened, like Claude or Codex:
 //   { kind: 'steps', id, calls: [...], from, to }   consecutive tool calls (`from`/`to`: seconds into the run)
@@ -177,7 +179,8 @@ function createAgentSessions() {
   }
   const stop = (key) => {
     const session = sessions.get(key)
-    session?.answer?.abort()
+    for (const id of session?.answer?.requests || []) void stopAgentRun(id).catch(() => {})
+    session?.answer?.controller.abort()
     session?.replay?.abort()
   }
   const remove = (key) => {
@@ -185,7 +188,12 @@ function createAgentSessions() {
     if (sessions.delete(key)) notify(key)
   }
   const dispose = () => {
-    for (const key of sessions.keys()) remove(key)
+    for (const [key, session] of sessions) {
+      session.answer?.controller.abort()
+      session.replay?.abort()
+      sessions.delete(key)
+      notify(key)
+    }
   }
   return { open, subscribe, update, stop, remove, dispose,
     snapshot: (key, fallback) => sessions.get(key)?.messages ?? fallback,
@@ -197,6 +205,43 @@ export function useAgentChatSessions() {
   const [sessions] = useState(createAgentSessions)
   useEffect(() => sessions.dispose, [sessions])
   return sessions
+}
+
+function beginAnswer(session) {
+  const active = { controller: new AbortController(), requests: new Set() }
+  session.answer = active
+  return active
+}
+
+// Reattach to the existing assistant message instead of creating another turn.
+async function receiveAnswer(active, request, update, { since = 0, resume = false } = {}) {
+  const { controller, requests } = active
+  if (request.request_id) requests.add(request.request_id)
+  let terminal = null
+  let cursor = since
+  try {
+    await streamAgentRun(request, (event) => {
+      if (event.type === 'run.completed' || event.type === 'run.error') terminal = event
+      else update((message) => applyEvent(message, event))
+      if (Number.isInteger(event.seq)) cursor = event.seq + 1
+    }, controller.signal, { since, resume })
+    if (!terminal) {
+      controller.signal.throwIfAborted()
+      throw new Error('与分析服务的连接中断')
+    }
+  } catch (err) {
+    const stopped = controller.signal.aborted || err.name === 'AbortError'
+    if (!terminal && !stopped && request.request_id && err.code === 'stream_disconnected') {
+      return (message) => ({
+        ...message, status: 'error', progress: null, error: '连接中断，已保留当前进度',
+        resume: { request, since: cursor },
+      })
+    }
+    terminal ??= { type: 'run.error', code: stopped ? 'stopped' : 'client', message: stopped ? '已停止' : err.message }
+  } finally {
+    requests.delete(request.request_id)
+  }
+  return (message) => applyEvent(message, terminal)
 }
 
 // Imports can start an answer even while their conversation is out of view.
@@ -221,57 +266,39 @@ export function submitAgentQuestion({
   if (session.answer) return null
   const update = (fn) => agentSessions.update(conversationKey, session, fn)
   const grouped = video?.jobId && (candidates.size > 1 || conversationKey !== video.jobId)
-  const turnId = grouped ? globalThis.crypto.randomUUID?.()
-    ?? Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('') : null
+  const turnId = grouped ? requestId() : null
   const userMsg = { id: nextId(), role: 'user', text: question, command: options.command || null, turnId,
     attachments: selected, images: options.images || [], options: { ...options, frameIndices, attachmentSourceId } }
   const answers = targets.map((source) => ({ ...emptyAnswer(), source: grouped ? source : null, turnId }))
-  const controller = new AbortController()
-  session.answer = controller
+  const active = beginAnswer(session)
   update((list) => [...list, userMsg, ...answers])
   let remaining = targets.length
   return Promise.all(targets.map(async (target, i) => {
-    const apply = (event) => update((list) => list.map((m) => (m.id === answers[i].id ? applyEvent(m, event) : m)))
+    const apply = (fn) => update((list) => list.map((message) => message.id === answers[i].id ? fn(message) : message))
     const isPrimary = target.id === videoId
+    const link = !isPrimary || Boolean(video?.jobId)
     const getsAttachments = target.id === attachmentSourceId
     const available = getsAttachments && frameIndices.length ? selected
       : isPrimary ? frames.filter((f) => f.src && (!f.status || f.status === 'ok')) : []
-    let terminal = null
-    try {
-      await streamAgentRun(
-        {
-          video_id: target.id,
-          ...(turnId ? { session_id: conversationKey, turn_id: turnId, source_order: i } : {}),
-          link: !isPrimary || Boolean(video?.jobId),
-          question,
-          ...(options.command ? { command: options.command } : {}),
-          scope: getsAttachments ? scope : { type: 'all' },
-          web: options.web ?? true,
-          papers: options.papers ?? true,
-          images: getsAttachments ? (options.images || []).map((image) => image.id) : [],
-          frames: available.map(({ index, time }) => ({ index, time })),
-          coverage: isPrimary && coverage ? { ok: coverage.ok, total: coverage.total, missing_ranges: coverage.missing_ranges } : undefined,
-          video: target.title ? { title: target.title, description: target.description || '' } : undefined,
-        },
-        (event) => {
-          if (event.type === 'run.completed' || event.type === 'run.error') terminal = event
-          else apply(event)
-        },
-        controller.signal,
-      )
-      if (!terminal) {
-        controller.signal.throwIfAborted()
-        throw new Error('与分析服务的连接中断')
-      }
-    } catch (err) {
-      const stopped = err.name === 'AbortError' || controller.signal.aborted
-      terminal ??= { type: 'run.error', code: stopped ? 'stopped' : 'client', message: stopped ? '已停止' : err.message }
+    const request = {
+      video_id: target.id,
+      ...(link ? { request_id: requestId() } : {}),
+      ...(turnId ? { session_id: conversationKey, turn_id: turnId, source_order: i } : {}),
+      link,
+      question,
+      ...(options.command ? { command: options.command } : {}),
+      scope: getsAttachments ? scope : { type: 'all' },
+      web: options.web ?? true,
+      papers: options.papers ?? true,
+      images: getsAttachments ? (options.images || []).map((image) => image.id) : [],
+      frames: available.map(({ index, time }) => ({ index, time })),
+      coverage: isPrimary && coverage ? { ok: coverage.ok, total: coverage.total, missing_ranges: coverage.missing_ranges } : undefined,
+      video: target.title ? { title: target.title, description: target.description || '' } : undefined,
     }
-    // The backend writes the final row while closing the stream. Accept another
-    // question only after every source's answer has finished that request.
+    const finish = await receiveAnswer(active, request, apply)
     remaining -= 1
     if (!remaining) session.answer = null
-    apply(terminal)
+    apply(finish)
   }))
 }
 
@@ -288,17 +315,28 @@ export function useAgentChat({ agentSessions, conversationKey, videoId, frames, 
     agentSessions, conversationKey, videoId, frames, coverage, video, initialMessages, sources, question, selected, options, onlySource,
   }), [agentSessions, conversationKey, videoId, frames, coverage, video, initialMessages, sources])
 
-  // Ask the question behind an answer again, with the same attachments and switches.
   const regenerate = useCallback((answerId) => {
     const i = messages.findIndex((m) => m.id === answerId)
     if (i < 0) return
+    const answer = messages[i]
+    if (answer.resume) {
+      const session = open()
+      if (session.answer) return
+      const active = beginAnswer(session)
+      const apply = (fn) => update(session, (list) => list.map((m) => m.id === answerId ? fn(m) : m))
+      apply((message) => ({ ...message, status: 'running', error: null, resume: null }))
+      return receiveAnswer(active, answer.resume.request, apply, { since: answer.resume.since, resume: true }).then((finish) => {
+        session.answer = null
+        apply(finish)
+      })
+    }
     const question = messages.slice(0, i).reverse().find((m) => m.role === 'user')
     if (!question) return
-    const sourceId = messages[i].source?.id || question.options?.attachmentSourceId
-    send(question.text, question.attachments || [], {
+    const sourceId = answer.source?.id || question.options?.attachmentSourceId
+    return send(question.text, question.attachments || [], {
       ...question.options, ...(question.command ? { command: question.command } : {}),
     }, sourceId)
-  }, [messages, send])
+  }, [messages, open, send, update])
 
   const stop = useCallback(() => agentSessions.stop(conversationKey), [agentSessions, conversationKey])
   const cancelReplay = useCallback(() => agentSessions.cancelReplay(conversationKey), [agentSessions, conversationKey])

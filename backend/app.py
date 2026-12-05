@@ -11,13 +11,16 @@ import time
 import uuid
 from collections.abc import Awaitable
 from contextlib import aclosing, asynccontextmanager
+from hashlib import sha256
 from pathlib import Path
+from typing import Annotated
 from urllib.parse import quote
+from uuid import UUID
 
 import httpx
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -30,6 +33,7 @@ from modules.notes.router import NotesService
 from modules.agent import browser, locate, run_agent, web as agent_web
 from modules.agent.commands import CommandKey, compose_question
 from modules.agent.evidence import with_evidence
+from modules.agent.recovery import AgentRuns
 from modules.agent.tools import AgentTools, TRACE_NAMES
 from modules.export.api import create_router as create_export_router
 from modules.frames import FrameJob, cuts
@@ -86,6 +90,7 @@ async def lifespan(_: FastAPI):
     if archive.root() is not None:  # databases and secrets into the bucket, daily (modules/backup.py)
         tasks.add(asyncio.create_task(backup.daily(DATA_ROOT)))
     yield
+    await agent_runs.shutdown()
     for task in tasks:
         task.cancel()
     await registry.aclose()
@@ -153,6 +158,7 @@ class LinkRequest(BaseModel):
 
 
 class AgentRequest(BaseModel):
+    request_id: UUID | None = None  # opt in to detached, replayable answering
     video_id: str  # a link job id
     question: str  # only words the person entered; the selected task is separate
     command: CommandKey | None = None
@@ -469,7 +475,8 @@ def sse(event: dict) -> str:
 
 VERSION = os.environ.get("APP_VERSION", "dev")  # the commit the image was built from (deploy/linyi/Dockerfile)
 INSIDE = {"127.0.0.1", "::1"}  # the container itself
-answering: set[str] = set()  # answers being streamed right now (run ids), for /api/internal/busy
+answering: set[str] = set()  # answers still running (run ids), for /api/internal/busy
+agent_runs = AgentRuns()
 answering_sessions: dict[str, str] = {}  # run id → saved conversation while its answer is live
 
 
@@ -1664,17 +1671,17 @@ app.include_router(antifraud_router(lambda job_id: get_job(job_id), lambda: get_
 
 
 @app.post("/api/agent/runs")
-async def agent_run(body: AgentRequest):
+async def agent_run(body: AgentRequest, since: Annotated[int, Query(ge=0)] = 0, resume: bool = False):
     """SSE stream of one answer: progress / tool_call.* / assistant.message.delta / run.completed | run.error."""
     run_id = uuid.uuid4().hex[:12]
     question = compose_question(body.command, body.question)
 
-    async def stream():
+    async def events():
         answering.add(run_id)
         try:
             async with aclosing(answer()) as inner:
                 async for chunk in inner:
-                    yield chunk
+                    yield {"run_id": run_id, **chunk}
         finally:
             answering.discard(run_id)
             answering_sessions.pop(run_id, None)
@@ -1682,7 +1689,7 @@ async def agent_run(body: AgentRequest):
     async def answer():
         job = find_job(body.video_id)
         if job is None:
-            yield sse({"type": "run.error", "run_id": run_id, "code": "job_not_found", "message": "这个会话已被删除，请重新解析链接"})
+            yield {"type": "run.error", "code": "job_not_found", "message": "这个会话已被删除，请重新解析链接"}
             return
         session_id = job.id
         grouped = bool(body.session_id or body.turn_id)
@@ -1690,24 +1697,24 @@ async def agent_run(body: AgentRequest):
             root = find_job(body.session_id) if body.session_id else None
             root_id = store.conversation_id(root.id) if root else None
             if not root_id or not body.turn_id or store.conversation_id(job.id) != root_id or not find_job(root_id):
-                yield sse({"type": "run.error", "run_id": run_id, "code": "session_mismatch",
-                           "message": "该视频不属于当前会话，请重新打开会话"})
+                yield {"type": "run.error", "code": "session_mismatch",
+                       "message": "该视频不属于当前会话，请重新打开会话"}
                 return
             session_id = root_id
         answering_sessions[run_id] = session_id
         if body.images and not vision_enabled():
-            yield sse({"type": "run.error", "run_id": run_id, "code": "vision_off",
-                       "message": "仅文字模式无法分析截图，请在设置中启用视觉模型"})
+            yield {"type": "run.error", "code": "vision_off",
+                   "message": "仅文字模式无法分析截图，请在设置中启用视觉模型"}
             return
         try:
             member_service.charge("questions")
         except HTTPException as exc:  # signed out, or today's questions used up
-            yield sse({"type": "run.error", "run_id": run_id, **exc.detail})
+            yield {"type": "run.error", **exc.detail}
             return
         try:
             client = get_llm()
         except LLMError as err:
-            yield sse({"type": "run.error", "run_id": run_id, **err.as_dict()})
+            yield {"type": "run.error", **err.as_dict()}
             return
         frames = body.scope.get("frames") if body.scope.get("type") == "frames" else None
         keep = mine(session_id)  # someone else's sample: answered, but nothing is written into it
@@ -1727,7 +1734,7 @@ async def agent_run(body: AgentRequest):
                 store.add_message(session_id, "user", body.question, data=user)
         # The answer is saved as its text plus its events in order, consecutive text deltas merged,
         # so the UI can replay where text fell between tool calls. `t` is seconds since the question.
-        # A disconnect (the user pressed stop) saves what arrived so far.
+        # Explicit stop, or a legacy stream disconnect, saves what arrived so far.
         text, events, status = [], [], "stopped"
         started = time.perf_counter()
         calls: dict[str, dict] = {}  # call_id → {name, start, ok, count, ms}
@@ -1757,12 +1764,12 @@ async def agent_run(body: AgentRequest):
                             status = "done" if event["type"] == "run.completed" else "error"
                             final = event
                         track(calls, event)
-                    yield sse({"run_id": run_id, **event})
+                    yield event
         except Exception as exc:
             log.error("answer", exc, run_id=run_id, job_id=job.id)
             status, final = "error", {"code": "internal", "message": str(exc)[:200]}
             events.append({"type": "run.error", "code": "internal", "message": "后端出错了，详情见日志"})
-            yield sse({"run_id": run_id, **events[-1]})
+            yield events[-1]
         finally:
             if status == "stopped":
                 events.append({"type": "run.error", "code": "stopped", "message": "已停止"})
@@ -1786,7 +1793,27 @@ async def agent_run(body: AgentRequest):
                       tools=[{k: c[k] for k in ("name", "ms", "ok", "count")} for c in calls.values()
                              if "ms" in c and (c["name"] == "vision.describe" or not c["name"].startswith("vision."))])
 
-    return StreamingResponse(stream(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
+    async def legacy_stream():
+        async with aclosing(events()) as stream:
+            async for event in stream:
+                yield sse(event)
+
+    if body.request_id is None:
+        if resume or since:
+            raise HTTPException(422, "恢复分析需要提供 request_id")
+        content = legacy_stream()
+    else:
+        data = body.model_dump(mode="json", exclude={"request_id"})
+        signature = sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+        run = agent_runs.attach(visitors.owner(), body.request_id, signature, run_id, events, cursor=since, resume=resume)
+        content = run.stream(since)
+    return StreamingResponse(content, media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
+
+
+@app.post("/api/agent/runs/{request_id}/stop")
+async def stop_agent_run(request_id: UUID):
+    await agent_runs.stop(visitors.owner(), request_id)
+    return {"ok": True}
 
 
 def track(calls: dict[str, dict], event: dict) -> None:

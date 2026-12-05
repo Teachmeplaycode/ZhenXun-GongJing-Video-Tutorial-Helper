@@ -556,28 +556,33 @@ export default function App() {
     return importControllerRef.current.signal
   }
 
-  const watchSource = (id, job, { onVisibleEvent, includeScreentext = true, waitForSpeech = false, waitForText = false } = {}) => {
+  const watchSource = (id, job, {
+    onVisibleEvent, includeScreentext = true, waitForSpeech = pendingEvidence(job.transcript),
+    waitForText = pendingEvidence(visibleScreentext(job.screentext, includeScreentext)),
+  } = {}) => {
     const jobId = job.job_id
     const current = watchingSources.current.get(jobId)
     if (current) return current
     const signal = importSignal()
     const patch = (value) => updateSourceRow(id, (item) => item.id === jobId, value)
     let framesDone = !job.running
+    const incomplete = () => !framesDone || waitForSpeech || waitForText
     const watch = async () => {
       try {
         await streamLinkJob(jobId, job.seq || 0, (event) => {
           if (signal.aborted || (event.type === 'screentext' && !visibleScreentext(event, includeScreentext))) return
+          if (event.type === 'started' || event.type === 'slots') framesDone = false
           if (event.type === 'done') framesDone = true
-          if (event.type === 'transcript' && !pendingEvidence(event)) waitForSpeech = false
-          if (event.type === 'screentext' && !pendingEvidence(event)) waitForText = false
+          if (event.type === 'transcript') waitForSpeech = pendingEvidence(event)
+          if (event.type === 'screentext') waitForText = pendingEvidence(event)
           patch((item) => {
             const change = importProgressPatch(item, event)
             return pendingEvidence(change.transcript) || pendingEvidence(change.screentext)
               ? { ...change, detail: '' } : change
           })
           onVisibleEvent?.(event)
-        }, signal)
-        if (!framesDone || waitForSpeech || waitForText) throw new Error('与解析服务的连接中断，请恢复解析')
+        }, signal, { incomplete })
+        if (incomplete()) throw new Error('与解析服务的连接中断，请恢复解析')
         if (!signal.aborted) patch({ status: 'done', detail: '', error: '' })
       } catch (err) {
         if (!signal.aborted) patch({ status: 'failed', error: err.message })

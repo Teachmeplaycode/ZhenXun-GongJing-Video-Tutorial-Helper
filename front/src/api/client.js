@@ -43,43 +43,124 @@ export function uploadVideo(file, { task = '', sampling = null, onProgress, sign
   })
 }
 
-/**
- * Start an agent run and stream §9.2 events to onEvent.
- * Event shape: { type, run_id, call_id?, ...payload }
- */
-export async function streamAgentRun(request, onEvent, signal) {
-  // Link jobs keep their frames on the backend, so they always use the real model there.
-  if (!API_BASE && !request.link) return mockAgentRun(request, onEvent, signal)
+const RECONNECT_DELAYS = [150, 450, 1200]
+const TEMPORARY_STREAM_STATUS = new Set([408, 502, 503, 504])
+const disconnected = (message) => Object.assign(new Error(message), { code: 'stream_disconnected' })
+
+function reconnectAfter(delay, signal) {
+  signal?.throwIfAborted()
+  return new Promise((resolve, reject) => {
+    const abort = () => {
+      clearTimeout(timer)
+      reject(signal.reason)
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', abort)
+      resolve()
+    }, delay)
+    signal?.addEventListener('abort', abort, { once: true })
+  })
+}
+
+async function fetchEventStream(url, options, onEvent, interrupted, httpError) {
   let response
   try {
-    response = await fetch(`${API_BASE || ''}/api/agent/runs`, {
+    response = await fetch(url, options)
+  } catch (err) {
+    if (err.name === 'AbortError') throw err
+    options.signal?.throwIfAborted()
+    throw interrupted()
+  }
+  if (!response.ok) {
+    const body = await response.json().catch(() => null)
+    const code = errorCode(body)
+    if (!code && TEMPORARY_STREAM_STATUS.has(response.status)) throw interrupted()
+    throw Object.assign(new Error(errorText(body) || httpError(response.status)), { code, status: response.status })
+  }
+  if (!response.body) throw interrupted()
+  await readEventStream(response, onEvent, interrupted)
+}
+
+async function followEventStream(connect, since, onEvent, signal, { interrupted, terminal, incomplete }) {
+  let cursor = since
+  let numbered = false
+  let finished = false
+  const apply = (event) => {
+    const sequenced = Number.isInteger(event.seq) && event.seq >= 0
+    if (sequenced && event.seq < cursor) return
+    onEvent(event)
+    if (sequenced) {
+      numbered = true
+      cursor = event.seq + 1
+    }
+    if (terminal?.(event)) finished = true
+  }
+  for (let attempt = 0; ; attempt += 1) {
+    signal?.throwIfAborted()
+    try {
+      await connect(cursor, apply)
+      if (numbered && !finished && (terminal || incomplete?.())) throw interrupted()
+      return
+    } catch (err) {
+      signal?.throwIfAborted()
+      if (err.code !== 'stream_disconnected') throw err
+      if (finished) return
+      if (attempt === RECONNECT_DELAYS.length) throw err
+      await reconnectAfter(RECONNECT_DELAYS[attempt], signal)
+    }
+  }
+}
+
+/**
+ * Start an agent run and stream its events. A request ID lets an interrupted stream reattach
+ * to its original run without beginning a second answer.
+ */
+export async function streamAgentRun(request, onEvent, signal, { since = 0, resume = false } = {}) {
+  if (!API_BASE && !request.link) return mockAgentRun(request, onEvent, signal)
+  const endpoint = `${API_BASE || ''}/api/agent/runs`
+  const interrupted = () => disconnected('与分析服务的连接中断')
+  const connect = (cursor, receive) => {
+    const query = resume || cursor > 0 ? `?since=${cursor}&resume=true` : ''
+    return fetchEventStream(endpoint + query, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
       body: JSON.stringify(request),
       signal,
-    })
-  } catch (err) {
-    if (err.name === 'AbortError') throw err
-    throw new Error('无法连接分析服务，请确认后端已启动')
+    }, receive, interrupted, (status) => `分析服务请求失败（HTTP ${status}）`)
   }
-  if (!response.ok || !response.body) throw new Error(`分析服务请求失败（HTTP ${response.status}）`)
-  await readEventStream(response, onEvent)
+  if (!request.request_id) return connect(0, onEvent)
+  const terminal = (event) => event.type === 'run.completed' || event.type === 'run.error'
+  await followEventStream(connect, since, onEvent, signal, { interrupted, terminal })
 }
 
-export async function readEventStream(response, onEvent) {
+export const stopAgentRun = (requestId, { signal } = {}) => (
+  linkRequest(`/api/agent/runs/${encodeURIComponent(requestId)}/stop`, { method: 'POST', signal })
+)
+
+export async function readEventStream(response, onEvent, interrupted) {
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
   let buffer = ''
-  for (;;) {
-    const { value, done } = await reader.read()
-    if (done) break
-    buffer += value
-    let sep
-    while ((sep = buffer.indexOf('\n\n')) >= 0) {
-      const chunk = buffer.slice(0, sep)
-      buffer = buffer.slice(sep + 2)
-      const data = chunk.split('\n').filter((l) => l.startsWith('data:')).map((l) => l.slice(5).trimStart()).join('\n')
-      if (data) onEvent(JSON.parse(data))
+  try {
+    for (;;) {
+      const { value, done } = await reader.read().catch((err) => {
+        if (interrupted && err.name !== 'AbortError') throw interrupted()
+        throw err
+      })
+      if (done) break
+      buffer += value
+      let sep
+      while ((sep = buffer.indexOf('\n\n')) >= 0) {
+        const chunk = buffer.slice(0, sep)
+        buffer = buffer.slice(sep + 2)
+        const data = chunk.split('\n').filter((l) => l.startsWith('data:')).map((l) => l.slice(5).trimStart()).join('\n')
+        if (data) onEvent(JSON.parse(data))
+      }
     }
+  } catch (err) {
+    void reader.cancel().catch(() => {})
+    throw err
+  } finally {
+    reader.releaseLock()
   }
 }
 
@@ -309,17 +390,12 @@ export const linkFrameUrl = (jobId, index) => `${LINK_BASE}/api/link-jobs/${jobI
 /** A step card's picture: its own sharper one when the cards were made with it, else the nearest keyframe. */
 export const stepShotUrl = (jobId, step) => (step.shot ? `${LINK_BASE}/api/link-jobs/${jobId}/steps/${step.n}.jpg` : linkFrameUrl(jobId, step.frame))
 
-/** Follow a job's events (frame / missing / status / done) from `since` until its run is done. */
-export async function streamLinkJob(jobId, since, onEvent, signal) {
-  let response
-  try {
-    response = await fetch(`${LINK_BASE}/api/link-jobs/${jobId}/events?since=${since}`, { headers: { Accept: 'text/event-stream' }, signal })
-  } catch (err) {
-    if (err.name === 'AbortError') throw err
-    throw new Error('与解析服务的连接中断')
-  }
-  if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`)
-  await readEventStream(response, onEvent)
+/** Follow the same media job from its next unread event after a temporary disconnect. */
+export async function streamLinkJob(jobId, since, onEvent, signal, { incomplete } = {}) {
+  const interrupted = () => disconnected('与解析服务的连接中断，请恢复解析')
+  const connect = (cursor, receive) => fetchEventStream(`${LINK_BASE}/api/link-jobs/${jobId}/events?since=${cursor}`,
+    { headers: { Accept: 'text/event-stream' }, signal }, receive, interrupted, (status) => `HTTP ${status}`)
+  await followEventStream(connect, since, onEvent, signal, { interrupted, incomplete })
 }
 
 // ---- Saved conversations (with one or more video jobs; kept in SQLite) -------------------

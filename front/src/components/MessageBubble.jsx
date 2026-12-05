@@ -89,6 +89,7 @@ function Sources({ sources, compact }) {
 function Footer({ message, onRegenerate }) {
   const [copied, setCopied] = useState(false)
   const done = message.completed
+  const retryLabel = message.resume ? '续接回答' : '重新回答'
   // The same count the step groups show (model rounds aren't listed as steps).
   const steps = message.parts.reduce((n, p) => n + (p.kind === 'steps' ? p.calls.filter(isVisibleStep).length : 0), 0)
   const copy = async () => {
@@ -114,7 +115,10 @@ function Footer({ message, onRegenerate }) {
           </button>
         ) : null}
         {onRegenerate ? (
-          <button type="button" className="icon-btn" onClick={onRegenerate} title="重新回答" aria-label="重新回答"><IconRefresh size={14} /></button>
+          <button type="button" className={message.resume ? 'link-btn' : 'icon-btn'}
+            onClick={onRegenerate} title={retryLabel} aria-label={retryLabel}>
+            <IconRefresh size={14} />{message.resume ? retryLabel : null}
+          </button>
         ) : null}
       </span>
     </div>
@@ -153,7 +157,7 @@ function ManualReplay({ message, onTime, onStop }) {
 }
 
 // onTime(seconds): a time in the answer was clicked; duration bounds which times count.
-// onRegenerate: ask the same question again (null while another answer is running).
+// onRegenerate: reconnect an interrupted answer or ask again.
 export default function MessageBubble({ message, onStop, onTime = null, duration = null, onRegenerate = null, pictures = false, renderStudio = null, compactSources = false }) {
   if (message.role === 'user') {
     const command = commandFor(message.command || message.options?.command)

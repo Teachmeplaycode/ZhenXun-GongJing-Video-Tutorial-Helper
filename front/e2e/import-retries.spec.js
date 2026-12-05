@@ -152,3 +152,69 @@ test('a retry stream cut off before completion can reconnect without resubmittin
   await expect(source.getByRole('alert')).toHaveCount(0)
   expect(attempts).toBe(1)
 })
+
+test('two tabs resume each active import from its last frame after a stream disconnect', async ({ page, context }) => {
+  const api = new MockApi(page)
+  api.frames = 2
+  api.publicDemo = true
+  api.member = { name: '并发测试账号', plan: 'owner', label: '管理员', questions: { used: 0, limit: null },
+    imports: { used: 0, limit: null } }
+  await api.install()
+  const tabs = await Promise.all([page, context.newPage()])
+  const titles = ['第一个解析任务', '第二个解析任务']
+
+  await Promise.all(tabs.map(async (tab, index) => {
+    const id = `tab-job-${index}`
+    const url = `https://www.bilibili.com/video/BV1TEST0000${index + 1}`
+    const v = video({ canonical_url: url, title: titles[index] })
+    await tab.addInitScript(({ id, snapshot, events }) => {
+      localStorage.setItem('zhenxun.guide.v1', '1')
+      const original = window.fetch.bind(window)
+      const encode = (rows) => new TextEncoder().encode(rows.map(row => `data: ${JSON.stringify(row)}\n\n`).join(''))
+      const trace = { imports: [], cursors: [], retries: 0 }
+      window.importReconnectTrace = trace
+      window.fetch = (input, options) => {
+        const url = new URL(typeof input === 'string' ? input : input.url, location.href)
+        if (url.pathname === '/api/link-jobs' && options?.method === 'POST') {
+          trace.imports.push(JSON.parse(options.body).url)
+          return Promise.resolve(Response.json(snapshot))
+        }
+        if (url.pathname === `/api/link-jobs/${id}/retry`) trace.retries += 1
+        if (url.pathname === `/api/link-jobs/${id}/events`) {
+          const since = Number(url.searchParams.get('since'))
+          trace.cursors.push(since)
+          const body = new ReadableStream({
+            start(controller) {
+              if (trace.cursors.length === 1) {
+                controller.enqueue(encode(events.slice(0, 2)))
+                window.disconnectImport = () => controller.error(new TypeError('Load failed'))
+              } else {
+                controller.enqueue(encode(events.filter(event => event.seq >= since)))
+                controller.close()
+              }
+            },
+          })
+          return Promise.resolve(new Response(body, { headers: { 'Content-Type': 'text/event-stream' } }))
+        }
+        return original(input, options)
+      }
+    }, { id, snapshot: api.snapshot(id, { v }), events: api.jobEvents(v) })
+    await tab.goto('/')
+    await tab.locator('#import-question').fill(url)
+    await tab.locator('.import-control__submit').click()
+    await expect(row(tab, titles[index])).toContainText('画面 1/2')
+  }))
+
+  await Promise.all(tabs.map(tab => tab.evaluate(() => window.disconnectImport())))
+  await Promise.all(tabs.map(async (tab, index) => {
+    const source = row(tab, titles[index])
+    await expect(source).toContainText('解析完成')
+    await expect(source).toContainText('画面 2/2 · 语音 12 句')
+    await expect(source.getByRole('alert')).toHaveCount(0)
+    expect(await tab.evaluate(() => window.importReconnectTrace)).toEqual({
+      imports: [`https://www.bilibili.com/video/BV1TEST0000${index + 1}`],
+      cursors: [0, 2],
+      retries: 0,
+    })
+  }))
+})
