@@ -1,0 +1,25 @@
+# #121 专业软件评测集，共 24 条。分组见 manifest.json。
+https://www.bilibili.com/video/BV1Y19JYpESj/ #B3D1  # Blender 不展UV也能上材质
+https://www.bilibili.com/video/BV12vxzekEgT/ #B3D2  # Blender 从0到渲染出图完整流程
+https://www.bilibili.com/video/BV1xQ32zWEM8/ #B3D3  # Blender 几何节点 粘稠流体下垂
+https://www.bilibili.com/video/BV1cZ421s78Q/ #C4D1  # C4D 纹理酒瓶建模
+https://www.bilibili.com/video/BV1x7DHYBE3s/?p=10 #C403  # C4D FFD、爆炸、倒角、收缩包裹
+https://www.bilibili.com/video/BV1SnqaYuEpZ/ #MAY1  # Maya 卡通角色建模
+https://www.bilibili.com/video/BV1Lj421d7tJ/ #CAD1  # AutoCAD 图块创建、插入、块属性
+https://www.bilibili.com/video/BV16oPCetEoD/ #CAD2  # AutoCAD 塑料凳绘制建模
+https://www.bilibili.com/video/BV1xFSLBGEvV/ #CA01  # AutoCAD 吊钩绘制与尺寸标注
+https://www.bilibili.com/video/BV1W7421f7RK/ #SW1  # SolidWorks 十分钟零基础入门
+https://www.bilibili.com/video/BV1Wm421N7kV/ #SW2  # SolidWorks 齿轮建模
+https://www.bilibili.com/video/BV1ZH4y177iB/ #RVT1  # Revit 幕墙的基本创建
+https://www.bilibili.com/video/BV1k9XNYdEVj/ #PS1  # Photoshop 抠图
+https://www.bilibili.com/video/BV1rz421Q7hQ/ #AI1  # Illustrator 纸杯扇面刀版
+https://www.bilibili.com/video/BV1tqNfenEan/ #PR1  # Premiere 10分钟学会
+https://www.bilibili.com/video/BV1poCPYYEDR/ #AE1  # After Effects 漫剪拉镜转场
+https://www.bilibili.com/video/BV1g2421c7h2/ #DV1  # 达芬奇 电影感核心节点
+https://www.bilibili.com/video/BV1ArSoBxEGs/ #VSC1  # VS Code 安装配置 Python/C/C++
+https://www.bilibili.com/video/BV1Q2zSYAEKE/ #GIT2  # git 分支操作
+https://www.bilibili.com/video/BV1ax421U7eZ/ #CL02  # Git 处理合并冲突
+https://www.bilibili.com/video/BV1Stwfe1E7s/ #CL03  # uv 项目管理
+https://www.bilibili.com/video/BV13h6mYbEmy/ #CL04  # Docker Desktop 入门实战
+https://www.bilibili.com/video/BV1g59HYHE9U/ #UE1  # UE5 15分钟全流程制作游戏
+https://www.bilibili.com/video/BV1ncBbYnEDh/ #UNI1  # Unity TileMap 完全解析

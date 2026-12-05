@@ -1,0 +1,25 @@
+id,category,set,duration,steps,kind,reach,in_order,quoted,marked,missing,order,param,review,seconds
+B3D1,3D 建模渲染,core,711.0,38,operation,0.88,1,0,0,0,1,4,done,196
+B3D2,3D 建模渲染,core,693.0,45,operation,0.99,1,30,24,0,0,6,done,263
+B3D3,3D 建模渲染,core,810.0,56,operation,0.99,1,0,0,0,0,10,done,314
+C4D1,3D 建模渲染,core,1056.0,96,operation,0.99,1,49,6,1,0,7,done,307
+C403,3D 建模渲染,core,292.0,23,operation,0.95,1,16,9,1,0,4,done,88
+MAY1,3D 建模渲染,supplementary,1535.0,47,operation,0.98,1,3,0,1,0,9,done,250
+CAD1,CAD / 工程制图,core,754.0,47,operation,0.97,1,32,21,0,0,10,done,280
+CAD2,CAD / 工程制图,core,464.0,58,operation,0.97,1,43,0,0,0,10,done,150
+CA01,CAD / 工程制图,supplementary,2246.0,70,operation,0.99,1,33,3,0,0,10,done,292
+SW1,CAD / 工程制图,core,765.0,35,operation,0.96,1,17,2,0,0,10,done,224
+SW2,CAD / 工程制图,core,622.0,40,operation,0.96,1,31,10,4,1,5,done,164
+RVT1,CAD / 工程制图,core,1098.0,29,operation,0.93,1,22,7,2,1,6,done,184
+PS1,设计 / 视频后期,supplementary,1000.0,74,operation,0.98,1,50,3,1,1,8,done,263
+AI1,设计 / 视频后期,core,1019.0,27,operation,0.94,1,12,0,1,0,9,done,92
+PR1,设计 / 视频后期,core,746.0,85,operation,0.94,1,34,3,3,1,6,done,176
+AE1,设计 / 视频后期,core,721.0,43,operation,0.97,1,0,0,2,1,4,done,116
+DV1,设计 / 视频后期,core,625.0,38,operation,0.9,1,24,0,0,0,10,done,73
+VSC1,编程 / 开发工具,core,808.0,51,operation,0.98,1,28,1,2,3,5,done,141
+GIT2,编程 / 开发工具,core,760.0,25,operation,0.95,1,24,4,1,1,3,done,145
+CL02,编程 / 开发工具,supplementary,691.0,25,operation,0.85,1,18,8,0,1,4,done,126
+CL03,编程 / 开发工具,core,561.0,19,operation,0.95,1,16,6,0,0,8,done,110
+CL04,编程 / 开发工具,core,723.0,53,operation,0.96,1,45,4,1,0,6,done,144
+UE1,编程 / 开发工具,supplementary,907.0,69,operation,0.99,1,20,8,1,0,8,done,157
+UNI1,编程 / 开发工具,core,1024.0,42,operation,0.96,1,26,1,1,0,8,done,172
