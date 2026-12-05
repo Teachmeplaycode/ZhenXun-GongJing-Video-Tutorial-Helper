@@ -1,4 +1,4 @@
-import { onMounted, onUnmounted, watch } from 'vue'
+import { onMounted, onUnmounted, shallowRef, watch } from 'vue'
 import { importStudyFile } from './services/importers/fileImporter'
 import { attachOcrVisuals } from './services/importers/ocrVisuals'
 import { annotatedAnswerMarker, hasAnnotatedSections, specializedPromptType } from './services/parser/annotatedQuestions'
@@ -17,6 +17,14 @@ const QUESTION_SECTION = /^(?:#{1,6}\s*)?(?:(?:[一二三四五六七八九十]+
 const QUESTION_PROMPT = /[?？]|_{2,}|[（(]\s*[)）]|^(?:请(?:问|回答|说明|写出)|简述|阐述|解释|举例|列举|分析|比较|选择|判断|填入|写出|指出|翻译|试论|论述|根据.*回答|(?:what|which|who|why|when|where|how|describe|explain|identify|compare|list|calculate|prove|solve)\b)/i
 type ReviewStore = ReturnType<typeof useReviewStore>
 type StudyView = (typeof STUDY_VIEWS)[number]
+
+export type QuizPreferences = { sources: string[]; types: string[]; model: string; count: string }
+
+export type QuizSettings = {
+  preferences: QuizPreferences
+  sourceOptions: { id: string; title: string }[]
+  models: { id: string; label: string; model: string; configured: boolean }[]
+}
 
 function currentMaterial(set: StudySet | null) {
   if (!set) return null
@@ -109,9 +117,24 @@ export function useFrameSeekBridge(store: ReviewStore) {
   let disposed = false
   let queue = Promise.resolve()
   const controller = new AbortController()
+  const quizSettings = shallowRef<QuizSettings | null>(null)
 
   const send = (message: Record<string, unknown>) => {
     if (embedded && !disposed) window.parent.postMessage({ channel: CHANNEL, ...message }, window.location.origin)
+  }
+
+  const finishQuizSettings = (preferences?: QuizPreferences) => {
+    if (!quizSettings.value) return
+    const result = preferences && { ...preferences, sources: [...preferences.sources], types: [...preferences.types] }
+    quizSettings.value = null
+    delete document.documentElement.dataset.frameseekQuizSettings
+    store.settingsOpen = false
+    send({ type: 'quiz-settings-result', ...(result ? { preferences: result } : {}) })
+  }
+
+  const closeQuizSettings = () => finishQuizSettings()
+  const notifyQuizModelSettingsSaved = () => {
+    if (quizSettings.value) send({ type: 'quiz-model-settings-saved' })
   }
 
   const readMaterial = async (requestId: string, file: unknown) => {
@@ -134,6 +157,27 @@ export function useFrameSeekBridge(store: ReviewStore) {
     const message = event.data
     if (message.type === 'theme') {
       if (message.theme === 'light' || message.theme === 'dark') document.documentElement.dataset.frameseekTheme = message.theme
+      return
+    }
+    if (message.type === 'open-quiz-settings') {
+      const { preferences, sourceOptions, models } = message
+      if (!Array.isArray(preferences?.sources) || !Array.isArray(preferences.types) || typeof preferences.model !== 'string'
+        || typeof preferences.count !== 'string' || !Array.isArray(sourceOptions) || !Array.isArray(models)) return
+      quizSettings.value = { preferences, sourceOptions, models }
+      document.documentElement.dataset.frameseekQuizSettings = ''
+      store.openSettings('study')
+      send({ type: 'quiz-settings-opened' })
+      return
+    }
+    if (message.type === 'update-quiz-settings' && quizSettings.value) {
+      const { sourceOptions, models } = message
+      if (Array.isArray(sourceOptions) && Array.isArray(models)) {
+        quizSettings.value = { ...quizSettings.value, sourceOptions, models }
+      }
+      return
+    }
+    if (message.type === 'close-quiz-settings') {
+      closeQuizSettings()
       return
     }
     const requestId = typeof message.requestId === 'string' && message.requestId.length <= 128 ? message.requestId : ''
@@ -181,6 +225,10 @@ export function useFrameSeekBridge(store: ReviewStore) {
     if (ready) send({ type: 'material', material: currentMaterial(set) })
   })
 
+  watch(() => store.settingsOpen, (open) => {
+    if (!open) closeQuizSettings()
+  }, { flush: 'sync' })
+
   onMounted(async () => {
     try {
       await store.init()
@@ -197,8 +245,15 @@ export function useFrameSeekBridge(store: ReviewStore) {
   onUnmounted(() => {
     disposed = true
     controller.abort()
+    if (quizSettings.value) delete document.documentElement.dataset.frameseekQuizSettings
     window.removeEventListener('message', receive)
   })
 
-  return { requestPractice: () => send({ type: 'open-practice' }) }
+  return {
+    requestPractice: () => send({ type: 'open-practice' }),
+    quizSettings,
+    applyQuizSettings: (preferences: QuizPreferences) => finishQuizSettings(preferences),
+    closeQuizSettings,
+    notifyQuizModelSettingsSaved,
+  }
 }

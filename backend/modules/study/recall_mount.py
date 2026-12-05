@@ -10,6 +10,12 @@ from starlette.responses import JSONResponse
 from .. import local_config, visitors
 
 
+def configure_runtime(data_root: Path) -> None:
+    storage = (data_root / "recall").resolve()
+    if storage.drive.upper() != "C:":
+        os.environ.setdefault("REVIEW_RUNTIME_ROOT", str(storage))
+
+
 def recall_app(data_root: Path):
     """Mount under /api/study/recall; load optional Recall dependencies on demand."""
     application = None
@@ -27,9 +33,7 @@ def recall_app(data_root: Path):
             if application is None:
                 if any(find_spec(module) is None for module in ("PIL", "fitz")):
                     raise HTTPException(503, "请在 backend 安装学习组件：uv sync --extra study")
-                storage = (data_root / "recall").resolve()
-                if storage.drive.upper() != "C:":
-                    os.environ.setdefault("REVIEW_RUNTIME_ROOT", str(storage))
+                configure_runtime(data_root)
                 from .recall.main import app
 
                 application = app

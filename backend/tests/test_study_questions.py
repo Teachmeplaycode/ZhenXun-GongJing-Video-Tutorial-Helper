@@ -7,6 +7,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from modules.frames import FrameJob
+from modules.llm import LLMError
 from modules.study import router
 from modules.transcript import Transcript
 from modules.transcript.asr import Segment
@@ -33,12 +34,16 @@ class FakeModel:
     def __init__(self, response):
         self.response = response
         self.calls = []
+        self.closed = False
 
     async def stream(self, prompt, _usage, *, max_tokens):
         self.calls.append((prompt, max_tokens))
         response = json.dumps(self.response, ensure_ascii=False)
         yield response[:50]
         yield response[50:]
+
+    async def aclose(self):
+        self.closed = True
 
 
 @pytest.fixture
@@ -233,3 +238,174 @@ def test_search_errors_are_actionable_and_fall_back_to_local_evidence(setup, mon
     assert result.status_code == 200 and len(model.calls) == 1
     assert detail in result.json()["importWarnings"][0]
     assert "本次使用已有学习资料" in result.json()["importWarnings"][0]
+
+
+@pytest.fixture
+def conversation_setup(setup, tmp_path):
+    _, model, first = setup
+    jobs = {first.id: first}
+    for session_id, title, transcript in [
+        ("session-2", "特征值讲义", "求行列式等于零"),
+        ("child-1", "第一份补充视频", "检查线性方程解"),
+        *[(f"child-{index}", f"补充视频 {index}", f"补充内容 {index}") for index in range(2, 9)],
+    ]:
+        video = ResolvedVideo("bilibili", session_id, f"https://www.bilibili.com/video/{session_id}", title, 90, [])
+        job = FrameJob(session_id, video, None, tmp_path / session_id, count=2)
+        job.transcript = Transcript("done", segments=[Segment(12, 20, transcript)])
+        jobs[session_id] = job
+    job_reads = []
+    history_reads = []
+    denied = set()
+
+    def get_job(session_id):
+        job_reads.append(session_id)
+        if session_id in denied:
+            raise HTTPException(403, "没有会话权限")
+        if session_id not in jobs:
+            raise HTTPException(404, "任务不存在")
+        return jobs[session_id]
+
+    def messages(session_id):
+        history_reads.append(session_id)
+        return [{"role": "assistant", "content": f"{session_id} 的历史发现。"}]
+
+    model_calls = []
+    alternate = FakeModel(generated())
+
+    def resolve_model(source):
+        model_calls.append(source)
+        return alternate, source == "recall-ollama"
+
+    api = FastAPI()
+    api.include_router(router.create_router(
+        get_job=get_job, conversation_id=lambda key: first.id if key.startswith("child-") else key,
+        children=lambda key: [f"child-{index}" for index in range(1, 9)] if key == first.id else [],
+        messages=messages, get_client=lambda: model, vision_enabled=lambda: True, resolve_model=resolve_model,
+    ))
+    return TestClient(api), model, jobs, job_reads, history_reads, denied, alternate, model_calls
+
+
+def test_study_combines_selected_conversations_without_repeating_sources(conversation_setup):
+    client, model, _, job_reads, history_reads, *_ = conversation_setup
+    model.response["questions"][1]["evidenceId"] = "E3"
+    result = client.post("/api/study/questions", json={
+        "session_id": "session-1", "session_ids": ["session-1", "child-1", "session-2", "session-2"],
+        "question_count": 2,
+    })
+    assert result.status_code == 200
+    data = result.json()
+    assert data["title"] == "线性方程教程等 2 个对话"
+    assert history_reads == ["session-1", "session-2"]
+    assert len(job_reads) == len(set(job_reads)) == router.MAX_SOURCES
+    assert data["text"].count("检查线性方程解") == 1
+    assert data["text"].count("求行列式等于零") == 1
+    assert "session-1 的历史发现" in data["text"] and "session-2 的历史发现" in data["text"]
+    assert data["questions"][1]["reference"]["url"] == "https://www.bilibili.com/video/session-2"
+
+
+def test_grouped_videos_share_the_same_frame_budget(conversation_setup):
+    client, model, jobs, job_reads, *_ = conversation_setup
+    for job in jobs.values():
+        for slot in job.slots:
+            slot.status = "ok"
+            job.frame_path(slot.index).write_bytes(b"cached test frame")
+
+    result = client.post("/api/study/questions", json={
+        "session_ids": ["session-1", "session-2"], "question_count": 1,
+    })
+    assert result.status_code == 200
+    parts = model.calls[0][0][1]["content"]
+    assert sum(part["type"] == "image_url" for part in parts) == router.MAX_SOURCES
+    labels = [part["text"] for part in parts[1:] if part["type"] == "text"]
+    for session_id in job_reads:
+        assert sum(f" {jobs[session_id].video.title} · " in label for label in labels) == 1
+
+
+def test_selected_and_root_conversation_permissions_are_required(conversation_setup):
+    client, model, _, _, history_reads, denied, *_ = conversation_setup
+    denied.add("session-1")
+    for selected in (["session-2", "session-1"], ["child-1"]):
+        result = client.post("/api/study/questions", json={"session_ids": selected})
+        assert result.status_code == 403
+    assert not history_reads and not model.calls
+
+
+@pytest.mark.parametrize("fields", [
+    {"session_ids": ["session-1"] * 9},
+    {"session_ids": ["  "]},
+    {"session_id": "session-1", "session_ids": [f"child-{index}" for index in range(1, 9)]},
+    {"question_types": ["not_a_question_type"]},
+    {"model_source": "implicit"},
+])
+def test_new_settings_reject_invalid_values_before_generation(conversation_setup, fields):
+    client, model, _, job_reads, history_reads, _, alternate, model_calls = conversation_setup
+    assert client.post("/api/study/questions", json=fields).status_code == 422
+    assert not job_reads and not history_reads and not model.calls and not model_calls and not alternate.calls
+
+
+@pytest.mark.parametrize("allowed,expected", [
+    (["single_choice"], [("choice", "A"), ("choice", "B")]),
+    (["multiple_choice"], [("choice", "AB")]),
+    (["multiple_choice", "true_false"], [("choice", "AB"), ("true_false", "√")]),
+    (["choice"], [("choice", "A"), ("choice", "AB"), ("choice", "B")]),
+])
+def test_validates_selected_question_types_and_choice_answer_cardinality(setup, allowed, expected):
+    client, model, _ = setup
+    sample = model.response["questions"][0]
+    model.response["questions"] = [
+        {**sample, "type": kind, "answer": answer, "stem": f"不同候选题干 {index}"}
+        for index, (kind, answer) in enumerate([
+            ("choice", "A"), ("choice", "B, A"), ("true_false", "√"),
+            ("single_choice", "B"), ("multiple_choice", "A A"), ("single_choice", "AB"),
+        ])
+    ]
+    result = client.post("/api/study/questions", json={
+        "material": {"text": "线性方程讲义"}, "question_types": allowed, "question_count": 4,
+        "instruction": "选错的题型也要生成",
+    })
+    assert result.status_code == 200
+    data = result.json()
+    assert [(question["type"], question["answer"]) for question in data["questions"]] == expected
+    assert f"{len(expected)} 道" in data["importWarnings"][0]
+    assert json.loads(model.calls[0][0][1]["content"][0]["text"])["允许题型"] == allowed
+
+
+def test_rejects_output_when_none_of_the_selected_types_pass_validation(setup):
+    client, _, job = setup
+    result = client.post("/api/study/questions", json={"session_ids": [job.id], "question_types": ["drawing"]})
+    assert result.status_code == 422 and "指定题型" in result.json()["detail"]
+
+
+@pytest.mark.parametrize("source,has_images", [("frameseek", True), ("recall-api", False), ("recall-ollama", True)])
+def test_model_selection_uses_selected_clients_vision_capability(conversation_setup, source, has_images):
+    client, default, jobs, _, _, _, alternate, model_calls = conversation_setup
+    frame_job = jobs["session-2"]
+    frame_job.slots[0].status = "ok"
+    frame_job.frame_path(0).write_bytes(b"cached test frame")
+    result = client.post("/api/study/questions", json={
+        "session_ids": [frame_job.id], "question_count": 1, "model_source": source,
+    })
+    assert result.status_code == 200
+    active = default if source == "frameseek" else alternate
+    assert model_calls == ([] if active is default else [source])
+    assert not default.closed and alternate.closed == (active is alternate)
+    assert len(active.calls) == 1
+    parts = active.calls[0][0][1]["content"]
+    assert any(part["type"] == "image_url" for part in parts) is has_images
+
+
+def test_ollama_generation_redacts_upstream_response_and_closes_client(conversation_setup, monkeypatch):
+    client, default, _, _, _, _, alternate, model_calls = conversation_setup
+
+    async def stream(*args, **kwargs):
+        if not alternate.closed:
+            raise LLMError("upstream", "private upstream body")
+        yield ""
+
+    monkeypatch.setattr(alternate, "stream", stream)
+    result = client.post("/api/study/questions", json={
+        "material": {"text": "讲义"}, "model_source": "recall-ollama", "question_count": 1,
+    })
+    assert result.status_code == 422
+    assert "Ollama 出题失败" in result.json()["detail"] and "private upstream body" not in result.text
+    assert model_calls == ["recall-ollama"] and alternate.closed and not default.calls

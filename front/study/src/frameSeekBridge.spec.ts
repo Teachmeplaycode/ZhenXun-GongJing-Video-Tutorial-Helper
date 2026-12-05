@@ -1,8 +1,8 @@
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia } from 'pinia'
-import { h } from 'vue'
+import { h, reactive } from 'vue'
 import { afterEach, expect, it, vi } from 'vitest'
-import { useFrameSeekBridge } from './frameSeekBridge'
+import { useFrameSeekBridge, type QuizSettings } from './frameSeekBridge'
 import { useReviewStore } from './stores/review'
 import type { ImportedText, QuestionVisual, StudySet } from './types'
 
@@ -15,13 +15,14 @@ async function setupBridge() {
   document.body.append(parentFrame)
   const parent = parentFrame.contentWindow!
   vi.stubGlobal('parent', parent)
-  const sent = vi.spyOn(parent, 'postMessage').mockImplementation(() => undefined)
+  const sent = vi.spyOn(parent, 'postMessage').mockImplementation((message) => { structuredClone(message) })
   const store = useReviewStore(createPinia())
   vi.spyOn(store, 'init').mockResolvedValue(undefined)
   vi.spyOn(store, 'loadSetSummaries').mockResolvedValue(undefined)
   vi.spyOn(store, 'loadStudySet').mockResolvedValue(undefined)
   const persist = vi.spyOn(store, 'persistImportedFile')
-  wrapper = mount({ setup() { useFrameSeekBridge(store); return () => h('div') } })
+  let bridge: ReturnType<typeof useFrameSeekBridge>
+  wrapper = mount({ setup() { bridge = useFrameSeekBridge(store); return () => h('div') } })
   await flushPromises()
 
   const send = (data: Record<string, unknown>, origin = window.location.origin, source = parent) => {
@@ -32,7 +33,7 @@ async function setupBridge() {
     return sent.mock.calls.find(([message]) => message.requestId === requestId)?.[0]
   }
   const read = (file: File) => send({ type: 'read-material', requestId: 'read', file })
-  return { persist, read, result, send, sent, store }
+  return { persist, read, result, send, sent, store, bridge: bridge! }
 }
 
 afterEach(() => {
@@ -41,6 +42,7 @@ afterEach(() => {
   parentFrame?.remove()
   parentFrame = undefined
   delete document.documentElement.dataset.frameseekTheme
+  delete document.documentElement.dataset.frameseekQuizSettings
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
@@ -134,4 +136,53 @@ it('honors the parent-window, origin and channel boundaries for materials and th
   expect(document.documentElement.dataset.frameseekTheme).toBeUndefined()
   send({ type: 'theme', theme: 'dark' })
   expect(document.documentElement.dataset.frameseekTheme).toBe('dark')
+})
+
+const quizSettings: QuizSettings = {
+  preferences: { sources: ['video-one'], types: ['single_choice'], model: 'frameseek', count: '8' },
+  sourceOptions: [{ id: 'video-one', title: '课程一' }],
+  models: [{ id: 'recall-api', label: '云端 API', model: '', configured: false }],
+}
+
+it('opens the existing Recall settings at the quiz tab, then returns applied preferences', async () => {
+  const { send, sent, store, bridge } = await setupBridge()
+  send({ type: 'open-quiz-settings', ...quizSettings }, 'https://example.com')
+  expect(store.settingsOpen).toBe(false)
+
+  send({ type: 'open-quiz-settings', ...quizSettings })
+  expect(store.settingsOpen).toBe(true)
+  expect(store.settingsTab).toBe('study')
+  expect(document.documentElement.dataset.frameseekQuizSettings).toBe('')
+  expect(sent).toHaveBeenLastCalledWith({ channel, type: 'quiz-settings-opened' }, window.location.origin)
+
+  store.settingsTab = 'api'
+  bridge.notifyQuizModelSettingsSaved()
+  expect(sent).toHaveBeenLastCalledWith({ channel, type: 'quiz-model-settings-saved' }, window.location.origin)
+  const models = [{ id: 'recall-api', label: '云端 API', model: 'gpt-5-mini', configured: true }]
+  send({ type: 'update-quiz-settings', sourceOptions: quizSettings.sourceOptions, models })
+  expect(bridge.quizSettings.value?.preferences).toBe(quizSettings.preferences)
+  expect(bridge.quizSettings.value?.models).toEqual(models)
+  expect(store.settingsTab).toBe('api')
+
+  const preferences = reactive({ ...quizSettings.preferences, model: 'recall-api', count: '12' })
+  bridge.applyQuizSettings(preferences)
+  expect(store.settingsOpen).toBe(false)
+  expect(bridge.quizSettings.value).toBeNull()
+  expect(document.documentElement.dataset.frameseekQuizSettings).toBeUndefined()
+  expect(sent).toHaveBeenLastCalledWith({ channel, type: 'quiz-settings-result', preferences }, window.location.origin)
+})
+
+it('returns no modified preferences when either window closes the quiz settings', async () => {
+  const { send, sent, store } = await setupBridge()
+  send({ type: 'open-quiz-settings', ...quizSettings })
+  store.settingsOpen = false
+  expect(sent).toHaveBeenLastCalledWith({ channel, type: 'quiz-settings-result' }, window.location.origin)
+
+  send({ type: 'open-quiz-settings', ...quizSettings })
+  send({ type: 'close-quiz-settings' })
+  expect(store.settingsOpen).toBe(false)
+  expect(sent.mock.calls.filter(([message]) => message.type === 'quiz-settings-result').map(([message]) => message)).toEqual([
+    { channel, type: 'quiz-settings-result' },
+    { channel, type: 'quiz-settings-result' },
+  ])
 })

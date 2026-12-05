@@ -25,7 +25,7 @@ import { PRACTICE_QUESTION_TYPES } from '../types'
 import type { MaterialOptions } from '../services/importers/aiImporter'
 
 export type Station = 'graph' | 'recite' | 'mistakes' | 'library' | 'memory'
-export type SettingsTab = 'api' | 'ollama' | 'usage' | 'judge' | 'interface'
+export type SettingsTab = 'study' | 'api' | 'ollama' | 'usage' | 'judge' | 'interface'
 
 export type FileBatchSettings = {
   mode: ImportMode

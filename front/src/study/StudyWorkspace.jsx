@@ -1,25 +1,31 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { apiUrl, createLinkJob, getLinkJob, streamLinkJob } from '../api/client'
-import { IconArrowLeft, IconChevron, IconClose, IconGlobe, IconPlus, IconSend, IconSettings, IconStop } from '../components/Icons'
+import { IconArrowLeft, IconChevron, IconClose, IconGlobe, IconHistory, IconPlus, IconSend, IconSettings, IconStop } from '../components/Icons'
 import Glyph from '../components/Glyph'
 import { samplingSpec } from '../components/SamplingOptions'
 import { extractLinks, withoutLinks } from '../lib/links'
-import { captureWindowOrigin } from '../lib/window-motion'
 import { loadSampling } from '../stages/ImportPanel'
-import StudySettingsDialog from './StudySettingsDialog'
 import './study-workspace.css'
 
 const CHANNEL = 'frameseek-study'
 const LABELS = { knowledge: '个人知识库', practice: '学习练习', mistakes: '错题本' }
 const STUDY_FRAME = `${import.meta.env.BASE_URL}study/index.html`
-const BANK = 'bank'
+const MAX_STUDY_CONVERSATIONS = 8
+const STUDY_BANK_SOURCE = 'bank'
+const DEFAULT_STUDY_MODEL = 'frameseek'
 const MAX_FILE = 25 * 1024 * 1024
 const FILES = '.txt,.md,.pdf,.docx,.pptx,.jpg,.jpeg,.png,.webp,.bmp'
-const EMPTY_CONTEXT = { source: null, material: null, topic: '', questions: [], instructions: [] }
+const EMPTY_CONTEXT = { sources: [], material: null, topic: '', questions: [], instructions: [] }
 const WORKING = ['pending', 'queued', 'running']
 
 function sourceLabel(source) {
   return source?.title || '视频对话'
+}
+
+function sourceSummary(sources) {
+  if (!sources.length) return ''
+  if (sources.length === 1) return sourceLabel(sources[0])
+  return `${sourceLabel(sources[0])} 等 ${sources.length} 段对话`
 }
 
 function questionText(questions) {
@@ -79,9 +85,14 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
   const [material, setMaterial] = useState(null)
   const [draft, setDraft] = useState('')
   const [file, setFile] = useState(null)
-  const [source, setSource] = useState('')
+  const [sourceIds, setSourceIds] = useState([])
+  const [questionTypes, setQuestionTypes] = useState([])
+  const [modelSource, setModelSource] = useState(DEFAULT_STUDY_MODEL)
+  const [models, setModels] = useState([])
+  const [modelRefresh, setModelRefresh] = useState(0)
   const [count, setCount] = useState('8')
   const [settings, setSettings] = useState(null)
+  const [settingsReady, setSettingsReady] = useState(false)
   const [web, setWeb] = useState(false)
   const [turns, setTurns] = useState([])
   const [context, setContext] = useState(EMPTY_CONTEXT)
@@ -89,6 +100,7 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
   const [error, setError] = useState('')
   const [bankOpen, setBankOpen] = useState(false)
   const [unsaved, setUnsaved] = useState(null)
+  const frameHost = useRef(null)
   const iframe = useRef(null)
   const upload = useRef(null)
   const input = useRef(null)
@@ -99,21 +111,32 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
   const end = useRef(null)
   latest.current = { onOpenPractice }
 
-  const showFrame = view === 'knowledge' || view === 'mistakes' || (view === 'practice' && bankOpen)
-  const recentVideos = sessions.filter((item) => item.kind !== 'images')
-  const videos = conversationId && sourceId && !sessions.some((item) => item.id === conversationId)
-    ? [{ id: conversationId, title: '当前视频对话' }, ...recentVideos]
-    : recentVideos
-  const selectedVideo = videos.find((item) => item.id === source)
+  const settingsOpen = view === 'practice' && Boolean(settings)
+  const showFrame = view === 'knowledge' || view === 'mistakes' || (view === 'practice' && bankOpen) || settingsOpen
+  const videos = useMemo(() => {
+    const recent = sessions.filter((item) => item.kind !== 'images')
+    return conversationId && sourceId && !sessions.some((item) => item.id === conversationId)
+      ? [{ id: conversationId, title: '当前视频对话' }, ...recent] : recent
+  }, [sessions, conversationId, sourceId])
+  const selectedVideos = sourceIds.map((id) => videos.find((item) => item.id === id)).filter(Boolean)
   const bankTitle = material?.text ? material.title : ''
-  const selectedTitle = selectedVideo ? sourceLabel(selectedVideo) : source === BANK ? bankTitle : ''
-  const contextTitle = context.source?.title || context.material?.title || context.topic
-  const openSettings = (event) => setSettings({ origin: captureWindowOrigin(event.currentTarget) })
+  const wantsBank = sourceIds.includes(STUDY_BANK_SOURCE) && Boolean(bankTitle)
+  const selectedTitle = [sourceSummary(selectedVideos), wantsBank ? bankTitle : ''].filter(Boolean).join(' · ')
+  const contextTitle = sourceSummary(context.sources) || context.material?.title || context.topic
+  const sourceOptions = useMemo(() => [
+    ...videos.map((item) => ({ id: item.id, title: sourceLabel(item) })),
+    ...(bankTitle ? [{ id: STUDY_BANK_SOURCE, title: `题库 · ${bankTitle}` }] : []),
+  ], [videos, bankTitle])
+  const openSettings = () => {
+    setSettingsReady(false)
+    setSettings({ preferences: { sources: sourceIds, types: questionTypes, model: modelSource, count }, sourceOptions, models })
+  }
   const countNumber = Number(count)
   const validCount = Number.isInteger(countNumber) && countNumber >= 1 && countNumber <= 30
   const busy = Boolean(progress)
-  const hasInput = Boolean(draft.trim() || file || selectedVideo || (source === BANK && material?.text))
-  const searchByTopic = !context.source && !context.material && !file && !source && Boolean(draft.trim()) && !extractLinks(draft).length
+  const hasInput = Boolean(draft.trim() || file || selectedVideos.length || wantsBank)
+  const searchByTopic = !context.sources.length && !context.material && !file && !selectedVideos.length && !wantsBank
+    && Boolean(draft.trim()) && !extractLinks(draft).length
 
   const post = useCallback((message) => {
     iframe.current?.contentWindow?.postMessage({ channel: CHANNEL, ...message }, window.location.origin)
@@ -148,6 +171,18 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
       const message = event.data
       if (message?.channel !== CHANNEL) return
       if (message.type === 'ready') setReady(true)
+      if (message.type === 'quiz-settings-opened') setSettingsReady(true)
+      if (message.type === 'quiz-model-settings-saved') setModelRefresh((value) => value + 1)
+      if (message.type === 'quiz-settings-result') {
+        const preferences = message.preferences
+        if (preferences) {
+          setSourceIds(preferences.sources)
+          setQuestionTypes(preferences.types)
+          setModelSource(preferences.model)
+          setCount(preferences.count)
+        }
+        setSettings(null)
+      }
       if (message.type === 'material') {
         const incoming = message.material
         setMaterial(typeof incoming?.title === 'string' && typeof incoming?.text === 'string'
@@ -174,12 +209,54 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
     if (ready && theme) post({ type: 'theme', theme })
   }, [ready, theme, post])
 
+  useLayoutEffect(() => {
+    const host = frameHost.current
+    if (!host) return
+    if (settingsOpen) {
+      if (!host.matches(':modal')) {
+        if (host.open) host.close()
+        host.showModal()
+      }
+    } else {
+      if (host.matches(':modal') || (!showFrame && host.open)) host.close()
+      if (showFrame && !host.open) host.show()
+    }
+  }, [mounted, publicDemo, settingsOpen, showFrame])
+
+  useEffect(() => {
+    if (ready && settingsOpen) post({ type: 'open-quiz-settings', ...settings })
+  }, [ready, settingsOpen, settings, post])
+
+  useEffect(() => {
+    if (ready && settingsOpen) post({ type: 'update-quiz-settings', sourceOptions, models })
+  }, [ready, settingsOpen, sourceOptions, models, post])
+
+  useEffect(() => {
+    if (!settingsOpen) return
+    const controller = new AbortController()
+    fetch(apiUrl('/api/study/models'), { signal: controller.signal }).then(async (response) => {
+      if (!response.ok) throw new Error('无法读取出题模型')
+      const result = await response.json()
+      if (!Array.isArray(result.models)) throw new Error('无法读取出题模型')
+      if (!controller.signal.aborted) {
+        setModels(result.models)
+      }
+    }).catch(() => {})
+    return () => controller.abort()
+  }, [settingsOpen, modelRefresh])
+
   useEffect(() => {
     if (ready && active && (view === 'knowledge' || view === 'mistakes')) {
       post({ type: 'navigate', view })
     }
-    if (view !== 'practice') setBankOpen(false)
-  }, [ready, active, view, post])
+    if (view !== 'practice') {
+      setBankOpen(false)
+      if (settings) {
+        post({ type: 'close-quiz-settings' })
+        setSettings(null)
+      }
+    }
+  }, [ready, active, view, post, settings])
 
   useEffect(() => {
     if (active && view === 'practice' && !bankOpen) end.current?.scrollIntoView({ block: 'nearest' })
@@ -232,7 +309,11 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
       return
     }
     const turnId = crypto.randomUUID()
-    const label = file?.name || (selectedVideo && sourceLabel(selectedVideo)) || (source === BANK && material?.title)
+    if (links.length + selectedVideos.length > MAX_STUDY_CONVERSATIONS) {
+      setError(`一轮最多使用 ${MAX_STUDY_CONVERSATIONS} 段视频对话，请先减少来源。`)
+      return
+    }
+    const label = [file?.name, selectedTitle].filter(Boolean).join(' · ')
     const instruction = withoutLinks(message)
     const questionCount = Number(instruction.match(/(?:^|[^\d])([1-9]\d?)\s*(?:道|题)/)?.[1] || countNumber)
     if (questionCount > 30) {
@@ -243,29 +324,37 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
       setTurns((items) => [...items, { id: turnId, message: message || (file ? '整理这份资料' : `出 ${questionCount} 道题`), label }])
       setProgress(file ? '正在读取资料' : links.length ? '正在解析视频' : '正在准备出题')
       const read = file ? await callFrame('read-material', { file }, signal, 120_000) : null
-      const video = links.length
-        ? await readVideo(links[0], signal, jobs.current, setProgress)
-        : selectedVideo ? { id: selectedVideo.id === conversationId ? sourceId || selectedVideo.id : selectedVideo.id, title: sourceLabel(selectedVideo) } : null
-      const suppliedSource = Boolean(read || video || source === BANK)
+      const videoSources = selectedVideos.map((video) => ({
+        id: video.id === conversationId ? sourceId || video.id : video.id,
+        title: sourceLabel(video),
+      }))
+      if (links.length) {
+        const linked = await readVideo(links[0], signal, jobs.current, setProgress)
+        if (!videoSources.some(({ id }) => id === linked.id)) videoSources.push(linked)
+      }
+      const suppliedSource = Boolean(read || videoSources.length || wantsBank)
       const inherited = suppliedSource ? EMPTY_CONTEXT : context
       const next = {
-        source: video || inherited.source,
-        material: read?.material || (source === BANK ? material : inherited.material),
+        sources: videoSources.length ? videoSources : inherited.sources,
+        material: read?.material || (wantsBank ? material : inherited.material),
         topic: inherited.topic,
         instructions: [...inherited.instructions, instruction].filter(Boolean).slice(-4),
         questions: inherited.questions,
       }
-      const imported = Boolean(read?.quiz)
-      if (!next.source && !next.material) {
+      const imported = Boolean(read?.quiz && !videoSources.length && !wantsBank)
+      if (!next.sources.length && !next.material) {
         next.topic ||= instruction.slice(0, 300)
       } else if (web && instruction) {
         next.topic = instruction.slice(0, 300)
       }
-      const useWeb = Boolean(next.topic) && (web || (!next.source && !next.material))
+      const useWeb = Boolean(next.topic) && (web || (!next.sources.length && !next.material))
       setProgress(useWeb ? '正在查找资料并出题' : '正在根据资料出题')
       const quiz = imported ? read.quiz : await generateQuestions({
         question_count: questionCount,
-        ...(next.source ? { session_id: next.source.id } : {}),
+        ...(next.sources.length === 1 ? { session_id: next.sources[0].id } : {}),
+        ...(next.sources.length > 1 ? { session_ids: next.sources.map(({ id }) => id) } : {}),
+        ...(questionTypes.length ? { question_types: questionTypes } : {}),
+        ...(modelSource !== DEFAULT_STUDY_MODEL ? { model_source: modelSource } : {}),
         ...(next.material?.text ? { material: next.material } : {}),
         ...(useWeb ? { topic: next.topic, web: true } : {}),
         instruction: next.instructions.join('\n').slice(-3000),
@@ -275,7 +364,7 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
       if (!imported) setCount(String(questionCount))
       setDraft('')
       setFile(null)
-      setSource('')
+      setSourceIds([])
       setUnsaved({ quiz, turnId, imported })
       await storeQuiz(quiz, turnId, imported, signal)
     })
@@ -292,7 +381,7 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
   const newChat = () => {
     setDraft('')
     setFile(null)
-    setSource('')
+    setSourceIds([])
     setTurns([])
     setContext(EMPTY_CONTEXT)
     setError('')
@@ -311,15 +400,21 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
         </div>
       ) : null}
       {mounted && !publicDemo ? (
-        <div className="study-workspace__frame" hidden={!active || !showFrame}>
+        <dialog ref={frameHost} className="study-workspace__frame" hidden={!active || !showFrame}
+          role={settingsOpen ? 'dialog' : 'presentation'} aria-label={settingsOpen ? '学习设置窗口' : undefined}
+          onCancel={(event) => {
+            event.preventDefault()
+            post({ type: 'close-quiz-settings' })
+            setSettings(null)
+          }}>
           {view === 'practice' && bankOpen ? (
             <button className="btn btn--ghost study-workspace__back" type="button" onClick={() => setBankOpen(false)}>
               <IconArrowLeft size={14} /> 返回练习对话
             </button>
           ) : null}
-          {!ready && showFrame ? <p className="study-workspace__loading" role="status">正在打开学习工作台…</p> : null}
-          <iframe ref={iframe} title="学习工作台" src={STUDY_FRAME} />
-        </div>
+          {(!ready || (settingsOpen && !settingsReady)) && showFrame ? <p className="study-workspace__loading" role="status">正在打开学习工作台…</p> : null}
+          <iframe ref={iframe} title="学习工作台" src={STUDY_FRAME} data-opening={settingsOpen && !settingsReady || undefined} />
+        </dialog>
       ) : null}
       {active && view === 'practice' && !bankOpen && !publicDemo ? (
         <div className="study-chat">
@@ -335,9 +430,9 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
                   <h2>今天练什么？</h2>
                   <p>上传讲义或题库，粘贴视频链接，也可以输入题目主题。</p>
                   <button type="button" className="study-chat__guide" aria-haspopup="dialog" onClick={openSettings}>
-                    <IconSettings size={15} /> 从历史对话出题 <IconChevron size={13} />
+                    <IconHistory size={15} /> 从历史对话出题 <IconChevron size={13} />
                   </button>
-                  <small>选择一段对话，再设置想练的题目数量。</small>
+                  <small>选好历史对话和题型，再定想练的题数。</small>
                 </div>
               ) : null}
               {turns.map((turn) => (
@@ -403,16 +498,6 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
               )}
             </div>
           </form>
-          {settings ? <StudySettingsDialog
-            origin={settings.origin} source={source} count={count}
-            sources={[
-              { id: '', title: '不指定历史对话' },
-              ...videos.map((item) => ({ id: item.id, title: sourceLabel(item) })),
-              ...(bankTitle ? [{ id: BANK, title: `题库 · ${bankTitle}` }] : []),
-            ]}
-            onApply={(nextSource, nextCount) => { setSource(nextSource); setCount(String(Number(nextCount))) }}
-            onClose={() => setSettings(null)}
-          /> : null}
         </div>
       ) : null}
     </section>

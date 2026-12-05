@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Check, Cloud, Code2, Cpu, KeyRound, ListChecks, Loader2, MonitorCog, RefreshCw, X } from 'lucide-vue-next'
+import { Check, Cloud, Code2, Cpu, KeyRound, ListChecks, Loader2, MonitorCog, NotebookPen, RefreshCw, X } from 'lucide-vue-next'
 import { useReviewStore } from '../stores/review'
 import { aiRequest } from '../services/importers/aiImporter'
 import type { AiSettings, ApiTestResult, JudgeEnvironment, OllamaStatus } from '../types'
@@ -9,8 +9,16 @@ import type { QuizNavStyle } from '../services/db/uiPrefs'
 import type { SettingsTab } from '../stores/reviewState'
 import { formatModelSize, isManagedOllamaUrl, LOCAL_OLLAMA_URL } from '../services/models/localModels'
 import type { ModelRecommendation, ModelRoleId } from '../services/models/localModels'
+import type { QuizPreferences, QuizSettings } from '../frameSeekBridge'
 import LocalModelSetup from './LocalModelSetup.vue'
+import StudyQuizSettings from './StudyQuizSettings.vue'
 
+const props = defineProps<{ quizSettings?: QuizSettings | null }>()
+const emit = defineEmits<{
+  'apply-quiz': [preferences: QuizPreferences]
+  'cancel-quiz': []
+  'settings-saved': []
+}>()
 const store = useReviewStore()
 
 type Preset = { id: string; label: string; provider: AiSettings['provider']; baseUrl: string; model?: string }
@@ -23,13 +31,22 @@ const presets: Preset[] = [
   { id: 'dashscope', label: '通义千问', provider: 'openai', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1' },
 ]
 
-const tabs: { id: SettingsTab; label: string; icon: typeof Cloud }[] = [
+type SettingsNavItem = { id: SettingsTab; label: string; icon: typeof Cloud }
+const modelTabs: SettingsNavItem[] = [
   { id: 'api', label: '云端 API', icon: Cloud },
   { id: 'ollama', label: '本地 Ollama', icon: Cpu },
   { id: 'usage', label: '用途分配', icon: ListChecks },
+]
+const standardTabs: SettingsNavItem[] = [
+  ...modelTabs,
   { id: 'judge', label: '代码运行', icon: Code2 },
   { id: 'interface', label: '界面', icon: MonitorCog },
 ]
+const tabs = computed<SettingsNavItem[]>(() => props.quizSettings ? [
+  { id: 'study', label: '出题', icon: NotebookPen },
+  ...modelTabs,
+] : standardTabs)
+const quizTab = computed(() => Boolean(props.quizSettings && store.settingsTab === 'study'))
 
 const navOptions: { id: QuizNavStyle; label: string; text: string; preview: string }[] = [
   { id: 'auto', label: '自动', text: '40 题以内显示数字，题多时用刻度条', preview: 'auto' },
@@ -243,6 +260,7 @@ async function save(extra: Record<string, unknown> = {}) {
     apiKey.value = ''
     message.value = '已保存'
     void store.refreshAssistStatus()
+    if (props.quizSettings) emit('settings-saved')
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : '保存失败'
   } finally {
@@ -251,7 +269,8 @@ async function save(extra: Record<string, unknown> = {}) {
 }
 
 function close() {
-  store.settingsOpen = false
+  if (props.quizSettings) emit('cancel-quiz')
+  else store.settingsOpen = false
 }
 
 function onKey(event: KeyboardEvent) {
@@ -286,7 +305,8 @@ onBeforeUnmount(() => {
 <template>
   <Teleport to="body">
     <div class="settings-backdrop" @click.self="close">
-      <section ref="dialog" class="settings" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+      <section ref="dialog" class="settings" role="dialog" aria-modal="true"
+        :aria-label="quizSettings ? '出题设置' : undefined" :aria-labelledby="quizSettings ? undefined : 'settings-title'">
         <nav class="settings-nav" aria-label="设置分类">
           <h2 id="settings-title">设置</h2>
           <button
@@ -310,7 +330,9 @@ onBeforeUnmount(() => {
 
         <div class="settings-body">
           <button type="button" class="icon-btn icon-btn--flat settings-close" aria-label="关闭设置" @click="close"><X :size="18" /></button>
-          <p v-if="!draft" class="muted">{{ error || '正在读取设置…' }}</p>
+          <StudyQuizSettings v-if="quizSettings" v-show="quizTab" :settings="quizSettings"
+            @apply="emit('apply-quiz', $event)" @cancel="close" />
+          <p v-if="!draft" v-show="!quizTab" class="muted">{{ error || '正在读取设置…' }}</p>
 
           <template v-else-if="store.settingsTab === 'api'">
             <header class="settings-head">
@@ -560,7 +582,7 @@ onBeforeUnmount(() => {
             </label>
           </template>
 
-          <template v-else>
+          <template v-else-if="store.settingsTab === 'usage'">
             <header class="settings-head">
               <h3>用途分配</h3>
               <p class="muted">各项功能可共用默认模型，也可以单独指定 API 模型或使用已有的 Ollama 模型。</p>
@@ -619,7 +641,7 @@ onBeforeUnmount(() => {
           <datalist id="api-models"><option v-for="name in apiModels" :key="name" :value="name" /></datalist>
           <datalist id="ollama-models"><option v-for="model in ollama?.models ?? []" :key="model.name" :value="model.name" /></datalist>
 
-          <footer v-if="draft && store.settingsTab !== 'interface'" class="settings-foot">
+          <footer v-if="draft && !quizTab && store.settingsTab !== 'interface'" class="settings-foot">
             <p v-if="error" class="error-line" role="alert">{{ error }}</p>
             <p v-else-if="message && !dirty" class="service-status is-ok" role="status"><i aria-hidden="true" />{{ message }}</p>
             <p v-else-if="dirty" class="muted small">有未保存的修改</p>

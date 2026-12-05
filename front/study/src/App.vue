@@ -24,7 +24,7 @@ const viewIndex = computed(() => ['home', 'bank', 'setup', 'quiz', 'result', 'gr
 // The ASCII field is the home page's texture; on work screens it recedes behind the content.
 const fieldIntensity = computed(() => ({ home: 1, graph: 0.35, quiz: 0.25 } as Record<string, number>)[view.value] ?? 0.45)
 
-const { requestPractice } = useFrameSeekBridge(store)
+const { requestPractice, quizSettings, applyQuizSettings, closeQuizSettings, notifyQuizModelSettingsSaved } = useFrameSeekBridge(store)
 </script>
 
 <template>
@@ -50,5 +50,6 @@ const { requestPractice } = useFrameSeekBridge(store)
     </div>
   </SlideDeck>
 
-  <SettingsDialog v-if="store.settingsOpen" />
+  <SettingsDialog v-if="store.settingsOpen || quizSettings" :quiz-settings="quizSettings"
+    @apply-quiz="applyQuizSettings" @cancel-quiz="closeQuizSettings" @settings-saved="notifyQuizModelSettingsSaved" />
 </template>

@@ -180,3 +180,49 @@
   .app-header[data-embedded] { gap: 4px; }
   .app-header[data-embedded] :is(.app-tabs button, .assist-pill) { padding-inline: 8px; }
 }
+:root[data-frameseek-quiz-settings],
+:root[data-frameseek-quiz-settings] body {
+  min-width: 0;
+  background: transparent;
+}
+
+:root[data-frameseek-quiz-settings] #app { visibility: hidden; }
+
+:root[data-frameseek-quiz-settings] .settings-backdrop {
+  background: transparent;
+  backdrop-filter: none;
+}
+
+:root[data-frameseek-quiz-settings] .settings {
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-lg);
+}
+
+:root[data-frameseek-quiz-settings] .settings-nav button[aria-current='page'] {
+  color: var(--ink);
+  background: var(--study-active);
+  box-shadow: none;
+}
+
+@media (max-width: 720px) {
+  :root[data-frameseek-quiz-settings] .settings-backdrop { padding: 12px; }
+
+  :root[data-frameseek-quiz-settings] .settings-nav button {
+    flex: 0 0 auto;
+    gap: 6px;
+    padding-inline: 10px;
+    white-space: nowrap;
+  }
+}
+
+@media (hover: hover) {
+  :root[data-frameseek-embedded] :is(.btn-dark, .btn-ghost, .btn-outline, .icon-btn, .chip, .mini-command,
+    .app-tabs button, .settings-nav button, .assist-pill):not(:disabled):hover {
+    border-color: #191919;
+    background: #191919;
+    color: #fff;
+  }
+  :root[data-frameseek-embedded] :is(.app-tabs button, .settings-nav button, .chip):not(:disabled):hover :is(svg, .badge, .chip-count) {
+    color: inherit;
+  }
+}

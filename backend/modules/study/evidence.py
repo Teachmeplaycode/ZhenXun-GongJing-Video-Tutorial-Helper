@@ -85,33 +85,40 @@ def video_evidence(job: FrameJob, *, budget: int, picture_limit: int) -> tuple[l
 
 
 def conversation_evidence(
-    jobs: list[FrameJob], history: list[dict], *, include_images: bool,
+    jobs: list[FrameJob], histories: list[tuple[str, list[dict]]], *, include_images: bool,
 ) -> tuple[str, list[Evidence], list[dict]]:
     text: list[Evidence] = []
     images: list[dict] = []
     per_source = MAX_VIDEO_TEXT // len(jobs)
-    for item in jobs:
-        picture_limit = min(4, MAX_VIDEO_IMAGES - len(images) // 2) if include_images else 0
+    for index, item in enumerate(jobs):
+        remaining_sources = len(jobs) - index
+        available = MAX_VIDEO_IMAGES - len(images) // 2
+        picture_limit = min(4, (available + remaining_sources - 1) // remaining_sources) if include_images else 0
         source, pictures = video_evidence(item, budget=per_source, picture_limit=picture_limit)
         text.extend(source)
         images.extend(pictures)
 
-    remaining = MAX_DISCUSSION_TEXT
-    for message in reversed(history):
-        if remaining <= 0:
-            break
-        if message.get("role") != "assistant":
-            continue
-        observations = [
-            event.get("delta", "") for event in message.get("events", [])
-            if event.get("type") == "assistant.observation.delta" and isinstance(event.get("delta"), str)
-        ]
-        values = [" ".join(observations), message.get("content")]
-        context = "\n".join(value.strip() for value in values if isinstance(value, str) and value.strip())[:min(1600, remaining)]
-        if context:
-            text.append(Evidence("已有对话中的观察和回答", context))
-            remaining -= len(context)
-    return (jobs[0].video.title or "视频练习")[:160], text, images
+    for title, history in histories:
+        remaining = MAX_DISCUSSION_TEXT // len(histories)
+        label = f"{title[:100]} · 对话中的观察和回答" if len(histories) > 1 else "已有对话中的观察和回答"
+        for message in reversed(history):
+            if remaining <= 0:
+                break
+            if message.get("role") != "assistant":
+                continue
+            observations = [
+                event.get("delta", "") for event in message.get("events", [])
+                if event.get("type") == "assistant.observation.delta" and isinstance(event.get("delta"), str)
+            ]
+            values = [" ".join(observations), message.get("content")]
+            context = "\n".join(value.strip() for value in values if isinstance(value, str) and value.strip())[:min(1600, remaining)]
+            if context:
+                text.append(Evidence(label, context))
+                remaining -= len(context)
+    title = jobs[0].video.title or "视频练习"
+    if len(histories) > 1:
+        title = f"{title[:140]}等 {len(histories)} 个对话"
+    return title[:160], text, images
 
 
 def material_evidence(title: str, text: str) -> list[Evidence]:

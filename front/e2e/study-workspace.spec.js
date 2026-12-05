@@ -37,12 +37,24 @@ async function captureQuestions(page) {
     requests.push(body)
     await route.fulfill({ json: draft(body.question_count) })
   })
+  await page.route('**/api/study/models', (route) => route.fulfill({ json: { models: [
+    { id: 'frameseek', label: '帧寻默认模型', model: 'deepseek-chat', configured: true },
+    { id: 'recall-api', label: 'Recall 云端 API', model: 'qwen-plus', configured: true },
+    { id: 'recall-ollama', label: 'Recall 本地 Ollama', model: 'qwen3:8b', configured: true },
+  ] } }))
+  await page.route('**/api/study/recall/api/ai/settings', (route) => route.fulfill({ json: {
+    provider: 'openai', baseUrl: 'https://example.test/v1', model: 'qwen-plus', hasApiKey: false,
+    ollamaUrl: 'http://127.0.0.1:11434', ollamaModel: 'qwen3:8b',
+  } }))
+  await page.route('**/api/study/recall/api/ai/ollama?*', (route) => route.fulfill({ json: {
+    available: true, url: 'http://127.0.0.1:11434', version: '0.20.0', models: [{ name: 'qwen3:8b' }],
+  } }))
   return requests
 }
 
-async function openQuestionSettings(page, study) {
-  await study.getByRole('button', { name: /出题设置/ }).click()
-  const dialog = page.getByRole('dialog', { name: '出题设置', exact: true })
+async function openQuestionSettings(study, embed, trigger = '出题设置') {
+  await study.getByRole('button', { name: trigger, exact: true }).click()
+  const dialog = embed.getByRole('dialog', { name: '出题设置', exact: true })
   await expect(dialog).toBeVisible()
   return dialog
 }
@@ -57,17 +69,19 @@ test('video questions and follow-up instructions run in the same conversation', 
   await expect(page.locator('.composer__input')).toBeVisible()
 
   const { rail, study, embed } = await openPractice(page)
-  const settings = await openQuestionSettings(page, study)
-  await settings.getByRole('radio', { name: /测试视频：柚子与药物/ }).check()
+  const settings = await openQuestionSettings(study, embed)
+  await settings.getByRole('checkbox', { name: /测试视频：柚子与药物/ }).check()
   await settings.getByLabel('题目数量').fill('3')
   await page.screenshot({ path: test.info().outputPath('question-settings-desktop.png'), animations: 'disabled' })
   await settings.getByRole('button', { name: '确认', exact: true }).click()
   await expect(settings).toBeHidden()
+  await expect(page.getByRole('dialog', { name: '学习设置窗口' })).toBeHidden()
   expect(requests).toHaveLength(0)
   await study.getByLabel('练习要求').fill('优先考操作顺序')
   await study.getByRole('button', { name: '发送' }).click()
   await expect(study.getByText('已生成 3 道题')).toBeVisible()
   expect(requests[0]).toMatchObject({ session_id: 'job1', question_count: 3, instruction: '优先考操作顺序' })
+  expect(requests[0]).not.toHaveProperty('session_ids')
 
   await study.getByLabel('练习要求').fill('难度提高，改成 4 道')
   await study.getByRole('button', { name: '发送' }).click()
@@ -115,16 +129,17 @@ test('lecture notes generate questions and a new topic can search the web', asyn
   await mock.install()
   const requests = await captureQuestions(page)
   await page.goto('/')
-  const { study } = await openPractice(page)
+  const { study, embed } = await openPractice(page)
   await study.locator('input[type="file"]').setInputFiles({
     name: '归一化讲义.txt',
     mimeType: 'text/plain',
     buffer: Buffer.from('第一章 归一化\n归一化把特征值映射到指定区间。最大最小值会影响这个过程。'),
   })
-  const settings = await openQuestionSettings(page, study)
+  const settings = await openQuestionSettings(study, embed)
   await settings.getByLabel('题目数量').fill('2')
   await settings.getByRole('button', { name: '确认', exact: true }).click()
   await expect(settings).toBeHidden()
+  await expect(page.getByRole('dialog', { name: '学习设置窗口' })).toBeHidden()
   await study.getByRole('button', { name: '发送' }).click()
   await expect(study.getByText('已生成 2 道题')).toBeVisible()
   expect(requests[0]).toMatchObject({ question_count: 2, material: { text: expect.stringContaining('归一化把特征值映射') } })
@@ -147,16 +162,15 @@ test('question settings fit on mobile and cancel preserves the applied source an
   await mock.install()
   const requests = await captureQuestions(page)
   await page.goto('/')
-  const { study } = await openPractice(page)
+  const { study, embed } = await openPractice(page)
 
-  await study.getByRole('button', { name: '从历史对话出题', exact: true }).click()
-  const dialog = page.getByRole('dialog', { name: '出题设置', exact: true })
-  await expect(dialog).toBeVisible()
-  await expect(dialog.and(page.locator('dialog:modal'))).toBeVisible()
+  const dialog = await openQuestionSettings(study, embed, '从历史对话出题')
+  await expect(dialog).toHaveAttribute('aria-modal', 'true')
   const count = dialog.getByLabel('题目数量')
-  const firstVideo = dialog.getByRole('radio', { name: /第一堂视频课/ })
-  const secondVideo = dialog.getByRole('radio', { name: /第二堂视频课/ })
-  await expect(dialog.getByRole('radio', { name: '不指定历史对话', exact: true })).toBeChecked()
+  const firstVideo = dialog.getByRole('checkbox', { name: /第一堂视频课/ })
+  const secondVideo = dialog.getByRole('checkbox', { name: /第二堂视频课/ })
+  await expect(firstVideo).not.toBeChecked()
+  await expect(secondVideo).not.toBeChecked()
   await expect(count).toHaveValue('8')
   await dialog.getByRole('button', { name: '增加题目' }).click()
   await expect(count).toHaveValue('9')
@@ -167,15 +181,19 @@ test('question settings fit on mobile and cancel preserves the applied source an
   await count.fill('5')
   await dialog.getByRole('button', { name: '确认', exact: true }).click()
   await expect(dialog).toBeHidden()
+  await expect(page.getByRole('dialog', { name: '学习设置窗口' })).toBeHidden()
   expect(requests).toHaveLength(0)
 
-  await openQuestionSettings(page, study)
+  await openQuestionSettings(study, embed)
+  await dialog.getByRole('button', { name: '清空已选', exact: true }).click()
+  await expect(firstVideo).not.toBeChecked()
   await secondVideo.check()
   await count.fill('11')
   await dialog.getByRole('button', { name: '取消', exact: true }).click()
   await expect(dialog).toBeHidden()
+  await expect(page.getByRole('dialog', { name: '学习设置窗口' })).toBeHidden()
 
-  await openQuestionSettings(page, study)
+  await openQuestionSettings(study, embed)
   await expect(firstVideo).toBeChecked()
   await expect(secondVideo).not.toBeChecked()
   await expect(count).toHaveValue('5')
@@ -188,11 +206,106 @@ test('question settings fit on mobile and cancel preserves the applied source an
   await page.screenshot({ path: test.info().outputPath('question-settings-mobile.png'), animations: 'disabled' })
   await dialog.getByRole('button', { name: '确认', exact: true }).click()
   await expect(dialog).toBeHidden()
+  await expect(page.getByRole('dialog', { name: '学习设置窗口' })).toBeHidden()
 
   await study.getByRole('button', { name: '发送' }).click()
   await expect(study.getByText('已生成 5 道题')).toBeVisible()
   expect(requests).toHaveLength(1)
   expect(requests[0]).toMatchObject({ session_id: 'history-alpha', question_count: 5 })
+})
+
+test('generation sends selected history, multiple question types, and the chosen model', async ({ page }) => {
+  const mock = new MockApi(page)
+  mock.addSession('history-alpha', { title: '第一堂视频课' })
+  mock.addSession('history-beta', { title: '第二堂视频课' })
+  await mock.install()
+  const requests = await captureQuestions(page)
+  await page.goto('/')
+  const { study, embed } = await openPractice(page)
+  const dialog = await openQuestionSettings(study, embed)
+  const quizView = dialog.getByRole('button', { name: '出题', exact: true })
+  const cloudView = dialog.getByRole('button', { name: '云端 API', exact: true })
+  const ollamaView = dialog.getByRole('button', { name: '本地 Ollama', exact: true })
+  const firstVideo = dialog.getByRole('checkbox', { name: /第一堂视频课/ })
+  const secondVideo = dialog.getByRole('checkbox', { name: /第二堂视频课/ })
+  const count = dialog.getByLabel('题目数量')
+  const singleChoice = dialog.getByRole('checkbox', { name: '单选题', exact: true })
+  const multipleChoice = dialog.getByRole('checkbox', { name: '多选题', exact: true })
+  const ollamaChoice = dialog.getByRole('radio', { name: '本地 Ollama', exact: true })
+
+  await expect(quizView).toHaveAttribute('aria-current', 'page')
+  await firstVideo.check()
+  await secondVideo.check()
+  await count.fill('4')
+  await singleChoice.check()
+  await dialog.getByRole('button', { name: '自动选题型', exact: true }).click()
+  await expect(singleChoice).not.toBeChecked()
+  await singleChoice.check()
+  await multipleChoice.check()
+  await page.screenshot({ path: test.info().outputPath('question-settings-types.png'), animations: 'disabled' })
+
+  await expect(dialog.getByRole('radio', { name: '帧寻默认', exact: true })).toBeChecked()
+  await expect(dialog.getByRole('radio', { name: '云端 API', exact: true })).toBeEnabled()
+  await ollamaChoice.check()
+  await page.screenshot({ path: test.info().outputPath('question-settings-models.png'), animations: 'disabled' })
+
+  await cloudView.click()
+  await expect(cloudView).toHaveAttribute('aria-current', 'page')
+  await expect(dialog.getByRole('heading', { name: '云端 API', exact: true })).toBeVisible()
+  await expect(dialog.getByLabel('模型名', { exact: true })).toHaveValue('qwen-plus')
+  await expect(singleChoice).toBeHidden()
+  await ollamaView.click()
+  await expect(ollamaView).toHaveAttribute('aria-current', 'page')
+  await expect(dialog.getByRole('heading', { name: '本地 Ollama', exact: true })).toBeVisible()
+  await page.screenshot({ path: test.info().outputPath('question-settings-ollama.png'), animations: 'disabled' })
+  await quizView.click()
+  await expect(quizView).toHaveAttribute('aria-current', 'page')
+  await expect(firstVideo).toBeChecked()
+  await expect(secondVideo).toBeChecked()
+  await expect(singleChoice).toBeChecked()
+  await expect(multipleChoice).toBeChecked()
+  await expect(ollamaChoice).toBeChecked()
+  await expect(count).toHaveValue('4')
+  await dialog.getByRole('button', { name: '确认', exact: true }).click()
+  await expect(dialog).toBeHidden()
+  await expect(page.getByRole('dialog', { name: '学习设置窗口' })).toBeHidden()
+  expect(requests).toHaveLength(0)
+
+  await study.getByLabel('练习要求').fill('比较两堂课里的操作顺序')
+  await study.getByRole('button', { name: '发送' }).click()
+  await expect(study.getByText('已生成 4 道题')).toBeVisible()
+  expect(requests).toHaveLength(1)
+  expect(requests[0]).toMatchObject({
+    session_ids: expect.arrayContaining(['history-alpha', 'history-beta']),
+    question_types: expect.arrayContaining(['single_choice', 'multiple_choice']),
+    model_source: 'recall-ollama',
+    question_count: 4,
+    instruction: '比较两堂课里的操作顺序',
+  })
+  expect(requests[0].session_ids).toHaveLength(2)
+  expect(requests[0].question_types).toHaveLength(2)
+  expect(requests[0]).not.toHaveProperty('session_id')
+})
+
+test('study controls use the same black hover and white icons in the dark theme', async ({ page }) => {
+  await page.emulateMedia({ colorScheme: 'dark' })
+  const mock = new MockApi(page)
+  await mock.install()
+  await captureQuestions(page)
+  await page.goto('/')
+  const { study, embed } = await openPractice(page)
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+  const guide = study.getByRole('button', { name: '从历史对话出题', exact: true })
+  await guide.hover()
+  await expect(guide).toHaveCSS('background-color', 'rgb(25, 25, 25)')
+  await expect(guide.locator('svg').first()).toHaveCSS('color', 'rgb(255, 255, 255)')
+  await page.screenshot({ path: test.info().outputPath('study-hover-dark.png'), animations: 'disabled' })
+  const dialog = await openQuestionSettings(study, embed, '从历史对话出题')
+  await expect(embed.locator('html')).toHaveAttribute('data-frameseek-theme', 'dark')
+  const choice = dialog.locator('.study-quiz-settings__type', { hasText: '多选题' })
+  await choice.hover()
+  await expect(choice).toHaveCSS('background-color', 'rgb(25, 25, 25)')
+  await expect(choice).toHaveCSS('color', 'rgb(255, 255, 255)')
 })
 
 test('a pasted video is parsed and used without leaving the study conversation', async ({ page }) => {
