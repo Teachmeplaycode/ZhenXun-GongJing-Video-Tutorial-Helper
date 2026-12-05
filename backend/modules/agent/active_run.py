@@ -1119,132 +1119,128 @@ async def run_active_agent(
     s1_summary, s1_ans = split_cot_and_answer(stage1_raw_text)
     need_s1_wrapup = not s1_ans or bool(TOOL_MARKUP.search(s1_ans))
 
-    # Stage 2A blind review is strictly isolated from Stage 1's draft; when Stage 1 needs a wrapup
-    # call in two_stage mode, overlap both VLM requests instead of waiting sequentially.
     s2_prefetch = None
+    s2_u, stage2_chunks = Usage(), []
+    stage2_events: asyncio.Queue[dict | None] = asyncio.Queue()
     blind_messages: list[dict] = []
     global_img_n = detail_img_n = 0
-    if two_stage and need_s1_wrapup:
-        blind_messages, global_img_n, detail_img_n = _build_blind_full_review_messages(
-            job, state, question, attachments=attachments, history=past
-        )
 
-        async def _run_stage2a_prefetch():
-            await asyncio.sleep(0)  # let stage1 initiate its request first for deterministic ordering
-            u, chunks, buffered = Usage(), [], []
-            try:
-                with exact():
-                    async with aclosing(collect_model(blind_messages, u, "stage2a", chunks)) as evs:
-                        async for ev in evs:
-                            buffered.append(ev)
-                return u, chunks, buffered, None
-            except LLMError as exc:
-                return u, chunks, buffered, exc
-
-    if need_s1_wrapup:
-        online_messages.append({"role": "user", "content": STAGE1_WRAPUP_PROMPT})
-        steps += 1
-        s1_usage, chunks = Usage(), []
+    async def _run_stage2a_prefetch():
         try:
+            await asyncio.sleep(0)  # Give the Stage 1 wrapup the first opportunity to start.
             with exact():
-                async with aclosing(collect_model(online_messages, s1_usage, "stage1", chunks)) as events:
-                    if two_stage:
-                        s2_prefetch = asyncio.create_task(_run_stage2a_prefetch())
+                async with aclosing(collect_model(blind_messages, s2_u, "stage2a", stage2_chunks)) as events:
                     async for event in events:
-                        yield event
-            s1_summary, s1_ans = split_cot_and_answer("".join(chunks))
-            if not s1_ans:
-                raise LLMError("empty", "模型未生成可用总结，已保留阶段观察", True)
-            if TOOL_MARKUP.search(s1_ans):
-                s1_ans = LEAKED
-        except LLMError as err:
-            if s2_prefetch is not None and not s2_prefetch.done():
-                s2_prefetch.cancel()
-                await asyncio.gather(s2_prefetch, return_exceptions=True)
-            add_usage(s1_usage.prompt_tokens, s1_usage.completion_tokens, s1_usage.cached_tokens)
-            if two_stage:
-                yield tool_ev("stage1", "output", stderr=err.message, exit_code=1)
-                yield tool_ev("stage1", "completed", result_count=0)
-            yield {"type": "run.error", "code": err.code, "message": err.message,
-                   "retryable": err.retryable, "model": model, "usage": total_usage()}
-            return
-        except BaseException:
-            if s2_prefetch is not None and not s2_prefetch.done():
-                s2_prefetch.cancel()
-                await asyncio.gather(s2_prefetch, return_exceptions=True)
-            raise
-        add_usage(s1_usage.prompt_tokens, s1_usage.completion_tokens, s1_usage.cached_tokens)
+                        stage2_events.put_nowait(event)
+        finally:
+            stage2_events.put_nowait(None)
 
-    state.stage1_reasoning = s1_summary
-    state.stage1_draft_answer = s1_ans
-    if not two_stage:
-        coverage_note = "部分时段的画面尚未核实。以下回答基于已经取得的证据。\n\n" if incomplete_visual_pass else ""
-        state.final_answer = coverage_note + s1_ans
-        yield {"type": "assistant.message.delta", "delta": state.final_answer}
-        previous = s1_ans
-        for index in range(CONTINUATIONS):
-            if s1_usage is None or s1_usage.finish_reason != "length" or not previous:
-                break
-            online_messages.append({"role": "assistant", "content": previous})
-            online_messages.append({"role": "user", "content": CONTINUE})
+    async def stop_stage2a_prefetch():
+        nonlocal s2_prefetch
+        task, s2_prefetch = s2_prefetch, None
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    try:
+        if need_s1_wrapup:
+            online_messages.append({"role": "user", "content": STAGE1_WRAPUP_PROMPT})
+            steps += 1
             s1_usage, chunks = Usage(), []
             try:
-                async with aclosing(collect_model(online_messages, s1_usage, f"stage1-continue-{index}", chunks)) as events:
-                    async for event in events:
-                        yield event
-            except LLMError:
+                with exact():
+                    async with aclosing(collect_model(online_messages, s1_usage, "stage1", chunks)) as events:
+                        if two_stage:
+                            # Build the blind review from shared evidence before the Stage 1 draft exists.
+                            blind_messages, global_img_n, detail_img_n = _build_blind_full_review_messages(
+                                job, state, question, attachments=attachments, history=past
+                            )
+                            s2_prefetch = asyncio.create_task(_run_stage2a_prefetch())
+                        async for event in events:
+                            yield event
+                s1_summary, s1_ans = split_cot_and_answer("".join(chunks))
+                if not s1_ans:
+                    raise LLMError("empty", "模型未生成可用总结，已保留阶段观察", True)
+                if TOOL_MARKUP.search(s1_ans):
+                    s1_ans = LEAKED
+            except LLMError as err:
+                await stop_stage2a_prefetch()
                 add_usage(s1_usage.prompt_tokens, s1_usage.completion_tokens, s1_usage.cached_tokens)
-                break
+                if two_stage:
+                    yield tool_ev("stage1", "output", stderr=err.message, exit_code=1)
+                    yield tool_ev("stage1", "completed", result_count=0)
+                yield {"type": "run.error", "code": err.code, "message": err.message,
+                       "retryable": err.retryable, "model": model, "usage": total_usage()}
+                return
             add_usage(s1_usage.prompt_tokens, s1_usage.completion_tokens, s1_usage.cached_tokens)
-            _, previous = split_cot_and_answer("".join(chunks))
-            if previous and not TOOL_MARKUP.search(previous):
-                state.final_answer += previous
-                yield {"type": "assistant.message.delta", "delta": previous}
-            else:
-                break
-        totals = total_usage()
-        stop_tag = "（局部证据足够）" if state.early_stopped else ""
-        yield {
-            "type": "run.completed",
-            "steps": steps,
-            "elapsed_ms": round((time.perf_counter() - started) * 1000),
-            "model": model,
-            "usage": totals,
-            "tool_calls": tool_calls,
-            "agent_state": state.as_summary_dict(),
-            "summary": (
-                f"顺序观看 {len(state.memory_chain)} 条观察{stop_tag} · 证据池 {len(state.evidence_pool)} 条"
-                f" · 调用工具 {tool_calls} 次 · {model}"
-            ),
-        }
-        return
 
-    steps += 1
-    yield tool_ev("stage1", "output", stdout="已汇总第一遍的阶段观察与证据", exit_code=0)
-    yield tool_ev("stage1", "completed", result_count=1)
+        state.stage1_reasoning = s1_summary
+        state.stage1_draft_answer = s1_ans
+        if not two_stage:
+            coverage_note = "部分时段的画面尚未核实。以下回答基于已经取得的证据。\n\n" if incomplete_visual_pass else ""
+            state.final_answer = coverage_note + s1_ans
+            yield {"type": "assistant.message.delta", "delta": state.final_answer}
+            previous = s1_ans
+            for index in range(CONTINUATIONS):
+                if s1_usage is None or s1_usage.finish_reason != "length" or not previous:
+                    break
+                online_messages.append({"role": "assistant", "content": previous})
+                online_messages.append({"role": "user", "content": CONTINUE})
+                s1_usage, chunks = Usage(), []
+                try:
+                    async with aclosing(collect_model(online_messages, s1_usage, f"stage1-continue-{index}", chunks)) as events:
+                        async for event in events:
+                            yield event
+                except LLMError:
+                    add_usage(s1_usage.prompt_tokens, s1_usage.completion_tokens, s1_usage.cached_tokens)
+                    break
+                add_usage(s1_usage.prompt_tokens, s1_usage.completion_tokens, s1_usage.cached_tokens)
+                _, previous = split_cot_and_answer("".join(chunks))
+                if previous and not TOOL_MARKUP.search(previous):
+                    state.final_answer += previous
+                    yield {"type": "assistant.message.delta", "delta": previous}
+                else:
+                    break
+            totals = total_usage()
+            stop_tag = "（局部证据足够）" if state.early_stopped else ""
+            yield {
+                "type": "run.completed",
+                "steps": steps,
+                "elapsed_ms": round((time.perf_counter() - started) * 1000),
+                "model": model,
+                "usage": totals,
+                "tool_calls": tool_calls,
+                "agent_state": state.as_summary_dict(),
+                "summary": (
+                    f"顺序观看 {len(state.memory_chain)} 条观察{stop_tag} · 证据池 {len(state.evidence_pool)} 条"
+                    f" · 调用工具 {tool_calls} 次 · {model}"
+                ),
+            }
+            return
 
-    # ==================== Stage 2A: Holistic Full-Video Blind Review ====================
-    yield {"type": "progress.update", "step": "结合全片顺序关键帧与证据池完整复习（Stage 2A）", "percent": 80}
-    steps += 1
-    if not blind_messages:
-        blind_messages, global_img_n, detail_img_n = _build_blind_full_review_messages(
-            job, state, question, attachments=attachments, history=past
-        )
-    yield tool_ev("stage2a", "started", tool_name="review.stage2a_blind")
-    yield tool_ev("stage2a", "input", input={"kind": "params", "params": {
-        "isolated": True,
-        "global_frames": global_img_n,
-        "evidence_images": detail_img_n,
-        "memory_nodes": len(state.memory_chain),
-    }})
-    s2_u, stage2_chunks = Usage(), []
-    try:
+        steps += 1
+        yield tool_ev("stage1", "output", stdout="已汇总第一遍的阶段观察与证据", exit_code=0)
+        yield tool_ev("stage1", "completed", result_count=1)
+
+        # ==================== Stage 2A: Holistic Full-Video Blind Review ====================
+        yield {"type": "progress.update", "step": "结合全片顺序关键帧与证据池完整复习（Stage 2A）", "percent": 80}
+        steps += 1
+        if not blind_messages:
+            blind_messages, global_img_n, detail_img_n = _build_blind_full_review_messages(
+                job, state, question, attachments=attachments, history=past
+            )
+        yield tool_ev("stage2a", "started", tool_name="review.stage2a_blind")
+        yield tool_ev("stage2a", "input", input={"kind": "params", "params": {
+            "isolated": True,
+            "global_frames": global_img_n,
+            "evidence_images": detail_img_n,
+            "memory_nodes": len(state.memory_chain),
+        }})
         if s2_prefetch is not None:
-            s2_u, stage2_chunks, buffered_evs, s2_err = await s2_prefetch
-            for event in buffered_evs:
+            # Only expose Stage 2A after its tool start event and keep reporting progress while it runs.
+            while (event := await stage2_events.get()) is not None:
                 yield event
-            if s2_err is not None:
-                raise s2_err
+            await s2_prefetch
         else:
             with exact():
                 async with aclosing(collect_model(blind_messages, s2_u, "stage2a", stage2_chunks)) as events:
@@ -1271,6 +1267,8 @@ async def run_active_agent(
             "summary": f"顺序观看（全片复习降级兜底） · 调用工具 {tool_calls} 次 · {model}",
         }
         return
+    finally:
+        await stop_stage2a_prefetch()
 
     add_usage(s2_u.prompt_tokens, s2_u.completion_tokens, s2_u.cached_tokens)
     state.stage2_blind_reasoning = s2_summary
