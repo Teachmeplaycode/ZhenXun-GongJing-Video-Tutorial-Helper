@@ -164,7 +164,12 @@ function apply() {
 .study-quiz-settings__type-group legend { margin-bottom: 6px; padding: 0; color: var(--muted); font-size: 12px; }
 .study-quiz-settings__type-group > div { display: flex; flex-wrap: wrap; gap: 6px; }
 .study-quiz-settings__type { display: inline-flex; align-items: center; min-height: 31px; padding: 4px 10px; }
-.study-quiz-settings :is(.study-quiz-settings__choice, .study-quiz-settings__type):has(:checked) { background: var(--study-active, var(--blue-wash)); border-color: var(--blue-soft); }
+.study-quiz-settings :is(.study-quiz-settings__choice, .study-quiz-settings__type):has(:checked) {
+  background: var(--quiz-ink);
+  border-color: var(--quiz-edge);
+  color: var(--quiz-on-ink);
+}
+.study-quiz-settings__choice:has(:checked) > small { color: inherit; }
 .study-quiz-settings :is(.study-quiz-settings__choice, .study-quiz-settings__type):has(:focus-visible) { outline: 2px solid var(--blue); outline-offset: -2px; }
 .study-quiz-settings__footer { justify-content: space-between; flex-wrap: wrap; }
 .study-quiz-settings__actions, .study-quiz-settings__quantity, .study-quiz-settings__stepper { display: flex; align-items: center; gap: 7px; }

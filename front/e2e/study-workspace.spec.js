@@ -306,6 +306,13 @@ test('study controls use the same black hover and white icons in the dark theme'
   await choice.hover()
   await expect(choice).toHaveCSS('background-color', 'rgb(25, 25, 25)')
   await expect(choice).toHaveCSS('color', 'rgb(255, 255, 255)')
+  await dialog.getByRole('checkbox', { name: '多选题', exact: true }).check()
+  await page.mouse.move(0, 0)
+  await expect(choice).toHaveCSS('background-color', 'rgb(25, 25, 25)')
+  await expect(choice).toHaveCSS('color', 'rgb(255, 255, 255)')
+  await expect(dialog.getByRole('button', { name: '出题', exact: true })).toHaveCSS('background-color', 'rgb(25, 25, 25)')
+  await expect(dialog.getByRole('button', { name: '确认', exact: true })).toHaveCSS('background-color', 'rgb(25, 25, 25)')
+  await page.screenshot({ path: test.info().outputPath('question-settings-dark.png'), animations: 'disabled' })
 })
 
 test('a pasted video is parsed and used without leaving the study conversation', async ({ page }) => {
