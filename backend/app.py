@@ -226,9 +226,15 @@ async def sample_with_shots(job: FrameJob, cap: int = MAX_FRAMES) -> None:
     job.filling = True
     try:
         await sample(job)
-        deadline = time.monotonic() + CUTS_WAIT
-        while job.id in cutting and time.monotonic() < deadline:
-            await asyncio.sleep(1)
+        if job.id in cutting:
+            event = cutting_events.setdefault(job.id, asyncio.Event())
+            try:
+                await asyncio.wait_for(event.wait(), timeout=CUTS_WAIT)
+            except asyncio.TimeoutError:
+                pass
+            finally:
+                if job.id not in cutting and cutting_events.get(job.id) is event:
+                    cutting_events.pop(job.id, None)
         record = cuts.load(job.root) or {}
         if record.get("status") != "done":
             return
@@ -315,6 +321,7 @@ async def read_screen(job: FrameJob) -> None:
 
 
 cutting: set[str] = set()  # job ids whose shot changes are being detected
+cutting_events: dict[str, asyncio.Event] = {}
 
 
 async def find_cuts(job: FrameJob) -> None:
@@ -324,6 +331,7 @@ async def find_cuts(job: FrameJob) -> None:
         return
     timer = log.Timer()
     cutting.add(job.id)
+    cutting_events[job.id] = asyncio.Event()
 
     async def refresh():
         job.video = sampling.preserve(job.video, await job.resolver.refresh(job.video))
@@ -341,6 +349,8 @@ async def find_cuts(job: FrameJob) -> None:
         record = cuts.save(job.root, "failed", message="镜头切换检测失败")
     finally:
         cutting.discard(job.id)
+        if event := cutting_events.pop(job.id, None):
+            event.set()
     log.event("cuts", job_id=job.id, status=record["status"], count=len(record["cuts"]), ms=timer.ms)
 
 

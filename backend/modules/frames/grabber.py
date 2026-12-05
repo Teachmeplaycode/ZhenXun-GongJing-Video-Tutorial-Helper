@@ -71,3 +71,36 @@ async def grab_frame(stream: Stream, time_sec: float, out: Path, timeout: float 
     # Keep signed addresses out of logs and messages.
     detail = " ".join(w for w in text.split() if "://" not in w)[-300:]
     return GrabResult(False, classify(text), detail or f"ffmpeg 退出码 {proc.returncode}")
+
+
+async def grab_batch(stream: Stream, items: list[tuple[float, Path]], *,
+                     width: int = FRAME_WIDTH, timeout: float = 90) -> dict[Path, bool]:
+    """Read multiple timestamps from a local file in a single ffmpeg process (fast keyframe seek per output)."""
+    if not items or "://" in stream.url:
+        return {}
+    tmps = [out.with_suffix(".part.jpg") for _, out in items]
+    args = ["ffmpeg", "-nostdin", "-hide_banner", "-v", "error", "-y"]
+    for t, _ in items:
+        args += ["-ss", f"{max(0.0, t):.3f}", "-i", stream.url]
+    vf = f"scale='min({width},iw)':-2"
+    qv = "2" if width > FRAME_WIDTH else "4"
+    for idx, tmp in enumerate(tmps):
+        args += ["-map", f"{idx}:v:0", "-frames:v", "1", "-an", "-vf", vf, "-q:v", qv, str(tmp)]
+    try:
+        proc = await asyncio.create_subprocess_exec(*args, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
+    except FileNotFoundError:
+        return {}
+    try:
+        await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    except asyncio.TimeoutError:
+        proc.kill()
+        await proc.wait()
+    results: dict[Path, bool] = {}
+    for (_, out), tmp in zip(items, tmps):
+        if tmp.is_file() and tmp.stat().st_size > 0:
+            os.replace(tmp, out)
+            results[out] = True
+        else:
+            tmp.unlink(missing_ok=True)
+            results[out] = False
+    return results

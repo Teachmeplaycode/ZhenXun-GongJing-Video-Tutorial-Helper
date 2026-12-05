@@ -14,7 +14,9 @@ from pathlib import Path
 from typing import Awaitable, Callable
 
 from ..video_source import ResolveError, ResolvedVideo, Resolver, Stream
-from .grabber import GrabResult, grab_frame
+from .grabber import GrabResult, grab_batch, grab_frame
+
+LOCAL_BATCH = 16  # local-file frames extracted per single ffmpeg process
 
 Grab = Callable[[Stream, float, Path], Awaitable[GrabResult]]
 
@@ -214,13 +216,39 @@ class FrameJob:
         self.running = True
         self.emit({"type": "started", "indexes": order, "order": "sequential" if sequential else "coarse_first"})
         sem = asyncio.Semaphore(self.concurrency)
+        local_stream = next((s for s in self.video.streams if "://" not in s.url and not s.expired()), None)
 
         async def one(i: int) -> None:
             async with sem:
                 await self._sample(self.slots[i])
 
         try:
-            await asyncio.gather(*(one(i) for i in order))
+            if self.grab is grab_frame and local_stream is not None and len(order) > 1:
+                playable = self.video.playable_duration
+                fallback: list[int] = []
+                for start in range(0, len(order), LOCAL_BATCH):
+                    chunk = order[start:start + LOCAL_BATCH]
+                    batch_slots: list[Slot] = []
+                    for i in chunk:
+                        slot = self.slots[i]
+                        if playable is not None and slot.time > playable - 0.5:
+                            self._finish(slot, "missing", "trial")
+                        else:
+                            batch_slots.append(slot)
+                    if not batch_slots:
+                        continue
+                    items = [(s.time, self.frame_path(s.index)) for s in batch_slots]
+                    got = await grab_batch(local_stream, items)
+                    for slot, (_, path) in zip(batch_slots, items):
+                        slot.attempts += 1
+                        if got.get(path):
+                            self._finish(slot, "ok")
+                        else:
+                            fallback.append(slot.index)
+                if fallback:
+                    await asyncio.gather(*(one(i) for i in fallback))
+            else:
+                await asyncio.gather(*(one(i) for i in order))
         finally:
             self.running = False
             self.emit({"type": "done", "coverage": self.coverage()})
