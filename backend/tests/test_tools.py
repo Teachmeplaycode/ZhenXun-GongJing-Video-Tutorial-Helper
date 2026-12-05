@@ -1,15 +1,17 @@
 import asyncio
 import json
+from contextlib import aclosing
 
 import httpx
 import pytest
 
 from modules.agent.run import run_agent
-from modules.agent.tools import AgentTools, parse_time
+from modules.agent.tools import AgentTools, ToolResult, parse_time
 from modules.frames import FrameJob, GrabResult
 from modules.llm import ChatClient, LLMConfig
 from modules.transcript import Segment, Transcript
 from modules.video_source import ResolveError, ResolvedVideo, Stream
+from modules.video_source.base import Comment, CommentPage
 
 pytestmark = pytest.mark.usefixtures("classic_video_mode")
 
@@ -122,6 +124,121 @@ def test_loop_runs_tool_and_answers(tmp_path):
                      "transcript.search", "vision.deepseek-flash"]
     assert "".join(e["delta"] for e in events if e["type"] == "assistant.message.delta") == "在 [04:10] 她说体重保持在120斤以下。"
     assert events[-1]["type"] == "run.completed" and "调用工具 1 次" in events[-1]["summary"] and "输入 250" in events[-1]["summary"]
+
+
+def client_with_tools(calls, requests):
+    def handler(request):
+        requests.append(json.loads(request.content))
+        if len(requests) == 1:
+            tool_calls = [
+                {"index": i, "id": f"call-{i}", "type": "function",
+                 "function": {"name": name, "arguments": json.dumps(args)}}
+                for i, (name, args) in enumerate(calls)
+            ]
+            return httpx.Response(200, text=sse(
+                {"choices": [{"delta": {"tool_calls": tool_calls}, "finish_reason": "tool_calls"}]},
+            ))
+        return httpx.Response(200, text=sse(
+            {"choices": [{"delta": {"content": "整理完毕"}, "finish_reason": "stop"}]},
+        ))
+
+    return ChatClient(LLMConfig("https://api.deepseek.com", "deepseek-flash", "k"),
+                      transport=httpx.MockTransport(handler))
+
+
+def test_tool_round_reads_comment_pages_in_order(tmp_path):
+    cursors = []
+
+    class CommentsResolver(Resolver):
+        audience = ("comments",)
+
+        async def comments(self, video, sort, cursor):
+            cursors.append(cursor)
+            await asyncio.sleep(0)
+            if cursor is None:
+                return CommentPage([Comment("观众", "第一页内容")], 2, "p2")
+            return CommentPage([Comment("观众", "第二页内容")], 2, None)
+
+    job = make_job(tmp_path, resolver=CommentsResolver())
+    requests = []
+    client = client_with_tools([("read_comments", {"page": 1}), ("read_comments", {"page": 2})], requests)
+
+    async def scenario():
+        return [event async for event in run_agent(job, client, "读评论", web=False, papers=False)]
+
+    events = asyncio.run(scenario())
+    assert events[-1]["type"] == "run.completed"
+    assert cursors == [None, "p2"]
+    results = [m["content"] for m in requests[1]["messages"] if m["role"] == "tool"]
+    assert "第一页内容" in results[0]
+    assert "第二页内容" in results[1]
+
+
+def test_tool_round_reuses_overlapping_frame_reads(tmp_path, monkeypatch):
+    frame_targets = []
+
+    async def grab(stream, timestamp, out):
+        frame_targets.append(out)
+        await asyncio.sleep(0)
+        out.write_bytes(b"jpg")
+        return GrabResult(True)
+
+    monkeypatch.setattr("modules.agent.tools.grab_frame", grab)
+    requests = []
+    args = {"start": 24, "end": 24, "count": 1}
+    client = client_with_tools([("view_frames", args), ("view_frames", args)], requests)
+    job = make_job(tmp_path)
+
+    async def scenario():
+        return [event async for event in run_agent(job, client, "比较画面", web=False, papers=False)]
+
+    events = asyncio.run(scenario())
+    assert events[-1]["type"] == "run.completed"
+    assert len(frame_targets) == 1
+    observed = [event for event in events if event["type"] == "tool_call.output"
+                and event["call_id"] in {"tool1", "tool2"}]
+    assert [event["exit_code"] for event in observed] == [0, 0]
+    assert observed[0]["data"]["frames"] == observed[1]["data"]["frames"]
+
+
+@pytest.mark.parametrize("cancel", [True, False])
+def test_independent_tools_stream_as_ready_and_keep_model_order(tmp_path, monkeypatch, cancel):
+    requests = []
+    client = client_with_tools([("search_transcript", {"query": "slow"}),
+                                ("read_transcript", {})], requests)
+    job = make_job(tmp_path)
+
+    async def scenario():
+        started, release, closed = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+        async def run(self, name, args):
+            if name == "read_transcript":
+                await started.wait()
+                return ToolResult("较快的结果", "已完成")
+            started.set()
+            try:
+                await release.wait()
+                return ToolResult("较慢的结果", "已完成")
+            finally:
+                closed.set()
+
+        monkeypatch.setattr(AgentTools, "run", run)
+        seen = []
+        async with aclosing(run_agent(job, client, "视频说了什么", web=False, papers=False)) as events:
+            async for event in events:
+                if event["type"] == "tool_call.output" and event["call_id"] in {"tool1", "tool2"}:
+                    seen.append(event["call_id"])
+                    if event["call_id"] == "tool2":
+                        if cancel:
+                            break
+                        release.set()
+        assert closed.is_set()
+        assert seen == (["tool2"] if cancel else ["tool2", "tool1"])
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=6))
+    if not cancel:
+        results = [m["tool_call_id"] for m in requests[1]["messages"] if m["role"] == "tool"]
+        assert results == ["call-0", "call-1"]
 
 
 def test_last_round_has_no_tools(tmp_path, monkeypatch):

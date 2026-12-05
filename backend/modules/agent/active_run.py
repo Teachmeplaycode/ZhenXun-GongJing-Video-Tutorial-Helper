@@ -682,7 +682,7 @@ async def run_active_agent(
         )
         yield tool_ev("locate", "completed", result_count=len(found))
 
-    attachments = attached_parts(images or [], located)
+    attachments = await asyncio.to_thread(attached_parts, images or [], located)
 
     vid_dur = float(job.video.duration or 0.0)
     max_rounds, inspect_cap, max_auto_advances, is_dynamic = compute_adaptive_budgets(vid_dur)
@@ -754,8 +754,8 @@ async def run_active_agent(
     transient_visual_turns: list[TransientVisualTurn] = []
     seen_frames: set[tuple[str, float]] = set()
 
-    def add_visual_turn(images, label, start, end, *, kind="step", distilled=False):
-        online_messages.append(image_message(images))
+    async def add_visual_turn(images, label, start, end, *, kind="step", distilled=False):
+        online_messages.append(await asyncio.to_thread(image_message, images))
         paths = {path for _, path in images}
         frames = tuple((read.url, read.time) for read in state.recent_visuals
                        if read.time is not None and read.path in paths)
@@ -780,9 +780,9 @@ async def run_active_agent(
 
     online_messages.append({"role": "user", "content": f"【播放器初始片段】\n{init_res.text}"})
     if init_res.images:
-        add_visual_turn(init_res.images, init_res.summary,
-                        float((init_res.data or {}).get("start", 0.0)),
-                        float((init_res.data or {}).get("end", init_end)))
+        await add_visual_turn(init_res.images, init_res.summary,
+                              float((init_res.data or {}).get("start", 0.0)),
+                              float((init_res.data or {}).get("end", init_end)))
 
     # ==================== Phase 1: Online Sequential ReAct Loop ====================
     auto_advances = 0
@@ -919,9 +919,9 @@ async def run_active_agent(
                     ),
                 })
                 if f_res.images:
-                    add_visual_turn(f_res.images, f_res.summary,
-                                    float((f_res.data or {}).get("start", a_next)),
-                                    float((f_res.data or {}).get("end", b_next)))
+                    await add_visual_turn(f_res.images, f_res.summary,
+                                          float((f_res.data or {}).get("start", a_next)),
+                                          float((f_res.data or {}).get("end", b_next)))
                 continue
 
             stage1_raw_text = round_text if state.finished_watching else ""
@@ -1004,8 +1004,8 @@ async def run_active_agent(
             span_a = min(s[0] for s in batch_spans) if batch_spans else state.cursor_sec
             span_b = max(s[1] for s in batch_spans) if batch_spans else state.cursor_sec
             dom_kind = "step" if any(s[2] == "step" for s in batch_spans) else "inspect"
-            add_visual_turn(batch_images, " | ".join(batch_labels), span_a, span_b, kind=dom_kind,
-                            distilled=state.has_distilled_record_for(span_a, span_b, kind=dom_kind))
+            await add_visual_turn(batch_images, " | ".join(batch_labels), span_a, span_b, kind=dom_kind,
+                                  distilled=state.has_distilled_record_for(span_a, span_b, kind=dom_kind))
 
         # Repetition circuit breaker: break out if the model repeats the same observation despite warning
         if repeat_streak >= MAX_CONSECUTIVE_REPEATS:
@@ -1045,9 +1045,9 @@ async def run_active_agent(
             yield tool_ev(f_cid, "completed", result_count=f_res.count)
             online_messages.append({"role": "user", "content": f"【自动推进游标】\n{f_res.text}"})
             if f_res.images:
-                add_visual_turn(f_res.images, f_res.summary,
-                                float((f_res.data or {}).get("start", a_next)),
-                                float((f_res.data or {}).get("end", b_next)))
+                await add_visual_turn(f_res.images, f_res.summary,
+                                      float((f_res.data or {}).get("start", a_next)),
+                                      float((f_res.data or {}).get("end", b_next)))
 
         if useful_result or state.cursor_sec > cursor_before:
             stalled_rounds = 0
@@ -1092,7 +1092,8 @@ async def run_active_agent(
             slots = [s for s in job.in_time_order() if s.status == "ok" and job.frame_path(s.index).is_file()]
             if slots:
                 pairs = [(f"补读关键帧 · {fine_clock(s.time)}", job.frame_path(s.index)) for s in spread(slots, 6)]
-                parts.extend(image_message(pairs)["content"])
+                extra_images = await asyncio.to_thread(image_message, pairs)
+                parts.extend(extra_images["content"])
         if parts:
             online_messages.append({"role": "user", "content": parts})
             stage1_raw_text = ""
@@ -1152,8 +1153,8 @@ async def run_active_agent(
                     async with aclosing(collect_model(online_messages, s1_usage, "stage1", chunks)) as events:
                         if two_stage:
                             # Build the blind review from shared evidence before the Stage 1 draft exists.
-                            blind_messages, global_img_n, detail_img_n = _build_blind_full_review_messages(
-                                job, state, question, attachments=attachments, history=past
+                            blind_messages, global_img_n, detail_img_n = await asyncio.to_thread(
+                                _build_blind_full_review_messages, job, state, question, attachments=attachments, history=past
                             )
                             s2_prefetch = asyncio.create_task(_run_stage2a_prefetch())
                         async for event in events:
@@ -1226,8 +1227,8 @@ async def run_active_agent(
         yield {"type": "progress.update", "step": "结合全片顺序关键帧与证据池完整复习（Stage 2A）", "percent": 80}
         steps += 1
         if not blind_messages:
-            blind_messages, global_img_n, detail_img_n = _build_blind_full_review_messages(
-                job, state, question, attachments=attachments, history=past
+            blind_messages, global_img_n, detail_img_n = await asyncio.to_thread(
+                _build_blind_full_review_messages, job, state, question, attachments=attachments, history=past
             )
         yield tool_ev("stage2a", "started", tool_name="review.stage2a_blind")
         yield tool_ev("stage2a", "input", input={"kind": "params", "params": {
@@ -1404,7 +1405,8 @@ async def run_active_agent(
             )},
         ]
         if tie_images:
-            arb_content.extend(image_message(tie_images)["content"])
+            tie_message = await asyncio.to_thread(image_message, tie_images)
+            arb_content.extend(tie_message["content"])
         if attachments:
             arb_content.extend(attachments)
         arb_content.append({"type": "text", "text": "请根据上述定点复核的直接画面与量化读数给出最终裁决回答："})

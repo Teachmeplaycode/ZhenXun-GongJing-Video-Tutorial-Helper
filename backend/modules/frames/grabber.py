@@ -59,10 +59,15 @@ async def grab_frame(stream: Stream, time_sec: float, out: Path, timeout: float 
         return GrabResult(False, "error", "未安装 ffmpeg")
     try:
         _, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
-    except asyncio.TimeoutError:
-        proc.kill()
+    except (asyncio.TimeoutError, asyncio.CancelledError) as exc:
+        try:
+            proc.kill()
+        except ProcessLookupError:
+            pass
         await proc.wait()
         tmp.unlink(missing_ok=True)
+        if isinstance(exc, asyncio.CancelledError):
+            raise
         return GrabResult(False, "timeout", f"超过 {timeout:.0f}s")
     text = stderr.decode(errors="replace")
     if proc.returncode == 0 and tmp.is_file() and tmp.stat().st_size > 0:
