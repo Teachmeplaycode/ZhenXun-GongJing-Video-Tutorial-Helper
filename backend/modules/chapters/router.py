@@ -30,6 +30,7 @@ class ChapterService:
         self.workers: dict[str, asyncio.Task] = {}
         self.running: set[str] = set()
         self.revisions: dict[str, int] = {}
+        self._inputs_cache: dict[str, tuple[tuple, dict]] = {}
         self.router = APIRouter()
         self.router.add_api_route('/api/link-jobs/{job_id}/chapters', self.get, methods=['GET'])
 
@@ -75,14 +76,44 @@ class ChapterService:
         self.running.add(job.id)
         self.spawn(self.build(job))
 
+    @staticmethod
+    def _stat_sig(path) -> tuple[int, int] | None:
+        try:
+            st = path.stat()
+            return (st.st_size, st.st_mtime_ns)
+        except OSError:
+            return None
+
+    def _quick_key(self, job) -> tuple:
+        return (
+            tuple((slot.index, slot.status, slot.time, self._stat_sig(job.frame_path(slot.index)))
+                  for slot in job.slots),
+            tuple(_rows(job.transcript.segments if job.transcript else [])),
+            tuple(_rows(job.screentext.segments if job.screentext else [])),
+            self._stat_sig(job.root / cuts.FILE),
+            tuple(self.pending_sources(job)),
+            job.video.duration or 0,
+        )
+
+    async def cached_inputs(self, job) -> dict:
+        key = self._quick_key(job)
+        hit = self._inputs_cache.get(job.id)
+        if hit is not None and hit[0] == key:
+            return hit[1]
+        computed = await asyncio.to_thread(self.inputs, job)
+        self._inputs_cache[job.id] = (key, computed)
+        return computed
+
     def remove(self, job_id):
         self.deleted.add(job_id)
+        self._inputs_cache.pop(job_id, None)
         worker = self.workers.get(job_id)
         if worker is not None:
             worker.cancel()
 
     def invalidate(self, job):
         self.revisions[job.id] = self.revisions.get(job.id, 0) + 1
+        self._inputs_cache.pop(job.id, None)
         (job.root / FILE).unlink(missing_ok=True)
         self.start(job)
 
@@ -160,7 +191,7 @@ class ChapterService:
             return {"status": "unavailable", "chapters": [], "message": "图集没有章节", "summary": ""}
         record = load(job.root)
         if record is not None:
-            inputs = self.inputs(job)
+            inputs = await self.cached_inputs(job)
             stale = record.get('_inputs') != inputs['signature']
             finished_source = set(record.get('_pending_sources', [])) - set(inputs['pending'])
             elapsed = time.time() - record.get('_generated_at', 0)
