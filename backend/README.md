@@ -19,6 +19,8 @@ uv run python scripts/check_links.py # 用 ../datas 里的真实链接验证解�
 
 ## 配置来源
 
+[配置模板](.env.example)列出常用配置、默认值与放置位置。
+
 后端按 `backend/.env` → `backend/.env.accounts` → `backend/.env.local` → 进程环境变量的顺序覆盖同名配置。公网请求还会加载当前访客的账号配置。Settings 界面只管理面板已列出的字段，以下运行参数也可直接写进 `.env.local`。下一次调用会重新读取 `.env.local`。
 
 | 用途 | 文件与进程环境变量均可用 |

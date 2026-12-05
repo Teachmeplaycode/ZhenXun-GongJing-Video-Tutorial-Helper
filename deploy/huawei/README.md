@@ -19,8 +19,8 @@
 - 代码：`/root/workspace/gongjing`。
 - 数据：普通启动脚本默认为 `/root/gongjing-data`；本轮创建的平台卡片覆盖为 `/root/runtime/gongjing/data`。由 `GONGJING_DATA_DIR` 指定，与本机历史数据隔离。
 - ASR：faster-whisper，CPU int8，默认 small、4 线程、单识别任务。首次使用需要下载模型；速度与中文效果需在云端实测。
-- 当前云环境访问 Hugging Face 下载失败，改用 ModelScope 的 `pengzhendong/faster-whisper-small`，约 464 MiB，落盘到 `/root/runtime/gongjing/models/whisper-small`。平台启动脚本显式使用本地路径。
-- OCR：RapidOCR ONNX，默认 2 线程；保留原有 Line、字幕时间线和合并逻辑。
+- 当前云环境访问 Hugging Face 下载失败，改用 ModelScope 的 `pengzhendong/faster-whisper-small`，约 464 MiB，落盘到 `/root/runtime/gongjing/models/whisper-small`。启动脚本优先采用已下载的本地模型。
+- OCR：RapidOCR ONNX，默认 3 线程、1 个抽取任务、2 个截图读取槽位。OMP 与 OpenBLAS 各 2 线程。
 - Mac 原有 mlx-whisper / Vision 默认路径保留。
 - 本机 Ollama 决策服务及 Playwright 浏览器工具在云启动脚本中默认关闭，待单独部署验证后开启。
 - 主问答使用比赛允许且支持图片输入、工具调用与流式输出的模型服务；本项目不把平台编程助手直接当作应用模型接口。
@@ -47,7 +47,7 @@ curl --fail http://127.0.0.1:17080/api/health   # 另开一个终端检查
 
 **进程守护**：不要用 `nohup … &` 长期运行，进程异常退出后不会被拉起。平台卡片使用 `platform-start.sh`，由平台负责启动与重启；普通云主机使用 `deploy/huawei/zhenxun.service`（systemd，`Restart=on-failure`，停止时给进行中的回答 45 秒收尾），用法写在文件开头。
 
-平台卡片请使用 `platform-start.sh` 的内容作为启动脚本；它同时设置本地 ASR 权重路径与沙箱持久化数据目录。普通 `start.sh` 优先采用已下载的 `/root/runtime/gongjing/models/whisper-small` 目录；可用 `ASR_LOCAL_MODEL_DIR` 指定其他预下载目录，或用 `ASR_MODEL` 显式覆盖。没有本地目录时才使用模型名 `small`（首次转写需要访问模型源）。
+平台卡片使用 `platform-start.sh` 的内容作为启动脚本，设置沙箱持久化数据与缓存目录。普通 `start.sh` 优先采用已下载的 `/root/runtime/gongjing/models/whisper-small` 目录；可用 `ASR_LOCAL_MODEL_DIR` 指定其他预下载目录，或用 `ASR_MODEL` 显式覆盖。没有本地目录时才使用模型名 `small`（首次转写需要访问模型源）。
 
 ### 本机 Qwen3-ASR 试用
 
@@ -82,7 +82,7 @@ rapidocr-onnxruntime 声明依赖非 headless 的 `opencv-python`：它需要 li
 
 主模型配置项：`LLM_PROVIDER=deepseek`（本项目通用 OpenAI 兼容客户端名称）、`LLM_BASE_URL`、`LLM_MODEL`、`LLM_API_KEY`。密钥在云端单独配置，不从本机代码包迁移；切勿写进前端或提交到仓库。先确认服务支持 `image_url` 与工具调用；仅文字模型不能承担视频画面问答。
 
-`start.sh` 的配置从进程环境读取；后端也能读取 `backend/.env` 中的模型配置。ASR/OCR 的后端选择优先由启动进程设置。无主模型密钥时 `/api/health` 仍返回 `ok=true`、`model=null`，只代表 Web/API 已启动。
+`start.sh` 从 `deploy/huawei/app.env` 读取运行默认值，启动时已有的非空进程变量优先。模型密钥等私密配置可写到云端的 `backend/.env`。无主模型密钥时 `/api/health` 仍返回 `ok=true`、`model=null`，只代表 Web/API 已启动。
 
 ## 公网演示模式
 

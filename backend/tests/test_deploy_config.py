@@ -33,7 +33,10 @@ def test_each_setting_has_one_home():
     assert not image & settings, f"set in both the Dockerfile and app.env: {image & settings}"
     compose_env = set(re.findall(r"^      ([A-Z_]+):", COMPOSE, flags=re.M))
     assert not compose_env & settings, f"set in both compose.yaml and app.env: {compose_env & settings}"
-    assert {"PUBLIC_DEMO", "ASR_BACKEND", "OCR_BACKEND"} <= settings and "PUBLIC_DEMO" not in image
+    assert {"PUBLIC_DEMO", "ASR_BACKEND", "OCR_BACKEND",
+            "ASR_CPU_THREADS", "OCR_THREADS", "OCR_SLOTS", "OCR_READ_SLOTS",
+            "OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "KEEP_UPLOADS"} <= settings
+    assert "PUBLIC_DEMO" not in image
 
 
 def test_only_the_gateway_may_forward_and_shutdown_waits_for_answers():
