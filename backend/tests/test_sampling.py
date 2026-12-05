@@ -1,8 +1,10 @@
 """Sampling presets and overrides chosen on import, and what they change."""
 import asyncio
+import io
 import json
 
 import pytest
+from fastapi import UploadFile
 from fastapi.testclient import TestClient
 
 from modules.frames import FrameJob, sampling
@@ -139,3 +141,66 @@ def test_uploaded_video_only_runs_ocr_if_requested(tmp_path, monkeypatch, rate):
     assert len(work) == 1
     asyncio.run(work[0])
     assert sorted(ran) == (["cuts", "frames", "ocr", "transcript"] if rate else ["cuts", "frames", "transcript"])
+
+
+def test_upload_generates_chapters_during_import_with_one_cut_scan(tmp_path, monkeypatch):
+    import app
+    from modules.chapters import load
+    from modules.chapters.router import ChapterService
+    from modules.store import SessionStore
+    from modules.transcript import Segment
+
+    tasks, scans = [], []
+    finish = asyncio.Event()
+
+    def spawn(coro):
+        tasks.append(asyncio.create_task(coro))
+
+    async def resolve_file(path, name):
+        return ResolvedVideo("local", "j", "local://j", name, 40.0, [Stream(str(path), {}, "local-file")])
+
+    async def sample_frames(job, cap):
+        await finish.wait()
+
+    async def transcribe(job):
+        job.transcript.segments.append(Segment(0, 40, "已经有可用语音"))
+        await finish.wait()
+
+    async def scan(root, *args, **kwargs):
+        scans.append(root)
+        await finish.wait()
+        return app.cuts.save(root, "done", [])
+
+    class Client:
+        async def stream(self, *args, **kwargs):
+            yield "教程|已看到的操作"
+
+    cutting = set()
+    service = ChapterService(app.get_job, spawn, Client, cutting, app.find_cuts)
+    monkeypatch.setattr(app, "DATA_DIR", tmp_path / "jobs")
+    monkeypatch.setattr(app, "jobs", {})
+    monkeypatch.setattr(app, "store", SessionStore(tmp_path / "db.sqlite3"))
+    monkeypatch.setattr(app, "resolve_file", resolve_file)
+    monkeypatch.setattr(app, "spawn", spawn)
+    monkeypatch.setattr(app, "sample_with_shots", sample_frames)
+    monkeypatch.setattr(app, "transcribe", transcribe)
+    monkeypatch.setattr(app, "cutting", cutting)
+    monkeypatch.setattr(app.cuts, "run", scan)
+    monkeypatch.setattr(app, "chapter_service", service)
+    monkeypatch.setattr(app, "warm_decider", lambda: None)
+
+    async def run():
+        try:
+            response = await app.upload_video(UploadFile(io.BytesIO(b"media"), filename="test.mp4"), "",
+                                              json.dumps({"preset": "standard"}))
+            job = app.jobs[response["job_id"]]
+            while not tasks[0].done() and load(job.root) is None:
+                await asyncio.sleep(0)
+            record = load(job.root)
+            assert record and record["provisional"] and record["chapters"]
+            assert not tasks[0].done() and scans == [job.root]
+        finally:
+            finish.set()
+            await asyncio.gather(*tasks)
+
+    asyncio.run(asyncio.wait_for(run(), timeout=2))

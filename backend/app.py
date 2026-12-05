@@ -708,8 +708,10 @@ async def upload_video(file: UploadFile = File(...), task: str = Form(""), sampl
             work = [frames_run, transcribe(job), find_cuts(job)]
             if plan.ocr_fps:
                 work.append(read_screen(job))
-            await asyncio.gather(*work)
+            # Let the cut scan reserve the job before chapters check for a missing scan.
+            producers = asyncio.gather(*work)
             chapter_service.start(job)
+            await producers
         finally:
             if not KEEP_UPLOADS:
                 path.unlink(missing_ok=True)

@@ -11,6 +11,7 @@ import json
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
+from threading import Lock
 
 from . import split
 from ..frames.preview import picture_data
@@ -24,6 +25,7 @@ MAX_CHAPTER_TEXT = 200
 TEXT_FOR_ONE_PICTURE = 80  # enough non-whitespace text to support a summary; still keep a visual check
 # pending · running · done · empty (nothing to split) · unavailable · failed
 FINISHED = {"done", "empty", "unavailable"}
+_record_io = Lock()  # HTTP polls can read records from a worker while generation writes them
 
 
 @dataclass
@@ -57,7 +59,9 @@ class Chapters:
 
 def load(root: Path) -> dict | None:
     try:
-        return json.loads((root / FILE).read_text())
+        with _record_io:
+            text = (root / FILE).read_text()
+        return json.loads(text)
     except (OSError, ValueError):
         return None
 
@@ -69,7 +73,9 @@ def save(root: Path, status: str, chapters: list[Chapter] | None = None, message
 
 def write_record(root: Path, record: dict) -> dict:
     root.mkdir(parents=True, exist_ok=True)
-    (root / FILE).write_text(json.dumps(record, ensure_ascii=False))
+    text = json.dumps(record, ensure_ascii=False)
+    with _record_io:
+        (root / FILE).write_text(text)
     return record
 
 
