@@ -780,6 +780,60 @@ def test_stop_active_parallel_vision_closes_inflight_batch(tmp_path: Path, monke
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("stop_after", ["stage1-output", "stage2a-input", "stage2a-progress", "stage1-error"])
+def test_prefetched_review_streams_progress_and_closes_with_run(tmp_path, monkeypatch, stop_after):
+    from modules.agent import active_run
+    from modules.llm import LLMError
+
+    job = make_video_job(tmp_path)
+    monkeypatch.setattr(active_run, "compute_adaptive_budgets", lambda _: (0, 0, 0, False))
+
+    async def fake_grab(stream, timestamp, out, timeout=40, width=640):
+        _write_test_jpg(out)
+        return GrabResult(True)
+
+    monkeypatch.setattr("modules.agent.tools.grab_frame", fake_grab)
+
+    async def scenario():
+        review_started, review_closed = asyncio.Event(), asyncio.Event()
+
+        async def model_steps(client, messages, usage, *, call_id, max_tokens, tools=None):
+            if call_id == "stage1":
+                await asyncio.wait_for(review_started.wait(), timeout=3)
+                if stop_after == "stage1-error":
+                    raise LLMError("upstream", "第一遍失败", True)
+                yield "【初版结论】第一遍观察标记"
+                return
+
+            assert call_id == "stage2a"
+            assert "第一遍观察标记" not in str(messages)
+            try:
+                review_started.set()
+                yield {"type": "tool_call.input", "call_id": "stage2a-vision"}
+                await asyncio.Event().wait()
+            finally:
+                review_closed.set()
+
+        monkeypatch.setattr(active_run, "stream_with_model_steps", model_steps)
+        client = SimpleNamespace(config=SimpleNamespace(model="fake"))
+        stop_event = {
+            "stage1-output": ("tool_call.output", "stage1"),
+            "stage2a-input": ("tool_call.input", "stage2a"),
+            "stage2a-progress": ("tool_call.input", "stage2a-vision"),
+            "stage1-error": ("run.error", None),
+        }[stop_after]
+        async with aclosing(active_run.run_active_agent(job, client, "总结整个视频", mode="two_stage")) as events:
+            async for event in events:
+                if (event["type"], event.get("call_id")) == stop_event:
+                    assert review_closed.is_set() == (stop_after == "stage1-error")
+                    break
+            else:
+                pytest.fail(f"missing event {stop_event}")
+        assert review_closed.is_set()
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=6))
+
+
 def test_two_stage_holistic_review_live_observations_and_isolation(tmp_path: Path, monkeypatch):
     from modules.agent import intent
 
