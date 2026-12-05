@@ -1,5 +1,7 @@
 import asyncio
+import base64
 import json
+import os
 
 import httpx
 import pytest
@@ -164,6 +166,30 @@ def test_stream_closed_without_content_is_an_error(tmp_path):
     handler = lambda r: httpx.Response(200, text=": keep-alive\n\n")
     events = collect(run_agent(make_job(tmp_path, ["ok"]), client_for(handler), "q"))
     assert events[-1]["type"] == "run.error" and events[-1]["code"] == "empty"
+
+
+def test_jpeg_cache_ignores_large_images_and_invalidates_replaced_files(tmp_path):
+    from modules.agent.run import _encode_jpeg_cached, attached_parts, encode_jpeg
+
+    frame = tmp_path / "frame.jpg"
+    frame.write_bytes(b"first")
+    first_stat = frame.stat()
+    assert encode_jpeg(frame) == base64.b64encode(b"first").decode()
+
+    replacement = tmp_path / "replacement.jpg"
+    replacement.write_bytes(b"other")
+    os.utime(replacement, ns=(first_stat.st_atime_ns, first_stat.st_mtime_ns))
+    replacement.replace(frame)
+    assert encode_jpeg(frame) == base64.b64encode(b"other").decode()
+
+    before = _encode_jpeg_cached.cache_info()
+    attachment = tmp_path / "attachment.jpg"
+    attachment.write_bytes(b"picture")
+    assert len(attached_parts([attachment])) == 3
+    large = tmp_path / "large.jpg"
+    large.write_bytes(b"x" * (256 * 1024 + 1))
+    assert encode_jpeg(large) == base64.b64encode(large.read_bytes()).decode()
+    assert _encode_jpeg_cached.cache_info() == before
 
 
 def test_the_video_material_is_the_same_for_every_question_so_it_can_be_cached(tmp_path):

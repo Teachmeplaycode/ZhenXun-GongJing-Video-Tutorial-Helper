@@ -63,6 +63,8 @@ OUTSIDE_RE = re.compile(r"(?:哪个|哪款|什么|啥)(?:模板|特效|滤镜|�
                         r"|(?:哪个|哪款|什么|啥)\S{0,8}?(?:做|生成|制作)(?:出来)?的|背景音乐|BGM|bgm|这首歌|什么歌|是谁|出自|原作")
 WEB_TOOLS = {"web_search", "fetch_page", "search_papers", "browse"}
 AUDIENCE_TOOLS = {"read_comments", "read_danmaku"}  # a question about viewers is answered by these, not a web search
+# Tools with no shared cache writes and no incremental events.
+PARALLEL_TOOLS = {"web_search", "search_papers", "read_transcript", "search_transcript", "lookup_software", "read_chapters"}
 AUDIENCE_GUIDE = """
 - read_comments / read_danmaku（有这些工具时）：读这个视频的评论区和弹幕。用户问观众怎么看、评论区说了什么、哪里是高能片段时用。评论和弹幕是观众的看法，引用时说明"评论里有人说""弹幕在 [mm:ss] 刷了……"，不要当成视频本身的内容或事实；点赞多不代表正确。"""
 NUDGE = "你还没有调用 web_search、fetch_page、browse 或 search_papers。用户要求查资料，请先调用工具检索，再根据检索结果回答。"
@@ -197,15 +199,17 @@ def tool_rounds() -> int:
 
 
 @lru_cache(maxsize=256)
-def _encode_jpeg_cached(path_str: str, size: int, mtime_ns: int) -> str:
-    with open(path_str, "rb") as f:
-        return base64.b64encode(f.read()).decode("ascii")
+def _encode_jpeg_cached(path: Path, size: int, mtime_ns: int, inode: int) -> str:
+    return base64.b64encode(path.read_bytes()).decode("ascii")
 
 
 def encode_jpeg(path: "os.PathLike") -> str:
     p = Path(path)
     st = p.stat()
-    return _encode_jpeg_cached(str(p), st.st_size, st.st_mtime_ns)
+    # Bound the size of retained base64 strings even when a frame comes from a photo album.
+    if st.st_size > 256 * 1024:
+        return base64.b64encode(p.read_bytes()).decode("ascii")
+    return _encode_jpeg_cached(p, st.st_size, st.st_mtime_ns, st.st_ino)
 
 
 def image_message(images: list[tuple[str, "os.PathLike"]]) -> dict:
@@ -455,7 +459,7 @@ def attached_parts(images: list, located: dict | None = None) -> list[dict]:
     if readable:
         parts.append({"type": "text", "text": ATTACHED_NOTE.format(n=len(readable))})
     for i, path in enumerate(readable, 1):
-        data = encode_jpeg(path)
+        data = base64.b64encode(Path(path).read_bytes()).decode("ascii")
         parts.append({"type": "text", "text": f"你的截图 {i}"})
         parts.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{data}"}})
         if (located or {}).get(str(path)):
@@ -996,7 +1000,7 @@ async def run_agent(job: FrameJob, client: ChatClient | OllamaClient, question: 
         # Run the requested tools, hand the results back, and let the model continue.
         messages.append(assistant_message("".join(text), asked))
         images = []
-        parallel = len(asked) > 1 and all(c.name != "browse" and c.name not in skills.BY_NAME for c in asked)
+        parallel = len(asked) > 1 and all(call.name in PARALLEL_TOOLS for call in asked)
         if parallel:
             tids = []
             for call in asked:
@@ -1006,11 +1010,26 @@ async def run_agent(job: FrameJob, client: ChatClient | OllamaClient, question: 
                 tids.append(tid)
                 yield tool(tid, "started", tool_name=TRACE_NAMES.get(call.name, call.name))
                 yield tool(tid, "input", input={"kind": "params", "params": call.arguments})
-            results = await asyncio.gather(*(tools.run(c.name, c.arguments) for c in asked))
-            for call, tid, result in zip(asked, tids, results):
-                yield tool(tid, "output", stdout=result.text, data=result.data,
-                           exit_code=1 if result.error else 0)
-                yield tool(tid, "completed", result_count=result.count)
+            async def run_one(index, call):
+                return index, await tools.run(call.name, call.arguments)
+
+            tasks = [asyncio.create_task(run_one(index, call)) for index, call in enumerate(asked)]
+            results: dict[int, ToolResult] = {}
+            try:
+                for task in asyncio.as_completed(tasks):
+                    index, result = await task
+                    results[index] = result
+                    tid = tids[index]
+                    yield tool(tid, "output", stdout=result.text, data=result.data,
+                               exit_code=1 if result.error else 0)
+                    yield tool(tid, "completed", result_count=result.count)
+            finally:
+                for task in tasks:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+            for index, call in enumerate(asked):
+                result = results[index]
                 messages.append(tool_message(call, result.text))
                 images += result.images
         else:

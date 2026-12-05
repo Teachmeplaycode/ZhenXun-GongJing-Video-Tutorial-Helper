@@ -414,6 +414,34 @@ def test_active_tools_pause_fast_forward_causal_guard_and_evidence(tmp_path: Pat
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("legacy_cache", [False, True])
+def test_crop_reuses_hd_frame_on_disk(tmp_path, monkeypatch, legacy_cache):
+    job = make_video_job(tmp_path)
+    state = VideoAgentState(video_id=job.id, video_duration=9, cursor_sec=3, watched_until_sec=3)
+    base = AgentTools(job)
+    active = ActiveVideoTools(base, state)
+    reads = []
+
+    async def sharp(timestamp, out, width):
+        reads.append(out)
+        _write_test_jpg(out)
+        return True
+
+    monkeypatch.setattr(base, "sharp", sharp)
+
+    async def scenario():
+        if legacy_cache:
+            _write_test_jpg(job.root / "detail" / "zoomsrc-000002000.jpg")
+        else:
+            paused = await active.pause_at(timestamp=2)
+            assert not paused.error
+        crop = await active.crop_and_zoom(timestamp=2, bbox=[0.2, 0.1, 0.7, 0.8])
+        assert not crop.error and crop.images[0][1].is_file()
+
+    asyncio.run(scenario())
+    assert reads == ([] if legacy_cache else [job.root / "extra" / "00000200-hd.jpg"])
+
+
 def test_pause_fallback_reports_the_cached_frame_timestamp(tmp_path: Path, monkeypatch):
     job = make_video_job(tmp_path, duration=12.0, n_slots=4)
     for slot, time in zip(job.slots, (1.0, 3.0, 6.0, 11.0)):

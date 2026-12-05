@@ -1045,6 +1045,9 @@ class ActiveVideoTools:
             extra_dir = self.job.root / "extra"
             extra_dir.mkdir(parents=True, exist_ok=True)
             src_path = extra_dir / f"{int(round(t * 100)):08d}-hd.jpg"
+            legacy_path = self.job.root / "detail" / f"zoomsrc-{int(round(t * 1000)):09d}.jpg"
+            if not src_path.is_file() and legacy_path.is_file():
+                src_path = legacy_path
             got_hd = src_path.is_file() or await self.base.sharp(t, src_path, DETAIL_WIDTH)
             if not got_hd:
                 ok_slots = [s for s in self.job.in_time_order() if s.status == "ok" and self.job.frame_path(s.index).is_file()]
