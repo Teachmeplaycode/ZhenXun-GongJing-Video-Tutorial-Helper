@@ -416,6 +416,27 @@ export async function streamLinkJob(jobId, since, onEvent, signal, { incomplete 
 /** Most recently used first: [{ id, title, author, video_id, duration, frames_ok, frames_total, cover_index, questions, last_question, updated }] */
 export const listSessions = ({ signal } = {}) => linkRequest('/api/sessions', { signal }).then((body) => body.sessions)
 
+export const listSessionsWithFolders = ({ signal } = {}) => linkRequest('/api/sessions', { signal }).then((body) => ({
+  sessions: body.sessions || [],
+  folders: body.folders || [],
+}))
+
+export const createSessionFolder = (name) => postJson('/api/session-folders', { name }).then((body) => body.folder)
+
+export const renameSessionFolder = (id, name) => linkRequest(`/api/session-folders/${id}`, {
+  method: 'PATCH',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ name }),
+}).then((body) => body.folder)
+
+export const deleteSessionFolder = (id) => linkRequest(`/api/session-folders/${id}`, { method: 'DELETE' })
+
+export const moveSessionToFolder = (sessionId, folderId) => linkRequest(`/api/sessions/${sessionId}/folder`, {
+  method: 'PATCH',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ folder_id: folderId ?? null }),
+})
+
 /** Finished tutorials anyone may open on the public site (backend SAMPLE_SESSIONS). */
 export const listSamples = () => linkRequest('/api/samples').then((body) => body.samples || []).catch(() => [])
 

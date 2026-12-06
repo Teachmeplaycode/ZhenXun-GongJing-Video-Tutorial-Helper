@@ -10,14 +10,31 @@ import '../styles/history-drawer.css'
 
 // One saved session: cover frame, title, and a mono line of identifiers and counts.
 // Deleting asks for a second click on the same button.
-export function SessionItem({ session, current = false, compact = false, onOpen, onDelete }) {
+export function SessionItem({
+  session,
+  current = false,
+  compact = false,
+  draggable = false,
+  dragging = false,
+  onDragStart,
+  onDragEnd,
+  onOpen,
+  onDelete,
+}) {
   const [confirming, setConfirming] = useState(false)
   const s = session
   const part = s.part > 1 ? ` · P${s.part}` : ''
   const CoverIcon = s.kind === 'images' ? IconImage : IconFilm
   const age = fmtAgo(s.updated)
   return (
-    <li className={`session-item ${compact ? 'session-item--compact' : ''}`} data-current={current || undefined}>
+    <li
+      className={`session-item ${compact ? 'session-item--compact' : ''}`}
+      data-current={current || undefined}
+      draggable={draggable || undefined}
+      data-dragging={dragging || undefined}
+      onDragStart={onDragStart}
+      onDragEnd={onDragEnd}
+    >
       <button type="button" className="session-item__open" onClick={() => onOpen(s.id)} title={s.title}>
         {compact ? null : (
           <span className="session-item__cover">

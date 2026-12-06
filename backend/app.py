@@ -2099,10 +2099,83 @@ async def logout(platform: str, request: Request):
     return await accounts.status(platform)
 
 
+class FolderRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=80)
+
+
+class MoveSessionFolderRequest(BaseModel):
+    folder_id: str | None = None
+
+
+def _folder_name(raw: str) -> str:
+    name = raw.strip()
+    if not name or len(name) > 40:
+        raise HTTPException(422, "文件夹名称需为 1-40 个字符")
+    return name
+
+
+def _session_owner() -> tuple[str, str | None]:
+    if visitors.enabled():
+        owner = visitors.current.get()
+        return owner, owner
+    return "", None
+
+
 @app.get("/api/sessions")
 async def list_sessions(limit: int = 50):
-    """Saved sessions, most recently used first."""
-    return {"sessions": store.list(limit, owner=visitors.current.get() if visitors.enabled() else None)}
+    """Saved sessions, most recently used first, along with custom folders."""
+    owner = visitors.current.get() if visitors.enabled() else None
+    return {"sessions": store.list(limit, owner=owner), "folders": store.list_folders(owner=owner)}
+
+
+@app.get("/api/session-folders")
+async def list_session_folders():
+    """List custom session folders for the current owner."""
+    _, owner_filter = _session_owner()
+    return {"folders": store.list_folders(owner=owner_filter)}
+
+
+@app.post("/api/session-folders")
+async def create_session_folder(body: FolderRequest):
+    """Create a custom folder in the session sidebar."""
+    owner_write, _ = _session_owner()
+    return {"folder": store.create_folder(_folder_name(body.name), owner=owner_write)}
+
+
+@app.patch("/api/session-folders/{folder_id}")
+async def rename_session_folder(folder_id: str, body: FolderRequest):
+    """Rename a custom session folder."""
+    _, owner_filter = _session_owner()
+    folder = store.rename_folder(folder_id, _folder_name(body.name), owner=owner_filter)
+    if folder is None:
+        raise HTTPException(404, "文件夹不存在")
+    return {"folder": folder}
+
+
+@app.delete("/api/session-folders/{folder_id}")
+async def delete_session_folder(folder_id: str):
+    """Delete a custom folder while keeping its sessions uncategorized."""
+    _, owner_filter = _session_owner()
+    if not store.delete_folder(folder_id, owner=owner_filter):
+        raise HTTPException(404, "文件夹不存在")
+    return {"ok": True}
+
+
+@app.patch("/api/sessions/{session_id}/folder")
+async def move_session_folder(session_id: str, body: MoveSessionFolderRequest):
+    """Move a conversation into a custom folder or back to uncategorized."""
+    root_id = store.conversation_id(session_id)
+    if root_id is None:
+        raise HTTPException(404, "会话不存在")
+    if not mine(root_id):
+        raise HTTPException(403, "示例视频不能移动分类")
+    _, owner_filter = _session_owner()
+    folder_id = (body.folder_id or "").strip() or None
+    if folder_id is not None and store.get_folder(folder_id, owner=owner_filter) is None:
+        raise HTTPException(404, "文件夹不存在")
+    if not store.move_session(root_id, folder_id, owner=owner_filter):
+        raise HTTPException(404, "会话不存在")
+    return {"ok": True, "session_id": root_id, "folder_id": folder_id}
 
 
 @app.get("/api/sessions/{session_id}")

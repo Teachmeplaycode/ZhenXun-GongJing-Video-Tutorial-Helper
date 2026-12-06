@@ -43,3 +43,6 @@ export const IconChat = (p) => <Icon {...p}><path d="M3 3.5h10a.8.8 0 01.8.8v6a.
 export const IconCompass = (p) => <Icon {...p}><circle cx="8" cy="8" r="5.5" /><path d="M10.2 5.8L9 9 5.8 10.2 7 7z" /></Icon>
 export const IconClock = (p) => <Icon {...p}><circle cx="8" cy="8" r="5.5" /><path d="M8 5v3l2 1.5" /></Icon>
 export const IconSettings = (p) => <Icon {...p}><circle cx="8" cy="8" r="2.5" /><path d="M8 2v2M8 12v2M14 8h-2M4 8H2M12.2 3.8l-1.4 1.4M5.2 10.8l-1.4 1.4M12.2 12.2l-1.4-1.4M5.2 5.2L3.8 3.8" /></Icon>
+export const IconFolder = (p) => <Icon {...p}><path d="M2.2 4.5a1 1 0 011-1h3l1.3 1.5h5.3a1 1 0 011 1v6.2a1 1 0 01-1 1H3.2a1 1 0 01-1-1z" /></Icon>
+export const IconFolderPlus = (p) => <Icon {...p}><path d="M2.2 4.5a1 1 0 011-1h3l1.3 1.5h5.3a1 1 0 011 1v6.2a1 1 0 01-1 1H3.2a1 1 0 01-1-1z" /><path d="M8 7v3.4M6.3 8.7h3.4" /></Icon>
+export const IconEdit = (p) => <Icon {...p}><path d="M11 3.2l1.8 1.8-6.8 6.8-2.3.5.5-2.3z" /></Icon>

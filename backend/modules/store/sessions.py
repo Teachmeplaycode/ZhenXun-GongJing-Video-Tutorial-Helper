@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
+import uuid
 from pathlib import Path
 
 from modules.frames import FrameJob, sampling
@@ -20,6 +21,15 @@ from modules.video_source import Part, ResolvedVideo, Resolver
 HISTORY_TURNS = 4  # earlier question/answer pairs sent back to the model
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS session_folders (
+  id TEXT PRIMARY KEY,
+  owner TEXT NOT NULL DEFAULT '',
+  name TEXT NOT NULL,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created REAL NOT NULL,
+  updated REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS session_folders_owner ON session_folders(owner, sort_order, created);
 CREATE TABLE IF NOT EXISTS sessions (
   id TEXT PRIMARY KEY,
   created REAL NOT NULL,
@@ -33,7 +43,8 @@ CREATE TABLE IF NOT EXISTS sessions (
   context_terms TEXT,             -- ContextTerms.as_dict(): {software, terms, shortcuts, applied_events}
   owner TEXT NOT NULL DEFAULT '', -- the visitor who made it in the public demo (modules/visitors); '' locally
   parent_id TEXT REFERENCES sessions(id) ON DELETE CASCADE,
-  source_order INTEGER NOT NULL DEFAULT 0
+  source_order INTEGER NOT NULL DEFAULT 0,
+  folder_id TEXT REFERENCES session_folders(id) ON DELETE SET NULL
 );
 CREATE TABLE IF NOT EXISTS messages (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -80,7 +91,10 @@ class SessionStore:
             self.db.execute("ALTER TABLE sessions ADD COLUMN parent_id TEXT REFERENCES sessions(id) ON DELETE CASCADE")
         if "source_order" not in columns:
             self.db.execute("ALTER TABLE sessions ADD COLUMN source_order INTEGER NOT NULL DEFAULT 0")
+        if "folder_id" not in columns:
+            self.db.execute("ALTER TABLE sessions ADD COLUMN folder_id TEXT REFERENCES session_folders(id) ON DELETE SET NULL")
         self.db.execute("CREATE INDEX IF NOT EXISTS sessions_parent ON sessions(parent_id, source_order, created)")
+        self.db.execute("CREATE INDEX IF NOT EXISTS sessions_folder ON sessions(folder_id)")
 
     def close(self) -> None:
         self.db.close()
@@ -137,8 +151,9 @@ class SessionStore:
         return None if row is None else row[0]
 
     def reassign(self, old: str, new: str) -> int:
-        """Give `old`'s sessions to `new` (a browser signing in to an account); how many moved."""
+        """Give `old`'s sessions and folders to `new` (a browser signing in to an account); how many sessions moved."""
         with self.db:
+            self.db.execute("UPDATE session_folders SET owner = ? WHERE owner = ?", (new, old))
             return self.db.execute("UPDATE sessions SET owner = ? WHERE owner = ?", (new, old)).rowcount
 
     def ids(self) -> set[str]:
@@ -154,7 +169,7 @@ class SessionStore:
     def list(self, limit: int = 50, owner: str | None = None, *, include_attached: bool = False) -> list[dict]:
         """Most recently used first; only `owner`'s when given."""
         rows = self.db.execute("""
-            SELECT s.id, s.created, s.updated, s.video, s.slots, json_extract(s.transcript, '$.status') AS transcript,
+            SELECT s.id, s.created, s.updated, s.folder_id, s.video, s.slots, json_extract(s.transcript, '$.status') AS transcript,
                    (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id AND m.role = 'user') AS questions,
                    (SELECT content FROM messages m WHERE m.session_id = s.id AND m.role = 'user'
                      ORDER BY m.id DESC LIMIT 1) AS last_question,
@@ -173,6 +188,7 @@ class SessionStore:
                 last_question = f"/{command}" if command else ""
             items.append({
                 "id": row["id"], "created": row["created"], "updated": row["updated"],
+                "folder_id": row["folder_id"],
                 "title": video["title"], "author": video["author"], "platform": video["platform"],
                 "video_id": video["video_id"], "part": video["part"], "duration": video["duration"],
                 "kind": video.get("kind") or "video", "image_count": video.get("image_count") or 0,
@@ -181,6 +197,86 @@ class SessionStore:
                 "questions": row["questions"], "last_question": last_question,
             })
         return items
+
+    # ---- folders -------------------------------------------------------------------------
+    @staticmethod
+    def _folder_dict(row: sqlite3.Row) -> dict:
+        return {
+            "id": row["id"],
+            "name": row["name"],
+            "sort_order": row["sort_order"],
+            "created": row["created"],
+            "updated": row["updated"],
+        }
+
+    def list_folders(self, owner: str | None = None) -> list[dict]:
+        rows = self.db.execute(
+            """SELECT id, name, sort_order, created, updated
+               FROM session_folders
+               WHERE (? IS NULL OR owner = ?)
+               ORDER BY sort_order ASC, created ASC, id ASC""",
+            (owner, owner),
+        ).fetchall()
+        return [self._folder_dict(row) for row in rows]
+
+    def get_folder(self, folder_id: str, owner: str | None = None) -> dict | None:
+        row = self.db.execute(
+            """SELECT id, owner, name, sort_order, created, updated
+               FROM session_folders WHERE id = ?""",
+            (folder_id,),
+        ).fetchone()
+        if row is None or (owner is not None and row["owner"] != owner):
+            return None
+        return self._folder_dict(row)
+
+    def create_folder(self, name: str, owner: str = "") -> dict:
+        clean_name = name.strip()
+        folder_id = uuid.uuid4().hex[:12]
+        now = time.time()
+        with self.db:
+            next_order = self.db.execute(
+                "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM session_folders WHERE owner = ?",
+                (owner,),
+            ).fetchone()[0]
+            self.db.execute(
+                """INSERT INTO session_folders (id, owner, name, sort_order, created, updated)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                (folder_id, owner, clean_name, next_order, now, now),
+            )
+        return {"id": folder_id, "name": clean_name, "sort_order": next_order, "created": now, "updated": now}
+
+    def rename_folder(self, folder_id: str, name: str, owner: str | None = None) -> dict | None:
+        if self.get_folder(folder_id, owner=owner) is None:
+            return None
+        clean_name = name.strip()
+        now = time.time()
+        with self.db:
+            self.db.execute(
+                "UPDATE session_folders SET name = ?, updated = ? WHERE id = ?",
+                (clean_name, now, folder_id),
+            )
+        return self.get_folder(folder_id, owner=owner)
+
+    def delete_folder(self, folder_id: str, owner: str | None = None) -> bool:
+        if self.get_folder(folder_id, owner=owner) is None:
+            return False
+        with self.db:
+            self.db.execute("UPDATE sessions SET folder_id = NULL WHERE folder_id = ?", (folder_id,))
+            self.db.execute("DELETE FROM session_folders WHERE id = ?", (folder_id,))
+        return True
+
+    def move_session(self, session_id: str, folder_id: str | None, owner: str | None = None) -> bool:
+        root_id = self.conversation_id(session_id) or session_id
+        row = self.db.execute("SELECT id, owner FROM sessions WHERE id = ?", (root_id,)).fetchone()
+        if row is None or (owner is not None and row["owner"] != owner):
+            return False
+        if folder_id is not None:
+            folder_owner = owner if owner is not None else row["owner"]
+            if self.get_folder(folder_id, owner=folder_owner) is None:
+                return False
+        with self.db:
+            self.db.execute("UPDATE sessions SET folder_id = ? WHERE id = ?", (folder_id, root_id))
+        return True
 
     def restore(self, session_id: str, resolver: Resolver, root: Path) -> FrameJob | None:
         """Rebuild a FrameJob from a saved session. It has no stream addresses until re-resolved."""

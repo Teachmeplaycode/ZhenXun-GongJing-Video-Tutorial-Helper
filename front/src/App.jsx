@@ -29,7 +29,7 @@ import AnalyzeHud from './stages/AnalyzeHud'
 import MobileProcessing from './stages/MobileProcessing'
 import ChatStage from './stages/ChatStage'
 import PictureGallery from './components/PictureGallery'
-import { createLinkJob, deleteSession, deleteSource, downloadClip, listSamples, fetchChapters, fetchCuts, fetchSource, getHealth, getLinkJob, getSession, signOut, linkFrameUrl, listSessions, retryLinkJob, streamLinkJob, uploadImages, uploadVideo } from './api/client'
+import { createLinkJob, createSessionFolder, deleteSession, deleteSessionFolder, deleteSource, downloadClip, listSamples, fetchChapters, fetchCuts, fetchSource, getHealth, getLinkJob, getSession, signOut, linkFrameUrl, listSessionsWithFolders, moveSessionToFolder, renameSessionFolder, retryLinkJob, streamLinkJob, uploadImages, uploadVideo } from './api/client'
 import SourcePlayer from './components/SourcePlayer'
 import EvidenceBadge from './components/EvidenceBadge'
 import { EvidenceContext } from './lib/evidence'
@@ -151,6 +151,7 @@ export default function App() {
   const [coverage, setCoverage] = useState(null)
   const [initialMessages, setInitialMessages] = useState([])
   const [sessions, setSessions] = useState([])
+  const [sessionFolders, setSessionFolders] = useState([])
   const [sessionsError, setSessionsError] = useState('')
   const [historyOpen, setHistoryOpen] = useState(false)
   const inConversation = stage === 'chat' || stage === 'pictures'
@@ -418,9 +419,10 @@ export default function App() {
   const refreshSessions = useCallback(async () => {
     const revision = ++sessionListRevision.current
     try {
-      const list = await listSessions()
+      const { sessions: list, folders } = await listSessionsWithFolders()
       if (revision !== sessionListRevision.current) return
       setSessions(list)
+      setSessionFolders(folders)
       setSessionsError('')
     } catch (err) {
       if (revision === sessionListRevision.current) setSessionsError(err.message)
@@ -1029,10 +1031,11 @@ export default function App() {
     try {
       if (!id && direct) {
         const revision = ++sessionListRevision.current
-        const recent = await listSessions({ signal })
+        const { sessions: recent, folders } = await listSessionsWithFolders({ signal })
         if (signal.aborted) return
         if (revision === sessionListRevision.current) {
           setSessions(recent)
+          setSessionFolders(folders)
           setSessionsError('')
         }
         id = recent[0]?.id
@@ -1149,6 +1152,36 @@ export default function App() {
       await refreshSessions()
     } catch (err) {
       setSessionsError(err.message)
+    }
+  }
+
+  const handleCreateFolder = async (name) => {
+    const folder = await createSessionFolder(name)
+    setSessionFolders((prev) => [...prev, folder])
+    return folder
+  }
+
+  const handleRenameFolder = async (id, name) => {
+    const folder = await renameSessionFolder(id, name)
+    setSessionFolders((prev) => prev.map((item) => (item.id === id ? folder : item)))
+    return folder
+  }
+
+  const handleDeleteFolder = async (id) => {
+    await deleteSessionFolder(id)
+    setSessionFolders((prev) => prev.filter((item) => item.id !== id))
+    setSessions((prev) => prev.map((item) => (item.folder_id === id ? { ...item, folder_id: null } : item)))
+  }
+
+  const handleMoveSession = async (sessionId, folderId) => {
+    const target = folderId ?? null
+    setSessions((prev) => prev.map((item) => (item.id === sessionId ? { ...item, folder_id: target } : item)))
+    try {
+      await moveSessionToFolder(sessionId, target)
+    } catch (err) {
+      await refreshSessions()
+      setSessionsError(err.message)
+      throw err
     }
   }
 
@@ -1398,8 +1431,11 @@ export default function App() {
         />
       ) : null}
       {desktopLayout ? (
-        <ConversationSidebar open={sidebarOpen} sessions={sessions} error={sessionsError}
-          currentId={conversationId} currentTitle={importActivity?.sources.find((item) => item.id === conversationId)?.title || video?.title} onNew={newConversation} onOpen={openSession} onDelete={removeSession}
+        <ConversationSidebar open={sidebarOpen} sessions={sessions} folders={sessionFolders} error={sessionsError}
+          currentId={conversationId} currentTitle={importActivity?.sources.find((item) => item.id === conversationId)?.title || video?.title}
+          onNew={newConversation} onOpen={openSession} onDelete={removeSession}
+          onCreateFolder={handleCreateFolder} onRenameFolder={handleRenameFolder}
+          onDeleteFolder={handleDeleteFolder} onMoveSession={handleMoveSession}
           onClose={() => {
             setSidebarOpen(false)
             sidebarToggleRef.current?.focus()
