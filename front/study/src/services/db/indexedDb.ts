@@ -4,6 +4,7 @@ import { isManualAssessment, summarizeScore } from '../grading/grader'
 import { applyResults, mistakeId } from '../mistakes/mistakeBook'
 import { restoreQuestionType } from '../questions/questionTypes'
 import { restoreLegacyWriting } from '../questions/legacyWriting'
+import { applyOrganizationSnapshot } from './organizationSnapshot'
 
 const DEFERRED_BY_USER = '保留为待复习'
 
@@ -194,13 +195,15 @@ export async function saveStudySet(studySet: StudySet): Promise<void> {
   }
   const tx = db.transaction('studySets', 'readwrite')
   const saved = await tx.store.get(studySet.id)
-  const sameRequest = saved?.aiOrganization?.requestId === studySet.aiOrganization.requestId
-  const next = sameRequest ? { ...studySet, aiOrganization: saved?.aiOrganization } : studySet
-  if (sameRequest && saved?.aiOrganization?.status === 'complete' && studySet.aiOrganization.status !== 'complete' && !next.questions.length) {
-    next.questions = saved.questions
-    next.unassignedFigureAssetIds = saved.unassignedFigureAssetIds
+  const next = cloneForDb(studySet)
+  if (saved?.aiOrganization) {
+    if (saved.aiOrganization.status === 'complete' &&
+      (saved.aiOrganization.requestId !== studySet.aiOrganization.requestId || studySet.aiOrganization.status !== 'complete')) {
+      applyOrganizationSnapshot(next, saved)
+    }
+    next.aiOrganization = saved.aiOrganization
   }
-  await tx.store.put(cloneForDb(next))
+  await tx.store.put(next)
   await tx.done
 }
 
@@ -236,6 +239,29 @@ export async function updateOrganizingStudySet(
     await tx.done.catch(() => {})
     throw error
   }
+}
+
+export async function retryOrganizingStudySet(
+  id: string, failedRequestId: string, newRequestId: string,
+): Promise<StudySet | undefined> {
+  const db = await getDb()
+  const tx = db.transaction('studySets', 'readwrite')
+  const set = await tx.store.get(id)
+  const failed = set?.aiOrganization
+  if (!set?.sourceAssetId || failed?.status !== 'failed' || failed.requestId !== failedRequestId) {
+    await tx.done
+    return
+  }
+
+  set.aiOrganization = failed.retrySameRequest
+    ? {
+      status: 'queued', requestId: failed.requestId, jobId: failed.jobId,
+      completedBatches: failed.completedBatches, totalBatches: failed.totalBatches,
+    }
+    : { status: 'queued', requestId: newRequestId }
+  await tx.store.put(cloneForDb(set))
+  await tx.done
+  return set
 }
 
 export async function saveImportedStudySet(studySet: StudySet, assets: readonly StudyAsset[]): Promise<void> {

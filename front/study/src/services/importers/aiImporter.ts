@@ -4,6 +4,13 @@ import { readLocal, removeLocal, writeLocal } from '../db/browserStorage'
 
 export const PENDING_IMPORT_KEY = 'review.pending-ai-import'
 
+export function isRetryableOrganizationTransport(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return true
+  if ('terminal' in error && error.terminal === true) return false
+  if (!('status' in error) || typeof error.status !== 'number') return true
+  return error.status === 408 || error.status === 429 || (error.status >= 500 && error.status < 600)
+}
+
 export async function aiRequest<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(recallApiUrl(`/api/ai${path}`), init)
   const payload = await response.json().catch(() => null)
@@ -50,10 +57,13 @@ export async function waitForAiImport(id: string, onProgress: (job: AiImportJob)
       throw error
     }
     await onProgress(job)
-    if (job.status === 'complete' && job.result) return job.result
+    if (job.status === 'complete') {
+      if (job.result) return job.result
+      throw Object.assign(new Error('整理任务已结束，但未返回可核对的结果'), { terminal: true })
+    }
     if (job.status === 'failed' || job.status === 'cancelled') {
       if (readLocal(PENDING_IMPORT_KEY) === id) removeLocal(PENDING_IMPORT_KEY)
-      throw new Error(job.error || '已取消导入')
+      throw Object.assign(new Error(job.error || '已取消导入'), { terminal: true })
     }
     await new Promise((resolve) => setTimeout(resolve, 1400))
   }

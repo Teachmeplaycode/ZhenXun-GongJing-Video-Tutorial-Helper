@@ -124,6 +124,7 @@ export type StudySetAiOrganization = {
   suggestedCount?: number
   warning?: string
   error?: string
+  retrySameRequest?: boolean
 }
 
 export type StudySet = {

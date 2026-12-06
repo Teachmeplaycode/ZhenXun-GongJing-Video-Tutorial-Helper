@@ -192,9 +192,12 @@ test('Recall saves the original bank before AI responds and retries from the sav
     }
     await route.fulfill({ status: 202, json: { ...job, id: 'organize-retry' } })
   })
-  await page.route('**/api/study/recall/api/ai/imports/organize-first', (route) => route.fulfill({
-    json: { ...job, status: 'failed', error: '模拟模型服务不可用' },
-  }))
+  let pollsBeforeFailure = 0
+  await page.route('**/api/study/recall/api/ai/imports/organize-first', (route) => {
+    pollsBeforeFailure += 1
+    if (pollsBeforeFailure === 1) return route.fulfill({ status: 502, json: { detail: '模拟临时断线' } })
+    return route.fulfill({ json: { ...job, status: 'failed', error: '模拟模型服务不可用' } })
+  })
   await page.route('**/api/study/recall/api/ai/imports/organize-retry', (route) => route.fulfill({
     json: {
       ...job, id: 'organize-retry', status: 'complete', stage: '已完成', questionCount: 1,
@@ -246,6 +249,8 @@ test('Recall saves the original bank before AI responds and retries from the sav
 
   await expect(bank.getByText('AI 整理未完成，题库已保留', { exact: true })).toBeVisible()
   await expect(bank.getByText('模拟模型服务不可用', { exact: true })).toBeVisible()
+  expect(pollsBeforeFailure).toBeGreaterThanOrEqual(2)
+  expect(calls).toHaveLength(1)
   await page.reload()
   await knowledge.click()
   await expect(bank.getByRole('button', { name: '重试 AI 整理', exact: true })).toBeVisible()

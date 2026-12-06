@@ -17,7 +17,6 @@ import type {
   QuizQuestion,
   ReviewMode,
   StudySet,
-  StudySetAiOrganization,
   UserAnswer,
 } from '../types'
 import {
@@ -29,6 +28,7 @@ import {
   saveAttempt,
   saveStudyAssets,
   saveImportedStudySet,
+  retryOrganizingStudySet,
   saveStudySet,
   listStudySets,
   recordReviewStats,
@@ -369,9 +369,10 @@ export const useReviewStore = defineStore('review', {
       const saved = this.recentSets.find((set) => set.id === setId)
       if (!saved?.sourceAssetId || saved.aiOrganization?.status !== 'failed' || retryingOrganizations.has(setId)) return
       retryingOrganizations.add(setId)
-      const aiOrganization: StudySetAiOrganization = { status: 'queued', requestId: crypto.randomUUID() }
       try {
-        await saveStudySet({ ...saved, aiOrganization })
+        const updated = await retryOrganizingStudySet(setId, saved.aiOrganization.requestId, crypto.randomUUID())
+        if (!updated?.aiOrganization) return
+        const { aiOrganization } = updated
         this.recentSets = this.recentSets.map((set) => set.id === setId ? { ...set, aiOrganization } : set)
         if (this.currentSet?.id === setId) this.currentSet.aiOrganization = aiOrganization
       } catch (error) {

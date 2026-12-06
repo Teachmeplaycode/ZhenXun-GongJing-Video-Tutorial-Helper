@@ -2,11 +2,12 @@ import { onUnmounted, watch } from 'vue'
 import type { AiImportJob, ImportedText, ParsedQuestion, QuestionOption, StudyAsset, StudySet, StudySetAiOrganization } from '../../types'
 import type { useReviewStore } from '../../stores/review'
 import { getStoredStudySet, listStudyAssets, updateOrganizingStudySet } from '../db/indexedDb'
+import { applyOrganizationSnapshot } from '../db/organizationSnapshot'
 import { normalizeAnswer } from '../grading/normalize'
 import { canConfirmQuestionAnswer } from '../questions/questionTypes'
 import { importedAssetsToStudyAssets } from './ocrVisuals'
 import { buildQuestionsFromImport } from './importedQuestions'
-import { startAiImport, waitForAiImport } from './aiImporter'
+import { isRetryableOrganizationTransport, startAiImport, waitForAiImport } from './aiImporter'
 
 type ReviewStore = ReturnType<typeof useReviewStore>
 
@@ -113,23 +114,36 @@ function mergeResult(set: StudySet, result: ImportedText, figureIds: Map<string,
 
 const pending = (state?: StudySetAiOrganization) => state?.status === 'queued' || state?.status === 'processing'
 
+async function retryTransport<T>(request: () => Promise<T>, signal: AbortSignal): Promise<T> {
+  for (let attempt = 0; ; attempt += 1) {
+    signal.throwIfAborted()
+    try {
+      return await request()
+    } catch (error) {
+      if (attempt === 2 || signal.aborted || !isRetryableOrganizationTransport(error)) throw error
+      await new Promise((resolve) => setTimeout(resolve, (attempt + 1) * 1000))
+    }
+  }
+}
+
 export function useBankOrganization(store: ReviewStore) {
   const abort = new AbortController()
   let running = false
   const unavailable = new Set<string>()
 
-  function publish(saved: StudySet, result?: ImportedText, figureIds?: Map<string, string>) {
+  function publish(saved: StudySet) {
     store.recentSets = store.recentSets.map((set) => set.id === saved.id ? saved : set)
     const current = store.currentSet
-    if (current?.id !== saved.id || current.aiOrganization?.requestId !== saved.aiOrganization?.requestId) return
-    current.aiOrganization = saved.aiOrganization
-    if (result && figureIds) {
+    if (current?.id !== saved.id) return
+    if (saved.aiOrganization?.status === 'complete' &&
+      (current.aiOrganization?.requestId !== saved.aiOrganization.requestId || current.aiOrganization.status !== 'complete')) {
       const wasEmpty = current.questions.length === 0
-      mergeResult(current, result, figureIds)
+      applyOrganizationSnapshot(current, saved)
       if (wasEmpty) store.quizConfig.count = Math.min(20, Math.max(1, store.enabledQuestions.length))
       store.clampQuizCount()
-      if (figureIds.size) void store.loadAssetUrls(saved.id)
+      void store.loadAssetUrls(saved.id)
     }
+    current.aiOrganization = saved.aiOrganization
   }
 
   async function organize(id: string, requestId: string) {
@@ -150,28 +164,35 @@ export function useBankOrganization(store: ReviewStore) {
       if (!jobId) {
         await update({ ...state, status: 'processing', stage: '正在提交已保存的题库' })
         const file = new File([original.blob], set.sourceFile, { type: original.mimeType })
-        const job = await startAiImport(file, 'questions', undefined, { requestId, signal: abort.signal })
+        const job = await retryTransport(
+          () => startAiImport(file, 'questions', undefined, { requestId, signal: abort.signal }),
+          abort.signal,
+        )
         jobId = job.id
         await update({ ...state, jobId })
       }
       const progress = (job: AiImportJob) => update({
-        ...state, status: 'processing', stage: job.stage,
+        ...state, status: 'processing',
+        stage: job.typeReview?.total ? `${job.stage} ${job.typeReview.reviewed}/${job.typeReview.total} 题` : job.stage,
         completedBatches: job.completedBatches, totalBatches: job.totalBatches,
       })
-      const result = await waitForAiImport(jobId, progress, abort.signal)
-      if (!result.questions?.length) throw new Error('AI 未返回可核对的题目')
+      const activeJobId = jobId
+      const result = await retryTransport(() => waitForAiImport(activeJobId, progress, abort.signal), abort.signal)
+      if (!result.questions?.length) throw Object.assign(new Error('AI 未返回可核对的题目'), { terminal: true })
       const figures = await prepareFigures(set, result, assets)
-      const warnings = result.importWarnings?.filter((notice) => /批未完整整理|缺少可用题目字段/.test(notice))
+      const warnings = result.importWarnings?.filter((notice) => /批未完整整理|缺少可用题目字段/.test(notice)) ?? []
+      if (result.typeReview?.interrupted) warnings.push(`题型复核检查了 ${result.typeReview.reviewed}/${result.typeReview.total} 题后中断。`)
       const saved = await updateOrganizingStudySet(id, requestId, (bank) => {
         const suggestedCount = mergeResult(bank, result, figures.byId)
-        bank.aiOrganization = { requestId, jobId, status: 'complete', suggestedCount, warning: warnings?.join(' ') || undefined }
+        bank.aiOrganization = { requestId, jobId, status: 'complete', suggestedCount, warning: warnings.join(' ') || undefined }
       }, figures.assets)
-      if (saved) publish(saved, result, figures.byId)
+      if (saved) publish(saved)
     } catch (error) {
       if (abort.signal.aborted) return
       await update({
         ...state, status: 'failed',
         error: error instanceof Error ? error.message : 'AI 整理暂时失败',
+        retrySameRequest: isRetryableOrganizationTransport(error),
       })
     }
   }

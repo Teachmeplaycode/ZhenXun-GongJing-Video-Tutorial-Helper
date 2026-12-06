@@ -1,7 +1,7 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { QUESTION_TYPES, type Attempt, type OcrPage, type StudySet } from '../types'
-import { listAttempts, recordReviewStats, reviseAttemptLanguageReviews, saveAttempt, saveImportedStudySet, saveStudySet } from '../services/db/indexedDb'
+import { listAttempts, recordReviewStats, retryOrganizingStudySet, reviseAttemptLanguageReviews, saveAttempt, saveImportedStudySet, saveStudySet } from '../services/db/indexedDb'
 import { setBrowserOcrAdapter } from '../services/importers/browserOcr'
 import { useReviewStore } from './review'
 import { judgeRequest, requestCodeReview } from '../services/judge/codeReview'
@@ -32,6 +32,7 @@ vi.mock('../services/db/indexedDb', () => ({
   reviseAttemptLanguageReviews: vi.fn(() => Promise.resolve()),
   saveStudyAssets: vi.fn(() => Promise.resolve()),
   saveStudySet: vi.fn(() => Promise.resolve()),
+  retryOrganizingStudySet: vi.fn(() => Promise.resolve(undefined)),
   saveImportedStudySet: vi.fn(() => Promise.resolve()),
   deleteStudySet: vi.fn(() => Promise.resolve()),
   listKnowledgeStats: vi.fn(() => Promise.resolve([])),
@@ -254,6 +255,10 @@ describe('review store recent study sets', () => {
     expect(store.enabledQuestions.map(({ stem }) => stem)).toEqual(['已有正确答案？'])
     const requestId = set.aiOrganization!.requestId
     set.aiOrganization = { status: 'failed', requestId, jobId: 'failed-job', error: '模拟上游失败' }
+    vi.mocked(retryOrganizingStudySet).mockImplementationOnce(async (_setId, _failedRequestId, newRequestId) => ({
+      ...set,
+      aiOrganization: { status: 'queued', requestId: newRequestId },
+    }))
     await store.retryAiOrganization(set.id)
 
     const retried = store.recentSets[0]
@@ -261,7 +266,25 @@ describe('review store recent study sets', () => {
     expect(retried.questions).toEqual(set.questions)
     expect(retried.aiOrganization).toEqual({ status: 'queued', requestId: expect.any(String) })
     expect(retried.aiOrganization?.requestId).not.toBe(requestId)
-    expect(saveStudySet).toHaveBeenLastCalledWith(retried)
+    expect(retryOrganizingStudySet).toHaveBeenCalledWith(set.id, requestId, retried.aiOrganization?.requestId)
+  })
+
+  it('leaves a stale bank unchanged when the database rejects its retry', async () => {
+    const store = useReviewStore()
+    const set: StudySet = {
+      ...makeStudySet(),
+      sourceAssetId: 'test-source',
+      aiOrganization: { status: 'failed', requestId: 'old-request', retrySameRequest: true },
+    }
+    store.recentSets = [set]
+    await store.loadStudySet(set)
+
+    await store.retryAiOrganization(set.id)
+
+    expect(retryOrganizingStudySet).toHaveBeenCalledWith(set.id, 'old-request', expect.any(String))
+    expect(store.currentSet?.aiOrganization).toEqual(set.aiOrganization)
+    expect(store.recentSets[0].aiOrganization).toEqual(set.aiOrganization)
+    expect(saveStudySet).not.toHaveBeenCalled()
   })
 
   it('saves original figures with the bank and persists an explicit association', async () => {
