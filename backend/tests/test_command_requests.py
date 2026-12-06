@@ -276,3 +276,60 @@ def test_process_task_adapts_to_a_pv_without_classifying_it_as_software(tmp_path
     assert '影视、PV' in guide and '景别、构图、运镜' in guide
     effective = compose_question('卡点', '关注开场分镜')
     assert '影视讲镜头' in effective and '点了哪个按钮' not in effective
+
+
+def test_video_quiz_uses_current_source_and_replays_a_small_durable_result(api, monkeypatch):
+    import json
+    from uuid import uuid4
+    import app
+    from modules.agent.recovery import AgentRuns
+    from tests.test_study_questions import FakeModel, generated, sequence
+
+    _, store, job, ordinary_calls, _ = api
+    model = FakeModel(None)
+    prompts = sequence(monkeypatch, model, [
+        {"tool": "read_evidence", "refs": ["E1"]},
+        {"tool": "write_questions", "focus": "检查先消元后回代的顺序"}, generated(1),
+    ])
+    monkeypatch.setattr(app, "agent_runs", AgentRuns())
+    monkeypatch.setattr(app, "get_llm", lambda: model)
+    monkeypatch.setattr(app, "vision_enabled", lambda: False)
+    monkeypatch.setattr(app.visitors, "enabled", lambda: False)
+    job.transcript.segments[0].text = "先消元后回代"
+    store.add_message(job.id, "assistant", "把解代回原式")
+    # FastAPI's TestClient can exercise the loopback + origin checks as a local client.
+    with TestClient(app.app, base_url="http://localhost", client=("127.0.0.1", 12345)) as client:
+        request_id = str(uuid4())
+        body = {"video_id": job.id, "question": "出一道选择题", "command": "出题",
+                "question_count": 1, "request_id": request_id}
+        response = client.post("/api/agent/runs", json=body)
+        events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+        assert events[-1]["type"] == "run.completed", events
+        assert any(e["type"] == "tool_call.output" and "素材" in e["stdout"] for e in events)
+        assert any(e["type"] == "assistant.observation.delta" and "先消元" in e["delta"] for e in events)
+        card = next(e for e in events if e["type"] == "study.quiz")
+        assert "questions" not in card and card["count"] == 1
+        saved = client.get(card["url"])
+        assert saved.status_code == 200 and saved.json()["questions"][0]["stem"] == card["preview"][0]
+        assert "先消元后回代" in saved.json()["text"] and "把解代回原式" in saved.json()["text"]
+        assert client.get(card["url"], headers={"Origin": "https://example.org"}).status_code == 403
+        replay = client.get(f"/api/agent/runs/{request_id}/events")
+        assert card["url"] in replay.text
+        assert card["url"] in client.post("/api/agent/runs", json=body).text
+        assert client.get(card["url"].rsplit("/", 1)[0] + "/" + str(uuid4())).status_code == 404
+        assert store.messages(job.id)[-2]["question_count"] == 1
+        assert any(e.get("url") == card["url"] for e in store.messages(job.id)[-1]["events"])
+        assert len(prompts) == 3 and not ordinary_calls
+
+
+def test_video_quiz_enforces_study_access_before_starting(api, monkeypatch):
+    import app
+    client, store, job, calls, charged = api
+    body = {"video_id": job.id, "question": "", "command": "出题"}
+    assert client.post("/api/agent/runs", json=body).status_code == 403
+    with TestClient(app.app, base_url="http://localhost", client=("127.0.0.1", 12345)) as local:
+        monkeypatch.setattr(app.visitors, "enabled", lambda: False)
+        assert local.post("/api/agent/runs", json={**body, "question_count": 31}).status_code == 422
+        assert local.post("/api/agent/runs", json={**body, "scope": {"type": "frames", "frames": [0]}}).status_code == 422
+        assert local.post("/api/agent/runs", json=body, headers={"Origin": "https://example.org"}).status_code == 403
+        assert not calls and not charged and not store.messages(job.id)

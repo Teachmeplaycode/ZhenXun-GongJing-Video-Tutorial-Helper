@@ -56,3 +56,18 @@
 .turn-directory--compact .turn-directory__list { flex: 0 1 auto; }
 .turn-rail button:focus-visible, .turn-directory button:focus-visible, .turn-nav-entry button:focus-visible { outline: 2px solid var(--border-focus); outline-offset: -2px; }
 @media (prefers-reduced-motion: reduce) { .chat__message-anchor[data-turn-target] { animation: none; } .turn-rail__mark span { transition: none; } }
+
+.video-quiz {
+  margin: var(--sp-12) 0;
+  padding: var(--sp-16);
+  border: var(--border-hairline);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+}
+.video-quiz__head { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--sp-8); }
+.video-quiz__head svg { align-self: center; flex: none; }
+.video-quiz__head strong, .video-quiz__preview { overflow-wrap: anywhere; }
+.video-quiz__head span { color: var(--text-secondary); font-size: var(--fs-caption); white-space: nowrap; }
+.video-quiz__preview { margin: var(--sp-8) 0 0; padding-inline-start: 1.6em; font-size: var(--fs-body-sm); line-height: 1.6; }
+.video-quiz__preview li + li { margin-top: var(--sp-4); }
+.video-quiz > .btn { margin-top: var(--sp-12); }

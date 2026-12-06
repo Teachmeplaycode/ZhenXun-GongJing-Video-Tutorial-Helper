@@ -1,12 +1,13 @@
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { apiUrl, createLinkJob, getLinkJob, streamLinkJob } from '../api/client'
+import React, { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { apiUrl, createLinkJob, getLinkJob, getLinkTranscript, streamLinkJob, uploadVideo } from '../api/client'
 import { IconArrowLeft, IconBook, IconChevron, IconClose, IconGlobe, IconHistory, IconLink, IconPlus, IconSend, IconSettings, IconStop, IconUpload } from '../components/Icons'
 import StudyConversationTurn from './StudyConversationTurn'
 import Glyph from '../components/Glyph'
 import { samplingSpec } from '../components/SamplingOptions'
-import { extractLinks, withoutLinks } from '../lib/links'
+import { extractLinks, withoutLinks, MAX_IMPORT_LINKS } from '../lib/links'
 import { loadSampling } from '../stages/ImportPanel'
 import { requestedCount, runStudyAgent } from './studyAgent'
+import { isStudyQuizRequest, isVideoFile, transcriptPreview, videoEvidenceProgress } from './studyVideo'
 import './study-workspace.css'
 
 const CHANNEL = 'frameseek-study'
@@ -16,9 +17,8 @@ const MAX_STUDY_CONVERSATIONS = 8
 const STUDY_BANK_SOURCE = 'bank'
 const DEFAULT_STUDY_MODEL = 'frameseek'
 const MAX_FILE = 25 * 1024 * 1024
-const FILES = '.txt,.md,.pdf,.docx,.pptx,.jpg,.jpeg,.png,.webp,.bmp'
+const FILES = 'video/*,.mp4,.mov,.webm,.mkv,.m4v,.txt,.md,.pdf,.docx,.pptx,.jpg,.jpeg,.png,.webp,.bmp'
 const EMPTY_CONTEXT = { sources: [], material: null, topic: '', bankId: null, history: [] }
-const WORKING = ['pending', 'queued', 'running']
 
 function sourceLabel(source) {
   return source?.title || '视频对话'
@@ -30,29 +30,29 @@ function sourceSummary(sources) {
   return `${sourceLabel(sources[0])} 等 ${sources.length} 段对话`
 }
 
-function evidencePending(transcript) {
-  return WORKING.includes(transcript?.status)
-}
-
-async function readVideo(url, signal, jobs, reportProgress) {
-  const knownId = jobs.get(url)
-  const job = knownId
-    ? await getLinkJob(knownId, { signal })
-    : await createLinkJob(url, { sampling: samplingSpec(loadSampling()), signal })
+async function readVideo(source, sourceKey, signal, jobs, onStep, onObservation) {
+  const isFile = typeof source !== 'string'
+  const label = isFile ? '上传视频' : '解析视频链接'
+  const update = (status, detail) => onStep({ id: sourceKey, tool: 'resolve_video', status, text: label, detail })
+  const knownId = jobs.get(source)
+  update('running', knownId ? '正在恢复已有解析进度' : isFile ? source.name : source)
+  const options = { sampling: samplingSpec(loadSampling()), signal }
+  const job = knownId ? await getLinkJob(knownId, { signal })
+    : isFile ? await uploadVideo(source, { ...options, onProgress: (fraction) => update('running', `已上传 ${Math.round(fraction * 100)}%`) })
+    : await createLinkJob(source, options)
   const id = job.job_id
   if (job.video.kind === 'images') throw new Error('这个链接是图文帖子。可以上传讲义或选择视频会话来出题。')
-  jobs.set(url, id)
-  let framesDone = !job.running
-  let audioPending = evidencePending(job.transcript)
-  const incomplete = () => !framesDone || audioPending
-  if (incomplete()) {
-    await streamLinkJob(id, job.seq || 0, (event) => {
-      if (event.type === 'started' || event.type === 'slots') framesDone = false
-      if (event.type === 'done') framesDone = true
-      if (event.type === 'transcript') audioPending = evidencePending(event)
-      reportProgress(framesDone && audioPending ? '正在转写视频语音' : '正在提取视频证据')
-    }, signal, { incomplete })
-    if (incomplete()) throw new Error('视频解析中断，重新发送可继续读取该视频。')
+  jobs.set(source, id)
+  update('done', job.video.title || '已取得视频')
+  const evidence = videoEvidenceProgress(job, sourceKey, onStep, onObservation, () => {
+    void getLinkTranscript(id, { signal }).then((transcript) => {
+      const text = transcriptPreview(transcript)
+      if (!signal.aborted && text) onObservation({ id: `${sourceKey}-speech`, text })
+    }).catch(() => {}) // A missing excerpt leaves the completed ASR tool record visible.
+  })
+  if (evidence.incomplete()) {
+    await streamLinkJob(id, job.seq || 0, evidence.receive, signal, { incomplete: evidence.incomplete })
+    if (evidence.incomplete()) throw new Error('视频解析中断，重新发送可继续读取该视频。')
   }
   return { id, title: job.video.title || '视频' }
 }
@@ -69,7 +69,7 @@ async function inspectDocument(material, modelSource, signal) {
   return result.kind
 }
 
-export default function StudyWorkspace({ view, sessions = [], conversationId, sourceId, theme, publicDemo, onOpenPractice }) {
+export default function StudyWorkspace({ view, sessions = [], conversationId, sourceId, theme, publicDemo, onOpenPractice, onStartVideo, quizOpenerRef }) {
   const active = Boolean(LABELS[view])
   const [mounted, setMounted] = useState(active)
   const [ready, setReady] = useState(false)
@@ -97,6 +97,8 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
   const input = useRef(null)
   const latest = useRef(null)
   const request = useRef(null)
+  const quizOpening = useRef(null)
+  const frameStartup = useRef(null)
   const pending = useRef(new Map())
   const jobs = useRef(new Map())
   const end = useRef(null)
@@ -126,9 +128,14 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
   const countNumber = Number(count)
   const validCount = Number.isInteger(countNumber) && countNumber >= 1 && countNumber <= 30
   const busy = Boolean(progress)
+  const links = useMemo(() => extractLinks(draft), [draft])
+  const instruction = withoutLinks(draft).trim()
+  const videoFile = isVideoFile(file)
+  const watchVideo = Boolean(links.length || videoFile) && (!file || videoFile)
+    && !selectedVideos.length && !wantsBank && !isStudyQuizRequest(instruction)
   const hasInput = Boolean(draft.trim() || file || selectedVideos.length || wantsBank)
   const searchByTopic = !context.sources.length && !context.material && !file && !selectedVideos.length && !wantsBank
-    && Boolean(draft.trim()) && !extractLinks(draft).length
+    && Boolean(draft.trim()) && !links.length
 
   const post = useCallback((message) => {
     iframe.current?.contentWindow?.postMessage({ channel: CHANNEL, ...message }, window.location.origin)
@@ -153,6 +160,48 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
     })
   }, [post])
 
+  useImperativeHandle(quizOpenerRef, () => async ({ url, persistId }) => {
+    if (publicDemo) throw new Error('请在本机打开学习题库。')
+    const artifact = /^\/api\/link-jobs\/[\w-]+\/study-quizzes\/([a-f0-9-]{36})$/i.exec(url)
+    if (!artifact || artifact[1] !== persistId) throw new Error('这套练习的题库地址无效。')
+    if (request.current || quizOpening.current) throw new Error('请等待当前学习任务结束，再打开题库。')
+    const controller = new AbortController()
+    const { signal } = controller
+    quizOpening.current = controller
+    try {
+      if (!ready) {
+        setMounted(true)
+        await new Promise((resolve, reject) => {
+          const finish = (error) => {
+            clearTimeout(timer)
+            signal.removeEventListener('abort', cancel)
+            frameStartup.current = null
+            if (error) reject(error)
+            else resolve()
+          }
+          const cancel = () => finish(signal.reason)
+          const timer = setTimeout(() => finish(new Error('学习工作台打开超时，请重试。')), 20_000)
+          signal.addEventListener('abort', cancel, { once: true })
+          frameStartup.current = () => finish()
+        })
+      }
+      const local = await callFrame('open-set', { setId: `set_video_${persistId}`, allowMissing: true }, signal)
+      if (local.missing) {
+        const response = await fetch(apiUrl(url), { signal })
+        if (!response.ok) throw new Error('无法读取这套视频练习，请重试。')
+        const payload = await response.json()
+        await callFrame('import-quiz', { persistId, payload }, signal)
+      }
+      signal.throwIfAborted()
+      latest.current.onOpenPractice()
+      setPracticeFrameOpen(true)
+    } finally {
+      quizOpening.current = null
+    }
+  }, [ready, publicDemo, callFrame])
+
+  useEffect(() => () => quizOpening.current?.abort(), [view, conversationId, sourceId])
+
   useEffect(() => {
     if (active && !publicDemo) setMounted(true)
   }, [active, publicDemo])
@@ -162,7 +211,10 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
       if (event.origin !== window.location.origin || event.source !== iframe.current?.contentWindow) return
       const message = event.data
       if (message?.channel !== CHANNEL) return
-      if (message.type === 'ready') setReady(true)
+      if (message.type === 'ready') {
+        setReady(true)
+        frameStartup.current?.()
+      }
       if (message.type === 'quiz-settings-opened') setSettingsReady(true)
       if (message.type === 'quiz-model-settings-saved') setModelRefresh((value) => value + 1)
       if (message.type === 'quiz-settings-result') {
@@ -266,7 +318,7 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
 
   const addFile = (incoming) => {
     if (!incoming || busy) return
-    if (incoming.size > MAX_FILE) {
+    if (!isVideoFile(incoming) && incoming.size > MAX_FILE) {
       setError('单份资料最多 25 MB。')
       return
     }
@@ -320,20 +372,29 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
 
   const submit = (event) => {
     event.preventDefault()
-    if (!ready || !hasInput || !validCount || busy || unsaved) return
+    if (!hasInput || busy || unsaved || (!watchVideo && (!ready || !validCount))) return
     const message = draft.trim()
-    const links = extractLinks(message)
-    if (links.length > 1) {
-      setError('一次发送一个视频链接，或选择已有的多视频会话。')
+    if (links.length > MAX_IMPORT_LINKS) {
+      setError(`一次最多解析 ${MAX_IMPORT_LINKS} 个链接，请移除多余链接。`)
+      return
+    }
+    if (watchVideo) {
+      if (videoFile && links.length) {
+        setError('请先发送本地视频或链接其中一种来源，再在视频对话里添加其他链接。')
+        return
+      }
+      onStartVideo({
+        links, file, task: instruction, sampling: samplingSpec(loadSampling()), trigger: event.nativeEvent.submitter,
+        onAccepted: () => { setDraft(''); setFile(null); setError('') },
+      })
       return
     }
     const turnId = crypto.randomUUID()
-    if (links.length + selectedVideos.length > MAX_STUDY_CONVERSATIONS) {
+    if (links.length + Number(videoFile) + selectedVideos.length > MAX_STUDY_CONVERSATIONS) {
       setError(`一轮最多使用 ${MAX_STUDY_CONVERSATIONS} 段视频对话，请先减少来源。`)
       return
     }
     const label = [file?.name, selectedTitle].filter(Boolean).join(' · ')
-    const instruction = withoutLinks(message)
     const questionCount = requestedCount(instruction, countNumber)
     if (questionCount < 1 || questionCount > 30) {
       setError('每轮可以生成 1 至 30 道题。')
@@ -341,10 +402,29 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
     }
     void execute(async (signal) => {
       setTurns((items) => [...items, { id: turnId, message: message || (file ? '整理这份资料' : `出 ${questionCount} 道题`), label }])
-      setProgress(file ? '正在读取资料' : links.length ? '正在解析视频' : '正在准备出题')
+      const onStep = ({ id, tool, status, text, detail }) => {
+        if (!id || !text) return
+        setTurns((items) => items.map((turn) => {
+          if (turn.id !== turnId) return turn
+          const steps = turn.steps || []
+          const found = steps.find((step) => step.id === id)
+          const updated = { id, tool, status, label: found?.label || text, detail: detail ?? (found && text !== found.label ? text : '') }
+          return { ...turn, steps: found ? steps.map((step) => step.id === id ? updated : step) : [...steps, updated] }
+        }))
+      }
+      const onObservation = (observation) => {
+        if (!observation?.id || !observation.text) return
+        setTurns((items) => items.map((turn) => {
+          if (turn.id !== turnId) return turn
+          const observations = turn.observations || []
+          const exists = observations.some((item) => item.id === observation.id)
+          return { ...turn, observations: exists ? observations.map((item) => item.id === observation.id ? observation : item) : [...observations, observation] }
+        }))
+      }
+      setProgress(links.length || videoFile ? '正在解析视频' : file ? '正在读取资料' : '正在准备出题')
       const revising = Boolean(context.bankId && instruction)
       const combine = Boolean(links.length || selectedVideos.length || wantsBank || revising)
-      const read = file ? await callFrame('read-material', { file, combine }, signal, 120_000) : null
+      const read = file && !videoFile ? await callFrame('read-material', { file, combine }, signal, 120_000) : null
       if (read?.inspectionText) {
         setProgress('AI 正在检查文档内容')
         const kind = await inspectDocument({ title: read.material.title, text: read.inspectionText }, modelSource, signal)
@@ -369,8 +449,9 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
         id: video.id === conversationId ? sourceId || video.id : video.id,
         title: sourceLabel(video),
       }))
-      if (links.length) {
-        const linked = await readVideo(links[0], signal, jobs.current, setProgress)
+      const incomingVideos = videoFile ? [file, ...links] : links
+      for (const [index, source] of incomingVideos.entries()) {
+        const linked = await readVideo(source, `video-${index + 1}`, signal, jobs.current, onStep, onObservation)
         if (!videoSources.some(({ id }) => id === linked.id)) videoSources.push(linked)
       }
       const suppliedSource = Boolean(read || videoSources.length || wantsBank)
@@ -390,16 +471,6 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
       const useWeb = Boolean(next.topic) && (web || (!next.sources.length && !next.material && !inherited.bankId))
       setProgress(useWeb ? '正在查找资料并出题' : '正在根据资料出题')
       const previousBank = inherited.bankId ? (await callFrame('revision-source', { setId: inherited.bankId }, signal)).bank : null
-      const onStep = ({ id, tool, status, text }) => {
-        if (!id || !text) return
-        setTurns((items) => items.map((turn) => {
-          if (turn.id !== turnId) return turn
-          const steps = turn.steps || []
-          const found = steps.find((step) => step.id === id)
-          const updated = { id, tool, status, label: found?.label || text, detail: found && text !== found.label ? text : '' }
-          return { ...turn, steps: found ? steps.map((step) => step.id === id ? updated : step) : [...steps, updated] }
-        }))
-      }
       const quiz = imported ? read.quiz : await runStudyAgent({
         question_count: questionCount,
         ...(next.sources.length === 1 ? { session_id: next.sources[0].id } : {}),
@@ -410,7 +481,7 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
         ...(useWeb ? { topic: next.topic, web: true } : {}),
         instruction: instruction.slice(0, 3000),
         ...(previousBank ? { previous_bank: previousBank, history: inherited.history } : {}),
-      }, onStep, signal)
+      }, onStep, signal, onObservation)
       if (!imported) setCount(String(quiz.questions.length))
       setDraft('')
       setFile(null)
@@ -497,7 +568,7 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
                 <div className="study-chat__empty">
                   <Glyph name="burst" />
                   <h2>今天练什么？</h2>
-                  <p>上传讲义或题库，粘贴视频链接，也可以输入题目主题。</p>
+                  <p>粘贴视频链接即可开始解析。想练一练，可以加上“出几道题”，也可以上传讲义或题库。</p>
                   <div className="study-chat__guides">
                     <button type="button" className="study-chat__guide" disabled={!ready || busy} onClick={openImport}>
                       <IconUpload size={15} /> 导入资料出题 <IconChevron size={13} />
@@ -532,7 +603,7 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
               <div className="study-chat__context"><IconLink size={15} /><span title={selectedTitle || contextTitle}>{selectedTitle || contextTitle}</span></div>
             ) : null}
             <textarea ref={input} value={busy ? '' : draft} aria-label="练习要求" rows={1}
-              placeholder={turns.length ? '想怎么调整这组题？' : '比如，帮我出 8 道进程调度的练习题…'}
+              placeholder={turns.length ? '想怎么调整这组题？' : '粘贴视频链接，或告诉我想练什么…'}
               disabled={busy} onChange={(event) => setDraft(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
@@ -553,7 +624,7 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
                 <button type="button" className="btn btn--dark study-chat__send" aria-label="停止" title="停止"
                   onClick={(event) => { event.preventDefault(); request.current?.abort() }}><IconStop size={19} /></button>
               ) : (
-                <button type="submit" className="btn btn--dark study-chat__send" aria-label="发送" title="发送" disabled={!ready || !hasInput || !validCount || Boolean(unsaved)}>
+                <button type="submit" className="btn btn--dark study-chat__send" aria-label="发送" title={watchVideo ? '开始解析视频' : '发送'} disabled={!hasInput || (!watchVideo && (!ready || !validCount)) || Boolean(unsaved)}>
                   <IconSend size={19} />
                 </button>
               )}

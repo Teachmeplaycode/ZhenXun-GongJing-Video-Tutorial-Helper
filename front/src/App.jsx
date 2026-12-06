@@ -119,7 +119,7 @@ export default function App() {
   const [importPanelKey, setImportPanelKey] = useState(0)
   const [conversationId, setConversationId] = useState(null)
   const [studyView, setStudyView] = useState(null)
-  const studyOpened = useRef(false)
+  const quizOpenerRef = useRef(null)
   const lastConversation = useRef(null)
   const [viewKey, setViewKey] = useState(null)
   const [importActivities, setImportActivities] = useState({})
@@ -865,7 +865,7 @@ export default function App() {
 
   const retryMissing = () => retrySource(importActivity?.sources.find((item) => item.id === sourceJob) || { id: sourceJob })
 
-  const start = useCallback(async ({ file, task, links = null, images = null, sampling = null, trigger = document.activeElement }) => {
+  const start = useCallback(async ({ file, task, links = null, images = null, sampling = null, trigger = document.activeElement, onAccepted }) => {
     // The wipe blocks pointer input while the focused importer can still receive Enter.
     if (navigationRef.current) return
     if (publicDemo && member && !member.user) { // the web demo: importing needs an account
@@ -876,6 +876,8 @@ export default function App() {
       })
       return
     }
+    onAccepted?.()
+    setStudyView(null)
     sessionRequestRef.current?.abort()
     abortRef.current?.abort()
     const controller = new AbortController()
@@ -1234,7 +1236,6 @@ export default function App() {
       sessionRequestRef.current?.abort()
       setHistoryOpen(false)
       setSidebarDrawerOpen(false)
-      studyOpened.current = true
       setStudyView(view)
     }
   }
@@ -1309,6 +1310,7 @@ export default function App() {
     <ChatStage
       key={viewKey || video?.videoId}
       agentSessions={agentSessions}
+      onOpenStudyQuiz={publicDemo ? null : (quiz) => quizOpenerRef.current(quiz)}
       conversationKey={conversationId || viewKey}
       onImportLinks={conversationId ? addConversationLinks : null}
       onInitialQuestionSent={() => updateActivity(conversationId, (activity) => activity && { ...activity, submitted: true })}
@@ -1629,10 +1631,9 @@ export default function App() {
 
       <ClickSpark />
     </div>
-    {studyOpened.current ? (
-      <StudyWorkspace view={workspaceView} sessions={sessions} conversationId={studyConversation?.conversationId}
-        sourceId={studyConversation?.sourceId} theme={theme} publicDemo={publicDemo} onOpenPractice={() => navigateWorkspace('practice')} />
-    ) : null}
+    <StudyWorkspace view={workspaceView} sessions={sessions} conversationId={studyConversation?.conversationId}
+      sourceId={studyConversation?.sourceId} theme={theme} publicDemo={publicDemo} onStartVideo={start} quizOpenerRef={quizOpenerRef}
+      onOpenPractice={() => navigateWorkspace('practice')} />
     {settingsTab ? <SettingsPage tab={settingsTab} onTabChange={changeSettingsTab} accountFocus={settingsFocus} entranceOrigin={settingsEntranceOrigin}
       onClose={closeSettings} publicDemo={publicDemo} onModelChange={setVisionEnabled} /> : null}
     </div>

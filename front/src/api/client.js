@@ -254,6 +254,7 @@ export function createLinkJob(url, { task = '', sampling = null, sessionId, sour
 
 /** A link job's snapshot: { job_id, video, running, slots, coverage, transcript, screentext }. */
 export const getLinkJob = (jobId, { signal } = {}) => linkRequest(`/api/link-jobs/${jobId}`, { signal })
+export const getLinkTranscript = (jobId, { signal } = {}) => linkRequest(`/api/link-jobs/${jobId}/transcript`, { signal })
 
 /** Ask the backend to sample the missing frames again. Returns { retrying, since }. */
 export function retryLinkJob(jobId, { signal } = {}) {

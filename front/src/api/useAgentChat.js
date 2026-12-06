@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
+import { QUIZ_COMMAND, quizQuestionCount } from '../lib/commands'
 import { apiUrl, manualReplay, replayAgentRun, saveStudio, stopAgentRun, streamAgentRun } from './client'
 
 let seq = 0
@@ -92,6 +93,8 @@ export function applyEvent(msg, ev) {
           ? { ...part, status: ev.status, evidence: ev.evidence, frames } : part),
       }
     }
+    case 'study.quiz':
+      return { ...msg, quiz: { url: ev.url, persistId: ev.persistId, title: ev.title, count: ev.count, preview: ev.preview || [] } }
     case 'evidence.checked': // backend modules/agent/evidence.py: each citation, checked before the answer is final
       return { ...msg, evidence: { items: ev.items || [], summary: ev.summary || null } }
     case 'run.completed':
@@ -129,7 +132,7 @@ export function restoreMessages(saved, frames, activeVideoId = null) {
       const images = (m.images || []).map((image) => ({ ...image, url: apiUrl(image.url) }))
       const command = m.command || null
       const options = { web: m.web ?? true, papers: m.papers ?? true, images, frameIndices, attachmentSourceId,
-        ...(command ? { command } : {}) }
+        ...(command ? { command } : {}), ...(m.question_count != null ? { questionCount: m.question_count } : {}) }
       out.push({ id: nextId(), role: 'user', text: m.content, command, attachments, images, options, turnId: m.turn_id || null, savedId: m.id })
       continue
     }
@@ -358,6 +361,7 @@ export function submitAgentQuestion({
       link,
       question,
       ...(options.command ? { command: options.command } : {}),
+      ...(options.command === QUIZ_COMMAND ? { question_count: options.questionCount ?? quizQuestionCount(question) } : {}),
       scope: getsAttachments ? scope : { type: 'all' },
       web: options.web ?? true,
       papers: options.papers ?? true,

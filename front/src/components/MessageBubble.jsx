@@ -4,7 +4,7 @@ import StreamingText from './StreamingText'
 import StepGroup, { SkillBlock } from './StepGroup'
 import { Replay, ViewFrames } from './StepDetail'
 import Glyph from './Glyph'
-import { IconCheck, IconCopy, IconRefresh } from './Icons'
+import { IconArrowRight, IconBook, IconCheck, IconCopy, IconRefresh } from './Icons'
 import { fmtElapsed, fmtTime, frameNo } from '../lib/format'
 import { host, isVisibleStep, stepKind } from '../lib/steps'
 import EvidenceSummary, { useCiteChips } from './EvidenceSummary'
@@ -86,6 +86,37 @@ function Sources({ sources, compact }) {
   )
 }
 
+function VideoQuiz({ quiz, onOpen }) {
+  const [opening, setOpening] = useState(false)
+  const [error, setError] = useState('')
+  const open = async () => {
+    if (opening) return
+    setOpening(true)
+    setError('')
+    try {
+      await onOpen(quiz)
+    } catch (cause) {
+      setError(cause.message || '打开题库失败，请再试一次。')
+    } finally {
+      setOpening(false)
+    }
+  }
+  return (
+    <section className="video-quiz" aria-label="视频练习题">
+      <header className="video-quiz__head"><IconBook size={18} /><strong>{quiz.title}</strong><span>{quiz.count} 道题</span></header>
+      {quiz.preview.length ? (
+        <ol className="video-quiz__preview" aria-label="题目预览">
+          {quiz.preview.map((stem, i) => <li key={i}>{stem}</li>)}
+        </ol>
+      ) : null}
+      {onOpen ? <button className="btn btn--dark" type="button" disabled={opening} onClick={open}>
+        {opening ? '正在打开…' : '打开题库'}<IconArrowRight size={15} />
+      </button> : null}
+      {error ? <p className="bubble__error" role="alert">{error}</p> : null}
+    </section>
+  )
+}
+
 function Footer({ message, onRegenerate }) {
   const [copied, setCopied] = useState(false)
   const done = message.completed
@@ -158,7 +189,7 @@ function ManualReplay({ message, onTime, onStop }) {
 
 // onTime(seconds): a time in the answer was clicked; duration bounds which times count.
 // onRegenerate: reconnect an interrupted answer or ask again.
-export default function MessageBubble({ message, onStop, onTime = null, duration = null, onRegenerate = null, pictures = false, renderStudio = null, compactSources = false }) {
+export default function MessageBubble({ message, onStop, onTime = null, duration = null, onRegenerate = null, onOpenStudyQuiz = null, pictures = false, renderStudio = null, compactSources = false }) {
   if (message.role === 'user') {
     const command = commandFor(message.command || message.options?.command)
     return (
@@ -239,6 +270,7 @@ export default function MessageBubble({ message, onStop, onTime = null, duration
         {message.browser ? <BrowserViewport session={message.browser} onStop={onStop} /> : null}
         {message.stopError ? <div className="bubble__error" role="alert">{message.stopError}</div> : null}
         {message.error ? <div className="bubble__error">{message.error}</div> : null}
+        {message.quiz ? <VideoQuiz quiz={message.quiz} onOpen={onOpenStudyQuiz} /> : null}
         {settled ? <SkillReports reports={skillReports(message)} onSeek={onTime} /> : null}
         {settled && message.evidence ? <EvidenceSummary evidence={message.evidence} cites={cites} onCites={setCites} /> : null}
         {settled ? <Sources sources={collectSources(message)} compact={compactSources} /> : null}

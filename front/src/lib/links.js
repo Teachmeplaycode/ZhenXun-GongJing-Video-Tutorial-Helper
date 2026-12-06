@@ -1,3 +1,5 @@
+export const MAX_IMPORT_LINKS = 5
+
 // Several links pasted at once (one per line, a space between, or run together: a text box drops the
 // line breaks): each distinct one, in order. A share text's words around a link are left out.
 const URL = /https?:\/\/[^\s【】「」（）()，,"'<>]+?(?=https?:\/\/|[\s【】「」（）()，,"'<>]|$)/gi

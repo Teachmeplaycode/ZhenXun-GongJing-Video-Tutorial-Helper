@@ -280,6 +280,8 @@ async def run(request, client, read_sources, draft, check, finish):
                 context["观察结果"].append(observation)
                 inspected.update(refs)
                 yield step(read_id, "read_evidence", "done", "已核对 " + "、".join(sources.refs[ref].label for ref in refs))
+                first = sources.refs[refs[0]]
+                yield "observation", {"id": read_id, "text": f"{first.label} · {first.text[:180]}"}
                 continue
             if action.get("tool") != "write_questions":
                 raise ValueError("请选择可用的来源查阅或出题工具")
@@ -300,6 +302,8 @@ async def run(request, client, read_sources, draft, check, finish):
         if len(plan) > additions + len(changed):
             summary.append(f"沿用 {len(plan) - additions - len(changed)} 题")
         yield step(key, "plan", "done", "、".join(summary))
+        if focus:
+            yield "observation", {"id": "plan-focus", "text": f"本轮出题重点 · {focus[:220]}"}
         break
     if plan is None:
         raise HTTPException(422, "模型未能确定有效的题目修订范围，请说明要调整哪些题目后重试")
@@ -350,6 +354,8 @@ async def run(request, client, read_sources, draft, check, finish):
             if topics:
                 observation += "，涉及" + "、".join(f"「{title}」" for title in topics)
             yield step(check_id, "check_questions", "done", observation)
+            if new:
+                yield "observation", {"id": check_id, "text": f"第 {positions[0]} 题已通过校验 · {new[0]['stem'][:180]}"}
             break
     questions = [result_rows[i] for i in sorted(result_rows)]
     result = finish(sources, questions, points, assets)

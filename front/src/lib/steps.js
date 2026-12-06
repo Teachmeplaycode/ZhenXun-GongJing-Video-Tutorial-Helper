@@ -50,6 +50,9 @@ export function describeStep(call) {
   const d = call.data || {}
   const n = call.resultCount
   const done = call.status === 'done'
+  if (call.tool?.startsWith('study.')) {
+    return { verb: p.label || '处理练习题', target: '', meta: done ? firstLine(call.stdout) : '' }
+  }
   switch (call.tool) {
     case 'video.read': {
       const legacy = firstLine(call.stdout).split('。', 1)[0]

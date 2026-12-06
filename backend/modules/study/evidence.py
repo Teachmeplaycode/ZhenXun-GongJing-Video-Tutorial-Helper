@@ -9,7 +9,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from modules.agent.run import clock, pick_frames
-from modules.chapters.task import load as load_chapters
+from modules.chapters.task import fallback_summary, load as load_chapters
 from modules.frames import FrameJob
 
 MAX_SOURCES = 8
@@ -21,6 +21,7 @@ MAX_FRAME_BYTES = 2 * 1024 * 1024
 MAX_STUDY_IMAGE_BYTES = 6 * 1024 * 1024
 MAX_FRAME_PIXELS = 12_000_000
 NEAR_EVIDENCE_SECONDS = 3.0
+EMPTY_CHAPTER_SUMMARIES = {fallback_summary(""), fallback_summary("", pictures=True)}
 
 
 @dataclass(frozen=True)
@@ -143,7 +144,7 @@ def video_evidence(job: FrameJob, *, budget: int, picture_limit: int, picture_by
             break
         summary = str(chapter.get("summary") or "").strip()
         start = chapter.get("start")
-        if summary and isinstance(start, (float, int)):
+        if summary and summary.rstrip("。.") not in EMPTY_CHAPTER_SUMMARIES and isinstance(start, (float, int)):
             summary = summary[:min(300, budget - size)]
             size += len(summary)
             text.append(Evidence(f"{title} · {clock(start)} 章节", summary, url, job.id))
@@ -186,6 +187,9 @@ def conversation_evidence(
             if remaining <= 0:
                 break
             if message.get("role") != "assistant":
+                continue
+            # Earlier generated exercises are derivative and cannot attest to the video's contents.
+            if any(event.get("type") == "study.quiz" for event in message.get("events", [])):
                 continue
             observations = [
                 event.get("delta", "") for event in message.get("events", [])

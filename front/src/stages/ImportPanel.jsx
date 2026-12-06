@@ -1,7 +1,7 @@
 import React, { useLayoutEffect, useRef, useState } from 'react'
 import { IconArrowRight, IconClose, IconFilm, IconImage, IconLink, IconPlus, IconSettings } from '../components/Icons'
 import { linkFrameUrl } from '../api/client'
-import { extractLinks, withoutLinks } from '../lib/links'
+import { extractLinks, withoutLinks, MAX_IMPORT_LINKS } from '../lib/links'
 import { normalizeOcrMode } from '../lib/ocrMode'
 import { fmtBytes, fmtClock } from '../lib/format'
 import { animateWindowFrom, captureWindowOrigin } from '../lib/window-motion'
@@ -13,7 +13,6 @@ import HomePointerScan from '../components/HomePointerScan'
 import SamplingOptions, { DEFAULT_SAMPLING, customized, presetLabel, samplingSpec } from '../components/SamplingOptions'
 
 const MAX_PICTURES = 60
-const MAX_LINKS = 5
 const SAMPLING_KEY = 'import.sampling'
 export function loadSampling() {
   try {
@@ -50,7 +49,7 @@ export default function ImportPanel({ compact = false, showDesktopDetails = true
   const shownError = error || externalError
   const sendLabel = mode === 'images' ? '读取图片' : mode === 'link' ? '解析链接'
     : mode === 'links' ? `解析 ${links.length} 个链接` : '开始解析'
-  const hint = links.length > MAX_LINKS ? `一次最多解析 ${MAX_LINKS} 个链接，请移除多余链接`
+  const hint = links.length > MAX_IMPORT_LINKS ? `一次最多解析 ${MAX_IMPORT_LINKS} 个链接，请移除多余链接`
     : publicDemo && mode === 'empty' ? '支持 B 站、抖音、小红书、快手、视频号等平台的分享链接' : ''
 
   useLayoutEffect(() => {
@@ -134,8 +133,8 @@ export default function ImportPanel({ compact = false, showDesktopDetails = true
     if ((file || pics.length) && extractLinks(text).length) clearMedia()
   }
   const submit = (event) => {
-    if (links.length > MAX_LINKS) {
-      setError(`一次最多解析 ${MAX_LINKS} 个链接，请移除多余链接`)
+    if (links.length > MAX_IMPORT_LINKS) {
+      setError(`一次最多解析 ${MAX_IMPORT_LINKS} 个链接，请移除多余链接`)
       return
     }
     const trigger = event?.currentTarget

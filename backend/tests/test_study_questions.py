@@ -568,6 +568,12 @@ def test_agent_reads_evidence_observes_checks_and_never_exposes_model_reasoning(
     tools = [data["tool"] for event, data in events if event == "step" and data["status"] == "done"]
     assert tools == ["read_sources", "plan", "read_evidence", "plan", "write_questions",
                      "check_questions", "write_questions", "check_questions"]
+    observations = [entry["text"] for event, entry in events if event == "observation"]
+    assert any("先消元，再回代" in message for message in observations)
+    assert any("重点检查回代过程" in message for message in observations)
+    assert any("已通过校验" in message for message in observations)
+    assert events.index(next(item for item in events if item[0] == "observation")) < next(
+        i for i, (event, data) in enumerate(events) if event == "step" and data["tool"] == "write_questions")
     assert "PRIVATE-REASONING" not in response.text
     assert "先消元，再回代并检查等式" in json.loads(prompts[1][-1]["content"])["观察结果"][0]["E1"]
     assert "上次校验反馈，请修正" in json.loads(prompts[-1][-1]["content"][0]["text"])["本轮工作单"]
@@ -742,3 +748,18 @@ def test_unclear_multi_target_numbering_retries_individual_edits_without_swappin
     assert [q["stem"] for q in bank["questions"][1::2]] == ["消元的第一种应用？", "消元的第二种应用？"]
     assert [json.loads(p[-1]["content"][0]["text"])["本轮工作单"]["题位"][0]["待修订原题"]["stem"]
             for p in prompts[2:]] == ["原题2", "原题4"]
+
+
+def test_progress_only_chapters_and_generated_quizzes_are_not_video_evidence(setup):
+    from modules.chapters.task import write_record
+    from modules.study.evidence import conversation_evidence
+
+    _, _, job = setup
+    write_record(job.root, {"chapters": [
+        {"start": 1, "summary": "当前内容不足，待补充。"}, {"start": 2, "summary": "画面摘要暂未生成"},
+        {"start": 3, "summary": "线性方程回代示范"},
+    ]})
+    history = [{"role": "assistant", "content": "已生成 1 道练习题。",
+                "events": [{"type": "study.quiz"}, {"type": "assistant.observation.delta", "delta": "第 1 题已通过校验"}]}]
+    _, evidence = conversation_evidence([job], [("视频", history)], include_images=False)
+    assert [item.text for item in evidence] == ["先消去未知数后回代", "线性方程回代示范"]

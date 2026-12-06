@@ -4,7 +4,7 @@ import { IconBook, IconClose, IconGlobe, IconImage, IconPlus, IconSend, IconStop
 import Glyph from './Glyph'
 import { fmtTime, frameNo } from '../lib/format'
 import { prefersReducedMotion } from '../lib/motion'
-import { COMMANDS, commandFor } from '../lib/commands'
+import { COMMANDS, commandFor, QUIZ_COMMAND, quizCommandInput } from '../lib/commands'
 import '../styles/chat-composer.css'
 
 // Input bar in the manner of React Bits' PromptBar, trimmed to what this app uses: a growing text
@@ -62,7 +62,7 @@ function SelectedCommand({ command, onRemove }) {
 //   pictures and no text asks where the person is stuck.
 // complete(text, signal) → the rest of the question; hints: questions to complete from without asking.
 export default function Composer({ draft, setDraft, command = null, setCommand, running, stopping = false, blocked = false, onSend, onStop, selected, onRemoveFrame, onClearSelection, onPickFrames, scopeNote, clip = null, onClearClip = null,
-  canImportLinks = false, linksToImport = 0, suggestions = [], onSuggest = null, stuckPill = false, attachmentSourceId = null,
+  canGenerateQuiz = false, canImportLinks = false, linksToImport = 0, suggestions = [], onSuggest = null, stuckPill = false, attachmentSourceId = null,
   onUpload = null, complete = null, hints = [], timeline = null, pictures = false }) {
   const [switches, setSwitches] = useState(loadSwitches)
   const [active, setActive] = useState(0)
@@ -78,9 +78,11 @@ export default function Composer({ draft, setDraft, command = null, setCommand, 
   const ready = images.filter((im) => im.id)
 
   const selectedCommand = commandFor(command)
+  const quiz = selectedCommand?.key === QUIZ_COMMAND || (!selectedCommand && quizCommandInput(draft) !== null)
   const slash = /^\/(\S*)$/.exec(draft)
   const query = slash?.[1] || ''
-  const matches = useMemo(() => COMMANDS.filter((c) => c.key.includes(query)), [query])
+  const matches = useMemo(() => COMMANDS.filter((c) => c.key.includes(query)
+    && (c.key !== QUIZ_COMMAND || canGenerateQuiz)), [query, canGenerateQuiz])
   const menuOpen = (manualMenu || Boolean(slash)) && matches.length > 0 && !dismissed
 
   useLayoutEffect(() => {
@@ -120,7 +122,7 @@ export default function Composer({ draft, setDraft, command = null, setCommand, 
   }
 
   const addFiles = (files) => {
-    if (!onUpload) return
+    if (quiz || !onUpload) return
     const pictures = [...files].filter((f) => f.type.startsWith('image/')).slice(0, MAX_IMAGES - images.length)
     for (const file of pictures) {
       const key = `${Date.now()}-${Math.random()}`
@@ -134,7 +136,7 @@ export default function Composer({ draft, setDraft, command = null, setCommand, 
   const removeImage = (key) => setUploads((list) => list.filter((im) => im.key !== key))
   const onPaste = (e) => {
     const files = [...(e.clipboardData?.files || [])].filter((f) => f.type.startsWith('image/'))
-    if (files.length && onUpload) { e.preventDefault(); addFiles(files) }
+    if (files.length && onUpload && !quiz) { e.preventDefault(); addFiles(files) }
   }
 
   // Tab completion: a question the app already knows that starts with what's typed, else the model.
@@ -189,7 +191,8 @@ export default function Composer({ draft, setDraft, command = null, setCommand, 
   const pills = !selectedCommand && !draft && !running && !blocked && onSuggest ? suggestions.slice(0, 4) : []
   const stuck = !selectedCommand && stuckPill && onUpload && !draft && !running && !images.length
   const attachmentHint = [canImportLinks && '粘贴视频链接', onUpload && '粘贴或拖入截图'].filter(Boolean).join('、')
-  const placeholder = selectedCommand ? '补充你关注的问题（可选），直接发送也可以'
+  const placeholder = selectedCommand?.key === QUIZ_COMMAND ? '例如：出 3 道选择题，重点考操作顺序'
+    : selectedCommand ? '补充你关注的问题（可选），直接发送也可以'
     : attachmentHint ? `问点什么…  可${attachmentHint}，Enter 发送`
       : '问点什么…  输入 / 选择常用任务，Enter 发送，Shift + Enter 换行'
   return (
@@ -286,13 +289,13 @@ export default function Composer({ draft, setDraft, command = null, setCommand, 
           />
         </div>
         <div className="composer__bar">
-          {onPickFrames ? (
+          {onPickFrames && !quiz ? (
             <button type="button" className="chip-btn" onClick={onPickFrames}
               title={pictures ? '查看图文并选择图片作为附件' : '在时间轴上点选关键帧作为附件'}>
               <IconPlus size={13} /> {pictures ? '选图' : '选帧'}
             </button>
           ) : null}
-          {onUpload ? (
+          {onUpload && !quiz ? (
             <>
               <button type="button" className="chip-btn" onClick={() => fileRef.current?.click()} disabled={images.length >= MAX_IMAGES}
                 title="附上图片，比如你屏幕卡住时的截图（最多 4 张；也可以直接粘贴或拖进来）">
@@ -302,7 +305,7 @@ export default function Composer({ draft, setDraft, command = null, setCommand, 
                 onChange={(e) => { addFiles(e.target.files); e.target.value = '' }} />
             </>
           ) : null}
-          {SWITCHES.map(({ key, label, Icon, title }) => (
+          {!quiz && SWITCHES.map(({ key, label, Icon, title }) => (
             <button key={key} type="button" className="chip-btn" data-on={switches[key] || undefined} aria-pressed={switches[key]}
               onClick={() => toggle(key)} title={`${title}（${switches[key] ? '已开启' : '已关闭'}）`}>
               <Icon size={13} /> {label}

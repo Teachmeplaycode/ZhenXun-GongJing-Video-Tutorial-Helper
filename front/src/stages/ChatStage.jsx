@@ -21,6 +21,7 @@ import { screenStep, speechStep } from './AnalyzeHud'
 import Avatar from '../components/Avatar'
 import Glyph from '../components/Glyph'
 import { collectCited, collectExtras } from '../lib/extraFrames'
+import { QUIZ_COMMAND, quizCommandInput, quizQuestionCount } from '../lib/commands'
 import { clipIntent, rangeIn } from '../lib/clipIntent'
 import ClipStudio from '../components/ClipStudio'
 import Workbench, { workbenchOverlayQuery } from '../components/Workbench'
@@ -52,7 +53,7 @@ export default function ChatStage({
   onBusy = null, replayRequest = null, clip = null, onClearClip = null, framesPanel = null, onOpenSession = null,
   desktopLayout = false, timelineTray = null, workbenchOpen = false, onWorkbenchOpenChange = null,
   workbenchEvidence = null, onWorkbenchBusyChange = null, agentSessions, conversationKey,
-  onImportLinks = null, onInitialQuestionSent, picturePanel = null, pictureFocusKey = null,
+  onImportLinks = null, onInitialQuestionSent, onOpenStudyQuiz = null, picturePanel = null, pictureFocusKey = null,
 }) {
   const desktop = desktopLayout
   const sources = importActivity?.sources
@@ -281,10 +282,24 @@ export default function ChatStage({
     .filter((s) => !asked.includes(s.question))
   const hints = [...suggestions.map((s) => s.question), ...asked]
 
-  const ask = (question, switches = {}) => {
-    const chosenCommand = switches.command || null
+  const canGenerateQuiz = Boolean(onOpenStudyQuiz && jobId && !pictures)
+  const ask = (input, switches = {}) => {
+    const quizArgs = !switches.command ? quizCommandInput(input) : null
+    const chosenCommand = switches.command || (quizArgs !== null ? QUIZ_COMMAND : null)
+    const question = quizArgs ?? input
     if ((!question && !clip && !chosenCommand) || !video?.videoId || preparing || running) return false
     setImportError('')
+    if (chosenCommand === QUIZ_COMMAND) {
+      const count = quizQuestionCount(question)
+      let problem = ''
+      if (!canGenerateQuiz) problem = '请在本机打开已导入的视频对话后使用 /出题。'
+      else if (selected.length || switches.images?.length || clip) problem = '出题使用当前整段视频。请移除已选帧、截图或慢放区间后发送。'
+      else if (!Number.isInteger(count) || count < 1 || count > 30) problem = '每轮可以生成 1 至 30 道题。'
+      if (problem) {
+        setImportError(problem)
+        return false
+      }
+    }
     const links = onImportLinks && !switches.imported && !chosenCommand && !clip && !selected.length && !switches.images?.length
       ? videoLinks(question) : []
     if (links.length) {
@@ -318,9 +333,9 @@ export default function ChatStage({
     }
     // A framed stretch: say so in the question, which makes the agent replay it before answering.
     const q = clip ? `慢放 ${fineClock(clip.start)} 到 ${fineClock(clip.end)}：${question || '这段发生了什么？'}` : question
-    const sourceIds = switches.sourceIds || (allSourcesQuestion(question)
+    const sourceIds = chosenCommand === QUIZ_COMMAND ? [jobId] : switches.sourceIds || (allSourcesQuestion(question)
       ? sources?.map((source) => source.id).filter(Boolean) : undefined)
-    if (!send(q, selected, { ...switches, sourceIds }, clip ? jobId : null)) return false
+    if (!send(q, selected, { ...switches, command: chosenCommand, sourceIds }, clip ? jobId : null)) return false
     setDraft('')
     setCommand(null)
     onClearSelection()
@@ -328,9 +343,11 @@ export default function ChatStage({
     return true
   }
 
-  const draftLinks = onImportLinks && !command ? videoLinks(draft) : []
+  const quizDraft = command === QUIZ_COMMAND || (!command && quizCommandInput(draft) !== null)
+  const draftLinks = onImportLinks && !command && !quizDraft ? videoLinks(draft) : []
   const sourceCount = sources?.filter((source) => source.id).length || 0
-  const scopeNote = draftLinks.length ? `${draftLinks.length} 个链接 · 加入当前会话`
+  const scopeNote = quizDraft ? '出题范围：当前视频'
+    : draftLinks.length ? `${draftLinks.length} 个链接 · 加入当前会话`
     : sourceCount > 1 && !clip && !selected.length ? (allSourcesQuestion(draft) ? `范围：${sourceCount} 个来源` : '范围：当前来源') : pictures
     ? `范围：${selected.length ? `已选 ${selected.length} 张` : '全部图片'}${screentext ? ` · 图片文字 ${screenStep(screentext).value || '等待'}` : ''}`
     : `范围：${clip ? `先慢放 ${fineClock(clip.start)}–${fineClock(clip.end)}` : selected.length ? `已选 ${selected.length} 帧` : '整段视频'}${transcript ? ` · 语音 ${speechStep(transcript).value || '等待'}` : ''}${screentext ? ` · 字幕 ${screenStep(screentext).value || '等待'}` : ''}`
@@ -421,7 +438,7 @@ export default function ChatStage({
                   <div className="chat__message-anchor" data-message-id={m.id} tabIndex={-1}
                     ref={(node) => { if (node) messageRefs.current.set(m.id, node); else messageRefs.current.delete(m.id) }}>
                     {m.source?.title ? <p className="chat__answer-source">{m.source.title}</p> : null}
-                    <MessageBubble message={m} onStop={stop}
+                    <MessageBubble message={m} onStop={stop} onOpenStudyQuiz={onOpenStudyQuiz}
                       compactSources={desktop}
                       onTime={otherSource ? (time) => onOpenSession?.(otherSource.id, time) : onSeek}
                       duration={otherSource ? otherSource.duration : duration}
@@ -450,6 +467,7 @@ export default function ChatStage({
       <Composer
         draft={draft}
         setDraft={(text) => { setImportError(''); setDraft(text) }}
+        canGenerateQuiz={canGenerateQuiz}
         canImportLinks={Boolean(onImportLinks)}
         linksToImport={draftLinks.length}
         command={command}

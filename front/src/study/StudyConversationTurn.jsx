@@ -1,5 +1,8 @@
 import React, { useId, useState } from 'react'
+import { motion, useReducedMotion } from 'motion/react'
 import Glyph from '../components/Glyph'
+import { linkFrameUrl } from '../api/client'
+import { fmtClock } from '../lib/format'
 import { IconAlert, IconArrowRight, IconBook, IconCheck, IconChevron, IconLink, IconStop } from '../components/Icons'
 
 const stateLabels = { running: '执行中', done: '完成', error: '失败', stopped: '已停止' }
@@ -37,6 +40,27 @@ function StudySteps({ steps, active, failed }) {
   )
 }
 
+function StudyObservations({ observations }) {
+  const reduceMotion = useReducedMotion()
+  if (!observations.length) return null
+  return (
+    <ul className="study-observations" aria-label="阶段发现" aria-live="polite" aria-relevant="additions">
+      {observations.map(({ id, text, frame }) => (
+        <motion.li key={id} initial={reduceMotion ? false : { opacity: 0, y: 5 }}
+          animate={{ opacity: 1, y: 0 }} transition={{ duration: reduceMotion ? 0 : 0.2 }}>
+          {frame ? (
+            <figure>
+              <img src={linkFrameUrl(frame.jobId, frame.index)} alt={`视频取帧 ${fmtClock(frame.time)}`} />
+              <figcaption>{fmtClock(frame.time)}</figcaption>
+            </figure>
+          ) : null}
+          <p>{text}</p>
+        </motion.li>
+      ))}
+    </ul>
+  )
+}
+
 function resultLabel(turn) {
   if (turn.result) {
     const { count, revised, imported } = turn.result
@@ -49,7 +73,7 @@ function resultLabel(turn) {
 }
 
 export default function StudyConversationTurn({ turn, busy, progress, onOpenBank }) {
-  const { result, documentId, documentStatus, error, stopped, summary, steps = [] } = turn
+  const { result, documentId, documentStatus, error, stopped, summary, steps = [], observations = [] } = turn
   const bankId = documentId || result?.id
   const documentPending = documentId && documentStatus !== 'complete'
   return (
@@ -58,12 +82,13 @@ export default function StudyConversationTurn({ turn, busy, progress, onOpenBank
         <p>{turn.message}</p>
         {turn.label ? <small><IconLink size={13} />{turn.label}</small> : null}
       </div>
-      {bankId || steps.length > 0 || summary || progress || error || stopped ? (
-        <div className="study-chat__reply">
+      {bankId || steps.length > 0 || observations.length > 0 || summary || progress || error || stopped ? (
+        <div className="study-chat__reply" data-active={Boolean(progress) || undefined}>
           <Glyph name="burst" className="study-chat__signature" />
           <div className="study-chat__reply-body">
             {steps.length > 0 && <StudySteps steps={steps} active={Boolean(progress)} failed={Boolean(error)} />}
             {progress && !steps.some((step) => step.status === 'running') ? <p className="study-chat__status" role="status">{progress}</p> : null}
+            <StudyObservations observations={observations} />
             {summary ? <p className="study-chat__observation">{summary}</p> : null}
             {error ? <p className="study-chat__error" role="alert">{error}</p> : stopped ? <p className="study-chat__status">已停止本轮任务</p> : null}
             {bankId ? (

@@ -27,6 +27,7 @@ from pydantic import BaseModel, Field
 from modules import accounts, archive, backup, blender, readiness, clip, compare, compare_check, log, members, playback, recipe, recipe_revise, recipe_script, spend, steps, steps_pipeline, steps_review, stuck, visitors
 from modules.blender import check as blender_check
 from modules.chapters.router import ChapterService
+from modules.study.chat_quiz import quiz_path, run_chat_quiz
 from modules.study.model_settings import model_options, resolve_model
 from modules.study.recall_mount import recall_app
 from modules.study.router import create_router as create_study_router
@@ -165,6 +166,7 @@ class AgentRequest(BaseModel):
     video_id: str  # a link job id
     question: str  # only words the person entered; the selected task is separate
     command: CommandKey | None = None
+    question_count: int = Field(default=8, strict=True, ge=1, le=30)
     scope: dict = {"type": "all"}  # {"type": "all"} or {"type": "frames", "frames": [index, ...]}
     web: bool = True     # composer switch: may the model search the web for this question
     papers: bool = True  # composer switch: may it search papers
@@ -1688,10 +1690,29 @@ app.include_router(ClientOCRService(lambda job_id: own_job(job_id)).router)
 app.include_router(antifraud_router(lambda job_id: get_job(job_id), lambda: get_llm()))
 
 
+@app.get("/api/link-jobs/{job_id}/study-quizzes/{quiz_id}", dependencies=[Depends(local_config.local_only)])
+def get_video_quiz(job_id: str, quiz_id: UUID):
+    if visitors.enabled():
+        raise HTTPException(403, "视频出题目前仅在本机开放")
+    path = quiz_path(own_job(job_id), quiz_id)
+    if not path.is_file():
+        raise HTTPException(404, "找不到这套视频练习题")
+    return FileResponse(path, media_type="application/json", headers={"Cache-Control": "no-store"})
+
+
 @app.post("/api/agent/runs")
-async def agent_run(body: AgentRequest, since: Annotated[int, Query(ge=0)] = 0, resume: bool = False):
+async def agent_run(body: AgentRequest, since: Annotated[int, Query(ge=0)] = 0, resume: bool = False, request: Request = None):
     """SSE stream of one answer: progress / tool_call.* / assistant.message.delta / run.completed | run.error."""
     run_id = uuid.uuid4().hex[:12]
+    quiz_command = body.command == "出题"
+    if quiz_command:
+        if visitors.enabled() or request is None:
+            raise HTTPException(403, "视频出题目前仅在本机开放")
+        local_config.local_only(request)
+        if len(body.question) > 3000:
+            raise HTTPException(422, "出题要求最多 3000 字")
+        if body.images or body.scope.get("type") == "frames":
+            raise HTTPException(422, "视频出题使用当前整段视频，请先移除附图或帧选区")
     question = compose_question(body.command, body.question)
     owner = visitors.owner()
 
@@ -1709,6 +1730,9 @@ async def agent_run(body: AgentRequest, since: Annotated[int, Query(ge=0)] = 0, 
         job = find_job(body.video_id)
         if job is None:
             yield {"type": "run.error", "code": "job_not_found", "message": "这个会话已被删除，请重新解析链接"}
+            return
+        if quiz_command and job.video.extra.get("kind") == "images":
+            yield {"type": "run.error", "code": "video_required", "message": "请在视频对话中使用出题指令"}
             return
         session_id = job.id
         grouped = bool(body.session_id or body.turn_id)
@@ -1745,7 +1769,8 @@ async def agent_run(body: AgentRequest, since: Annotated[int, Query(ge=0)] = 0, 
         if keep:
             user = {"frames": frames or [], "images": [
                 {"id": i, "url": f"/api/link-jobs/{job.id}/attachments/{i}.jpg"} for i in attached],
-                "web": body.web, "papers": body.papers, **({"command": body.command} if body.command else {})}
+                "web": body.web, "papers": body.papers, **({"command": body.command} if body.command else {}),
+                    **({"question_count": body.question_count} if quiz_command else {})}
             if grouped:
                 user_id = store.add_turn_message(session_id, "user", body.question,
                                                  data={**user, "turn_id": body.turn_id, "video_id": job.id})
@@ -1763,11 +1788,16 @@ async def agent_run(body: AgentRequest, since: Annotated[int, Query(ge=0)] = 0, 
         calls: dict[str, dict] = {}  # call_id → {name, start, ok, count, ms}
         final: dict = {}
         try:
-            agent_events = run_agent(job, client, question, frames=frames, history=history, decider=get_decider(),
-                                     web=body.web, papers=body.papers, framed=framed,
-                                     images=[DATA_DIR / job.id / "attachments" / f"{i}.jpg" for i in attached],
-                                     **({"command": body.command} if body.command else {}))
-            async with aclosing(with_evidence(agent_events, job, question)) as checked:
+            if quiz_command:
+                discussion = store.conversation_messages(session_id, source_id=job.id)[-9:] if body.history and keep else []
+                checked_events = run_chat_quiz(job, client, body.question, body.question_count, discussion, vision_enabled())
+            else:
+                agent_events = run_agent(job, client, question, frames=frames, history=history, decider=get_decider(),
+                                         web=body.web, papers=body.papers, framed=framed,
+                                         images=[DATA_DIR / job.id / "attachments" / f"{i}.jpg" for i in attached],
+                                         **({"command": body.command} if body.command else {}))
+                checked_events = with_evidence(agent_events, job, question)
+            async with aclosing(checked_events) as checked:
                 async for event in checked:
                     event = {**event, "t": round(time.perf_counter() - started, 2)}
                     if event["type"] in ("assistant.message.delta", "assistant.observation.delta"):
@@ -1826,7 +1856,7 @@ async def agent_run(body: AgentRequest, since: Annotated[int, Query(ge=0)] = 0, 
             raise HTTPException(422, "恢复分析需要提供 request_id")
         content = legacy_stream()
     else:
-        data = body.model_dump(mode="json", exclude={"request_id"})
+        data = body.model_dump(mode="json", exclude={"request_id"} if quiz_command else {"request_id", "question_count"})
         signature = sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
         run = agent_runs.attach(owner, body.request_id, signature, run_id, events, cursor=since, resume=resume)
         content = run.stream(since)

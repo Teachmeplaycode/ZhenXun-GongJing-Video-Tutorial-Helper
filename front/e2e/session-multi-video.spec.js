@@ -37,6 +37,20 @@ async function openSource(page, title) {
   await expect(page.getByRole('heading', { name: title, exact: true })).toBeVisible()
 }
 
+test('the quiz skill uses the currently opened video in a multi-source conversation', async ({ page }) => {
+  const api = await openPrimary(page)
+  api.batch = {}
+  await send(page, LINKS[0])
+  await expect(page.locator('.import-activity__source', { hasText: '教程1' })).toContainText('解析完成')
+  await openSource(page, '教程1')
+  await page.getByRole('button', { name: '常用任务', exact: true }).click()
+  await page.getByRole('option', { name: /出题/ }).click()
+  await page.getByRole('button', { name: '发送', exact: true }).click()
+  await expect.poll(() => api.runsSent()).toMatchObject([{
+    command: '出题', question_count: 8, video_id: 'multi1', session_id: 'primary',
+  }])
+})
+
 test('regenerating an old single-source answer still sends it to that source', async ({ page }) => {
   const api = await openPrimary(page)
   api.batch = {}

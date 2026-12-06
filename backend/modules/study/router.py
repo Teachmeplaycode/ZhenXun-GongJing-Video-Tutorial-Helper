@@ -431,6 +431,28 @@ def bank_result(sources, questions, points, assets, wanted):
             "questions": questions, "knowledge": points, "importWarnings": warnings,
             **({"figureAssets": assets} if assets else {})}
 
+
+async def generate_question_events(request, jobs, histories, client, include_images):
+    figures = None
+
+    async def read_sources():
+        return await collect_sources(request, jobs, histories, include_images)
+
+    def check(raw, refs, wanted, allowed, slots, used):
+        nonlocal figures
+        if figures is None:
+            figures = StudyFigures(refs)
+        return parse_answer(raw, refs, wanted, allowed, slots, accepted_figures=figures, used_stems=used)
+
+    def finish(sources, questions, points, assets):
+        return bank_result(sources, questions, points, assets, request.question_count)
+
+    async with aclosing(question_agent.run(request, client, read_sources, draft_questions,
+                                           check, finish)) as run:
+        async for event, data in run:
+            yield event, data
+
+
 def create_router(*, get_job: Callable, conversation_id: Callable, children: Callable,
                   messages: Callable, get_client: Callable, vision_enabled: Callable,
                   resolve_model: Callable[[str], tuple[ChatClient | OllamaClient, bool]] | None = None) -> APIRouter:
@@ -538,21 +560,7 @@ def create_router(*, get_job: Callable, conversation_id: Callable, children: Cal
             try:
                 async with asyncio.timeout(STUDY_AGENT_TIMEOUT), AsyncExitStack() as resources:
                     client, include_images = model(request.model_source, resources, with_video=bool(jobs))
-                    figures = None
-
-                    async def read_sources():
-                        return await collect_sources(request, jobs, histories, include_images)
-
-                    def check(raw, refs, wanted, allowed, slots, used):
-                        nonlocal figures
-                        if figures is None:
-                            figures = StudyFigures(refs)
-                        return parse_answer(raw, refs, wanted, allowed, slots, accepted_figures=figures, used_stems=used)
-
-                    def finish(sources, questions, points, assets):
-                        return bank_result(sources, questions, points, assets, request.question_count)
-                    async with aclosing(question_agent.run(request, client, read_sources, draft_questions,
-                                                           check, finish)) as run:
+                    async with aclosing(generate_question_events(request, jobs, histories, client, include_images)) as run:
                         async for event, data in run:
                             yield question_agent.sse(event, data)
             except (HTTPException, LLMError) as exc:

@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { expect, test } from '@playwright/test'
 import { MockApi, zipFiles } from './mock-api.js'
+import { VIDEO_IMPORT_OVERVIEW } from '../src/lib/importProgress.js'
 
 const VIDEO = 'https://www.bilibili.com/video/BV1TEST00001'
 const POINT = {
@@ -31,7 +32,7 @@ function openPractice(page) {
   }))
 }
 
-async function captureQuestions(page, makeDraft = draft) {
+async function captureQuestions(page, makeDraft = draft, observation = '') {
   const requests = []
   await page.route('**/api/study/questions/stream', async (route) => {
     const body = route.request().postDataJSON()
@@ -39,6 +40,7 @@ async function captureQuestions(page, makeDraft = draft) {
     const events = [
       ['step', { id: 'read', tool: 'read_sources', status: 'running', text: '读取资料' }],
       ['step', { id: 'read', tool: 'read_sources', status: 'done', text: '已读取当前资料' }],
+      ...(observation ? [['observation', { id: 'focus', text: observation }]] : []),
       ['result', makeDraft(body.question_count, body)],
     ]
     await route.fulfill({ contentType: 'text/event-stream', body: events.map(([name, data]) =>
@@ -57,6 +59,28 @@ async function captureQuestions(page, makeDraft = draft) {
     available: true, url: 'http://127.0.0.1:11434', version: '0.20.0', models: [{ name: 'qwen3:8b' }],
   } }))
   return requests
+}
+
+// Keep the real client response reader active between chunks while a Playwright route supplies the backend events.
+async function pauseMockStreamBefore(page, path, marker, command) {
+  await page.addInitScript(({ path, marker, command }) => {
+    const original = window.fetch.bind(window)
+    window.fetch = async (url, options) => {
+      const response = await original(url, options)
+      if (new URL(url, location.href).pathname !== path || !options?.body
+        || (command && JSON.parse(options.body).command !== command)) return response
+      const chunks = (await response.text()).trim().split(/\r?\n\r?\n/)
+      const cutoff = chunks.findIndex(chunk => chunk.includes(marker))
+      if (cutoff < 1) throw new Error('Missing progress events in the SSE fixture')
+      const encode = batch => new TextEncoder().encode(batch.join('\n\n') + '\n\n')
+      return new Response(new ReadableStream({
+        start(controller) {
+          controller.enqueue(encode(chunks.slice(0, cutoff)))
+          window.finishQuiz = () => { controller.enqueue(encode(chunks.slice(cutoff))); controller.close() }
+        },
+      }), { headers: response.headers })
+    }
+  }, { path, marker, command })
 }
 
 async function storedQuestionFields(embed, title, stem) {
@@ -1300,14 +1324,207 @@ test('Ollama settings has carbon selection and links to the sources of installed
   await page.screenshot({ path: test.info().outputPath('ollama-model-sources.png'), animations: 'disabled' })
 })
 
+test('the video chat quiz command streams its tools and reopens the saved quiz from history', async ({ page }) => {
+  const mock = new MockApi(page)
+  const quiz = draft(2)
+  const persistId = 'a1234567-1234-4123-8123-123456789abc'
+  const url = `/api/link-jobs/job1/study-quizzes/${persistId}`
+  mock.runs.push([
+    { type: 'tool_call.started', call_id: 'read1', tool_name: 'study.read_sources' },
+    { type: 'tool_call.input', call_id: 'read1', input: { kind: 'params', params: { label: '正在读取出题素材' } } },
+    { type: 'tool_call.output', call_id: 'read1', stdout: '读取了教程中的操作顺序', exit_code: 0 },
+    { type: 'tool_call.completed', call_id: 'read1', result_count: 1 },
+    { type: 'study.quiz', url, persistId, title: quiz.title, count: 2, preview: quiz.questions.map(q => q.stem) },
+    { type: 'assistant.message.delta', delta: '已经根据当前视频生成了两道题。' },
+    { type: 'run.completed', elapsed_ms: 900, steps: 1 },
+  ])
+  await mock.install()
+  await page.route('**' + url, route => route.fulfill({ json: quiz }))
+  await pauseMockStreamBefore(page, '/api/agent/runs', '"type":"tool_call.output"', '出题')
+
+  await page.goto('/')
+  await page.locator('.import-control__link').fill(VIDEO)
+  await page.locator('.import-control__submit').click()
+  await expect(page.locator('.msg--assistant .msg-footer')).toHaveCount(1)
+  const input = page.locator('.composer__input')
+  await input.fill('/出题 2道题，重点是对齐')
+  await input.press('Enter')
+  await expect(page.locator('.msg--assistant').last()).toContainText('正在读取出题素材')
+  await expect(page.getByRole('button', { name: '打开题库' })).toHaveCount(0)
+  expect(mock.explicitRunsSent()).toMatchObject([{ command: '出题', question_count: 2, video_id: 'job1', question: '2道题，重点是对齐' }])
+  await page.screenshot({ path: test.info().outputPath('chat-quiz-running.png'), animations: 'disabled' })
+  await page.evaluate(() => window.finishQuiz())
+  const resultButton = page.getByRole('button', { name: '打开题库' })
+  await expect(resultButton).toBeVisible()
+  await expect(page.locator('.msg--assistant').last()).toContainText(quiz.title)
+  await page.screenshot({ path: test.info().outputPath('chat-quiz-result.png'), animations: 'disabled' })
+
+  await page.reload()
+  await page.locator('.btn--history').click()
+  await page.locator('.history .session-item', { hasText: '测试视频：柚子与药物' }).locator('.session-item__open').click()
+  await expect(resultButton).toBeVisible()
+  await resultButton.click()
+  const embed = page.frameLocator('iframe[title="学习工作台"]')
+  const stems = embed.getByRole('textbox', { name: '题干' })
+  await expect(stems).toHaveCount(2)
+  await expect(stems.first()).toHaveValue(quiz.questions[0].stem)
+  await page.screenshot({ path: test.info().outputPath('chat-quiz-open-bank.png'), animations: 'disabled' })
+})
+
+test('a link alone in practice starts the normal video overview without generating a bank', async ({ page }) => {
+  const mock = new MockApi(page)
+  await mock.install()
+  const questions = await captureQuestions(page)
+  await page.goto('/')
+  const { study } = await openPractice(page)
+  await study.getByLabel('练习要求').fill(VIDEO)
+  await study.getByRole('button', { name: '发送' }).click()
+
+  await expect(page.locator('.app--chat .composer__input')).toBeVisible()
+  await expect(page.locator('.import-activity__source')).toContainText('解析完成')
+  await expect(page.locator('.msg--assistant')).toContainText('视频概览已完成。')
+  expect(mock.runsSent()).toMatchObject([{ video_id: 'job1', question: VIDEO_IMPORT_OVERVIEW }])
+  expect(mock.requests.filter(r => r.path === '/api/link-jobs' && r.method === 'POST')).toMatchObject([{ body: { url: VIDEO } }])
+  expect(questions).toHaveLength(0)
+  await page.screenshot({ path: test.info().outputPath('practice-video-overview.png'), animations: 'disabled' })
+})
+
+test('a video question from practice is answered with the normal chat observations', async ({ page }) => {
+  const question = '教程开场做了什么？'
+  const observation = '第一帧里物体已经选中。'
+  const mock = new MockApi(page)
+  mock.runs.push([
+    { type: 'assistant.observation.delta', id: 'first', title: '顺序观看发现', delta: observation },
+    { type: 'assistant.observation.completed', id: 'first', status: 'done' },
+    { type: 'assistant.message.delta', delta: '开场先选中了物体。' },
+    { type: 'run.completed', elapsed_ms: 500 },
+  ])
+  await mock.install()
+  const questions = await captureQuestions(page)
+  await page.goto('/')
+  const { study } = await openPractice(page)
+  await study.getByLabel('练习要求').fill(`${VIDEO} ${question}`)
+  await study.getByRole('button', { name: '发送' }).click()
+
+  await expect(page.getByRole('region', { name: '顺序观看发现' })).toContainText(observation)
+  await expect(page.locator('.msg--assistant')).toContainText('开场先选中了物体。')
+  expect(mock.runsSent()).toMatchObject([{ video_id: 'job1', question }])
+  expect(questions).toHaveLength(0)
+})
+
+test('multiple links from practice share one video conversation and keep the viewing instruction', async ({ page }) => {
+  const mock = new MockApi(page)
+  mock.batch = {}
+  await mock.install()
+  await page.goto('/')
+  const { study } = await openPractice(page)
+  const question = '分别总结这两个视频'
+  const links = [VIDEO, 'https://www.bilibili.com/video/BV1TEST00002']
+  await study.getByLabel('练习要求').fill([...links, question].join('\n'))
+  await study.getByRole('button', { name: '发送' }).click()
+  await expect(page.locator('.import-activity__source[data-status="done"]')).toHaveCount(2)
+  await expect.poll(() => mock.runsSent().map(run => run.video_id).sort()).toEqual(['multi1', 'multi2'])
+  expect(mock.batchUrls).toEqual(links)
+  const runs = mock.runsSent()
+  expect(runs.every(run => run.question === question && run.session_id === 'multi1')).toBe(true)
+  expect(new Set(runs.map(run => run.turn_id)).size).toBe(1)
+  await expect(page.locator('.msg--user .bubble__text', { hasText: question })).toHaveCount(1)
+})
+
+test('an uploaded video from practice uses the standard local video importer', async ({ page }) => {
+  const mock = new MockApi(page)
+  await mock.install()
+  await page.goto('/')
+  const { study } = await openPractice(page)
+  await study.locator('input[type=file]').setInputFiles({
+    name: '教程.mp4', mimeType: 'video/mp4', buffer: readFileSync(new URL('./fixtures/playback.mp4', import.meta.url)),
+  })
+  await study.getByLabel('练习要求').fill('视频里先做了什么？')
+  await study.getByRole('button', { name: '发送' }).click()
+  await expect(page.locator('.app--chat .composer__input')).toBeVisible()
+  await expect(page.locator('.import-activity__source')).toContainText('解析完成')
+  await expect.poll(() => mock.runsSent()).toMatchObject([{ video_id: 'upload1', question: '视频里先做了什么？' }])
+  expect(mock.requests.filter(r => r.path === '/api/videos' && r.method === 'POST')).toHaveLength(1)
+})
+
+test('a video quiz shows frame and speech tool progress before generating questions and retains it on stop', async ({ page }) => {
+  const mock = new MockApi(page)
+  mock.frames = 3
+  await mock.install()
+  const spoken = '先对齐物体，再应用变换。'
+  await page.route('**/api/link-jobs/job1/transcript', route => route.fulfill({ json: {
+    segments: [{ start: 8, end: 12, text: spoken }],
+  } }))
+  const questions = await captureQuestions(page)
+  await page.addInitScript(() => {
+    const original = window.fetch.bind(window)
+    window.fetch = (url, options) => {
+      if (new URL(url, location.href).pathname !== '/api/link-jobs/job1/events') return original(url, options)
+      const stream = new ReadableStream({
+        start(controller) {
+          window.publishVideoEvents = (events) => {
+            controller.enqueue(new TextEncoder().encode(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join('')))
+          }
+          options.signal.addEventListener('abort', () => controller.error(options.signal.reason), { once: true })
+        },
+      })
+      return Promise.resolve(new Response(stream, { headers: { 'Content-Type': 'text/event-stream' } }))
+    }
+  })
+  await page.goto('/')
+  const { study } = await openPractice(page)
+  await study.getByLabel('练习要求').fill(`${VIDEO} 根据这个出题`)
+  await study.getByRole('button', { name: '发送' }).click()
+  await expect.poll(() => page.evaluate(() => typeof window.publishVideoEvents)).toBe('function')
+  await page.evaluate(() => window.publishVideoEvents([
+    { seq: 1, type: 'frame', index: 0, time: 15 },
+    { seq: 2, type: 'transcript', status: 'done', count: 12, message: '已转写 12 句' },
+  ]))
+  const steps = study.locator('.study-steps__list')
+  await expect(steps).toBeVisible()
+  await expect(steps).toContainText('抽取视频帧')
+  await expect(steps).toContainText(/1\/3 帧.*00:15/)
+  const frame = study.getByRole('list', { name: '阶段发现' }).getByRole('img', { name: '视频取帧 00:15' })
+  await expect(frame).toHaveAttribute('src', /job1\/frames\/0\.jpg$/)
+  await expect.poll(() => frame.evaluate(image => image.naturalWidth)).toBeGreaterThan(0)
+  const signature = study.locator('.study-chat__reply[data-active] .study-chat__signature')
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await expect(signature).toHaveCSS('animation-name', 'study-breathe')
+  const animation = await signature.evaluate(async node => {
+    const first = getComputedStyle(node).opacity
+    await new Promise(resolve => setTimeout(resolve, 150))
+    return { first, next: getComputedStyle(node).opacity }
+  })
+  expect(animation.first).not.toBe(animation.next)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await expect(signature).toHaveCSS('animation-name', 'none')
+  await expect(steps).toContainText('读取视频语音')
+  await expect(study.getByRole('list', { name: '阶段发现' })).toContainText(spoken)
+  await expect(steps).toContainText(/12\s*句/)
+  await page.screenshot({ path: test.info().outputPath('practice-video-evidence-running.png'), animations: 'disabled' })
+  await study.getByRole('button', { name: '停止' }).click()
+  await expect(study.getByText('已停止本轮任务')).toBeVisible()
+  if (!(await steps.isVisible())) await study.getByRole('button', { name: /工具步骤/ }).click()
+  await expect(steps).toContainText(/12\s*句/)
+  await expect(steps.locator('[data-state="running"]')).toHaveCount(0)
+  expect(questions).toHaveLength(0)
+  await page.screenshot({ path: test.info().outputPath('practice-video-evidence-stopped.png'), animations: 'disabled' })
+})
+
 test('a pasted video is parsed and used without leaving the study conversation', async ({ page }) => {
   const mock = new MockApi(page)
   await mock.install()
-  const requests = await captureQuestions(page)
+  const focus = '本轮出题重点 · 根据视频比较对齐与应用变换的先后顺序。'
+  const requests = await captureQuestions(page, draft, focus)
+  await pauseMockStreamBefore(page, '/api/study/questions/stream', 'event: result')
   await page.goto('/')
   const { study } = await openPractice(page)
   await study.getByLabel('练习要求').fill(`${VIDEO} 出 2 道题`)
   await study.getByRole('button', { name: '发送' }).click()
+  await expect(study.getByText(focus, { exact: true })).toBeVisible()
+  await expect(study.getByRole('button', { name: '打开题库' })).toHaveCount(0)
+  await page.screenshot({ path: test.info().outputPath('practice-video-quiz-observation.png'), animations: 'disabled' })
+  await page.evaluate(() => window.finishQuiz())
   await expect(study.getByText('已生成 2 道题')).toBeVisible()
   expect(requests[0]).toMatchObject({ session_id: 'job1', question_count: 2 })
 })

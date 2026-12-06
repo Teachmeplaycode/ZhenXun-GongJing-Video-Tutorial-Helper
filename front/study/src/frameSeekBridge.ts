@@ -229,6 +229,11 @@ export function useFrameSeekBridge(store: ReviewStore) {
       if (message.type === 'open-set') {
         try {
           const set = store.recentSets.find((item) => item.id === message.setId)
+            ?? (message.allowMissing ? await getStoredStudySet(message.setId) : undefined)
+          if (!set && message.allowMissing) {
+            send({ type: 'open-result', requestId, ok: true, missing: true })
+            return
+          }
           if (!set) throw new Error('找不到这套题库。')
           if (store.importing || store.submitting) throw new Error('请等待当前学习任务结束，再打开题库。')
           if (store.currentSet?.id !== set.id) await store.loadStudySet(set)
