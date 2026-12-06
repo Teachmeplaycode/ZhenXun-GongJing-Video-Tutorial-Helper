@@ -10,6 +10,11 @@ import '../../styles/conversation-notes.css'
 const POLL = 2000
 const generating = (s) => s?.generation?.status === 'running' || s?.status === 'running'
 const versionDate = (v) => v ? new Date(v * 1000).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : ''
+const plainPreview = (text) => (text || '')
+  .replace(/^[#>*\-\s]+/gm, '')
+  .replace(/[*_`~]/g, '')
+  .replace(/\s+/g, ' ')
+  .trim()
 
 // stepsToNotes: bumped by 导入笔记 on the steps tab; each bump starts a note (or a revision) with the step cards.
 export default function NotesTab({ video, messages = [], conversation, stepsToNotes = 0 }) {
@@ -23,6 +28,7 @@ export default function NotesTab({ video, messages = [], conversation, stepsToNo
   const [imagePreview, setImagePreview] = useState(null)
   const [stepCount, setStepCount] = useState(0) // built step cards, offered as material
   const [withSteps, setWithSteps] = useState(true)
+  const [tocExpanded, setTocExpanded] = useState(false)
   const importAsked = useRef(0)
   const timer = useRef(0)
   const mounted = useRef(false)
@@ -131,15 +137,19 @@ export default function NotesTab({ video, messages = [], conversation, stepsToNo
         <span className="notes-tab__label">当前笔记</span>
         <h3 className="notes-tab__title">{note.title}</h3>
       </div>
-      {note.summary ? <p className="body-sm notes-tab__summary"><MathText text={note.summary} /></p> : null}
+      {note.summary ? <p className="body-sm notes-tab__summary" title={note.summary}><MathText text={note.summary} /></p> : null}
       <div className="notes-tab__stats" aria-label="笔记统计">
         <span className="notes-stat"><strong>{note.sections.length}</strong> 节</span>
         <span className="notes-stat"><strong>{note.sections.reduce((n, s) => n + (s.figures?.length || 0), 0)}</strong> 张配图</span>
         <span className="notes-stat">导图 <strong>{note.mindmap?.children?.length || 0}</strong> 分支</span>
       </div>
       <div className="notes-tab__toc">
-        <ol className="notes-tab__sections">{note.sections.slice(0, 8).map((s) => <li key={s.id}>{s.title}</li>)}</ol>
-        {note.sections.length > 8 ? <p className="notes-tab__more muted">其余 {note.sections.length - 8} 节可在编辑器中查看</p> : null}
+        <ol className="notes-tab__sections">{(tocExpanded ? note.sections : note.sections.slice(0, 4)).map((s) => <li key={s.id}>{s.title}</li>)}</ol>
+        {note.sections.length > 4 ? (
+          <button type="button" className="notes-tab__toc-toggle" onClick={() => setTocExpanded((v) => !v)}>
+            {tocExpanded ? '收起目录 ▴' : `展开全部 ${note.sections.length} 节 ▾`}
+          </button>
+        ) : null}
       </div>
       <div className="notes-tab__actions">
         <button type="button" className="btn btn--dark notes-tab__primary" onClick={openEditor}>打开笔记编辑器</button>
@@ -193,16 +203,16 @@ export default function NotesTab({ video, messages = [], conversation, stepsToNo
             <label className="notes-turn__check"><input type="checkbox" aria-label={`第 ${turn.number} 轮加入笔记`} disabled={!turn.selectable || conversation.loading} checked={turn.selectable && conversation.selectedKeys.has(turn.key)} onChange={() => conversation.onToggle(turn.key)} /></label>
             <button type="button" className="notes-turn__content" onClick={() => conversation.onJump(turn.key)}>
               <span className="notes-turn__number">第 {turn.number} 轮</span><strong>{turn.question || turn.title || '仅使用任务指令'}</strong>
-              {turn.answerPreview || turn.answer?.text ? <span className="notes-turn__answer">{turn.answerPreview || turn.answer.text}</span> : null}
+              {turn.answerPreview || turn.answer?.text ? <span className="notes-turn__answer">{plainPreview(turn.answerPreview || turn.answer.text)}</span> : null}
               {!turn.selectable ? <span className="notes-turn__reason">{turn.reason || '尚不可选择'}</span> : null}
             </button>
           </div>)}</div>
           <button type="button" className="link-btn" disabled={conversation.loading} onClick={conversation.onRefresh}>重新读取保存状态</button>
         </>}
-        {choosing || chosenCount ? <>
-          <label className="notes-source__instruction">补充要求（可选）<textarea rows={3} maxLength={2000} value={instruction} onChange={(e) => setInstruction(e.target.value)} placeholder="例如：重点拆解转场和镜头运动，保留对应截图" /></label>
+        {choosing || chosenCount ? <div className="notes-source__submit">
+          <label className="notes-source__instruction">补充要求（可选）<textarea rows={2} maxLength={2000} value={instruction} onChange={(e) => setInstruction(e.target.value)} placeholder="例如：重点拆解转场和镜头运动，保留对应截图" /></label>
           <button type="button" className="btn btn--dark" disabled={!canGenerate || !chosenCount || conversation?.loading || Boolean(conversation?.error)} onClick={() => start('conversation')}>{note ? '根据所选对话更新笔记' : '根据所选对话生成笔记'}</button>
-        </> : null}
+        </div> : null}
       </div>
       {draft ? <p className="caption muted">先预览并应用或放弃当前修订，再生成新的内容。</p> : null}
     </section>
@@ -213,10 +223,12 @@ export default function NotesTab({ video, messages = [], conversation, stepsToNo
         <button type="button" className="btn btn--ghost" disabled={busy || running || Boolean(draft)} onClick={() => mutate(() => restoreNoteRevision(jobId, v.id, state.revision))}>恢复</button>
       </div>)}
     </details> : null}
-    <div className="notes-tab__qa"><h4 className="eyebrow">问答记录</h4><p className="caption muted">也可以保留原始问答、时间点和截图，导出为 Markdown 或 PDF。</p>
+    <details className="notes-history notes-qa-fold">
+      <summary>导出原始问答记录 · {messages.length} 条</summary>
+      <p className="caption muted">保留原始问答、时间点和截图，导出为 Markdown 或 PDF。</p>
       <button type="button" className="btn btn--ghost" disabled={!messages.length}
         onClick={(event) => setExportDialog({ entranceOrigin: captureWindowOrigin(event.currentTarget) })}>{messages.length ? '导出问答记录' : '还没有问答'}</button>
-    </div>
+    </details>
     {exportDialog ? <ExportDialog sessionId={jobId} messages={messages} entranceOrigin={exportDialog.entranceOrigin} onClose={() => setExportDialog(null)} /> : null}
     {imagePreview ? <PreviewDialog title="笔记长图" src={imagePreview.src} entranceOrigin={imagePreview.entranceOrigin} image onClose={() => setImagePreview(null)}>
       <button type="button" className="btn btn--ghost" onClick={() => setImagePreview(null)}>关闭</button><a className="btn btn--dark" href={imagePreview.src} download="笔记.png">下载长图</a>

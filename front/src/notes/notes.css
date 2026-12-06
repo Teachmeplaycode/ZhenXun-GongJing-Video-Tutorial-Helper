@@ -11,6 +11,15 @@
   z-index: 2;
 }
 .nb-bar__title { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.nb-bar__back {
+  min-height: 32px; padding: 0 11px; border-radius: 999px; font-size: 13px; font-weight: 500;
+  border: 1px solid color-mix(in srgb, var(--text-primary) 12%, transparent);
+  background: var(--bg-surface); flex: none;
+}
+.nb-bar__back:hover {
+  background: color-mix(in srgb, var(--text-primary) 4.5%, var(--bg-surface));
+  border-color: color-mix(in srgb, var(--text-primary) 24%, transparent);
+}
 .nb-bar__title .eyebrow {
   padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600;
   background: color-mix(in srgb, var(--text-primary) 6%, transparent); color: var(--text-secondary);

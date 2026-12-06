@@ -151,6 +151,7 @@ onBeforeUnmount(() => {
 <template>
   <section class="focus-page recite-page">
     <header class="focus-bar">
+      <button type="button" class="btn-outline" @click="store.openLibrary()"><ArrowLeft :size="15" /> 返回</button>
       <div class="focus-progress">
         <span class="num">{{ queue.length ? Math.min(index + 1, queue.length) : 0 }} / {{ queue.length }}</span>
         <span class="track" aria-hidden="true"><i :style="{ width: `${queue.length ? (Math.min(index, queue.length) / queue.length) * 100 : 0}%` }" /></span>

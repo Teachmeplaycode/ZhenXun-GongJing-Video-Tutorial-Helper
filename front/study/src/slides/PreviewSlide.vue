@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { ArrowRight, CheckCircle2, Loader2, Network, Save, SlidersHorizontal, Sparkles } from 'lucide-vue-next'
+import { ArrowLeft, ArrowRight, CheckCircle2, Loader2, Network, Save, SlidersHorizontal, Sparkles } from 'lucide-vue-next'
 import ImportOrganizationStatus from '../components/ImportOrganizationStatus.vue'
 import OcrPageInspector from '../components/OcrPageInspector.vue'
 import QuestionEditor from '../components/QuestionEditor.vue'
@@ -165,7 +165,7 @@ watch(
   { immediate: true },
 )
 
-function selectQuestion(question: ParsedQuestion | string) {
+function selectQuestion(question: ParsedQuestion | string, scroll = false) {
   const item = typeof question === 'string'
     ? questions.value.find((candidate) => candidate.id === question)
     : question
@@ -173,6 +173,9 @@ function selectQuestion(question: ParsedQuestion | string) {
   selectedQuestionId.value = item.id
   if (item.visual?.pageNumber) {
     selectedPageNumber.value = item.visual.pageNumber
+  }
+  if (scroll) {
+    document.getElementById(`preview-q-${item.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   }
 }
 
@@ -217,13 +220,18 @@ const missingTypeOptions = [{ value: 'short', label: '简答题' }, { value: 'bl
   </section>
   <section v-else class="bank-page" :class="{ 'bank-page--ocr': hasOcrPreview }">
     <header class="page-head">
-      <div>
-        <h1>题库</h1>
-        <p class="muted">
-          {{ store.currentSet?.sourceFile }} · {{ questions.length }} 题 · 启用 {{ store.enabledQuestions.length }}
-          <template v-if="needsReviewCount"> · <span class="text-alert">{{ needsReviewCount }} 题待确认</span></template>
-          <template v-if="missingAnswerCount"> · {{ missingAnswerCount }} 题缺答案</template>
-        </p>
+      <div class="page-head__left">
+        <button type="button" class="btn-outline back-pill" @click="store.openLibrary()">
+          <ArrowLeft :size="15" /> 返回题库
+        </button>
+        <div>
+          <h1>题库</h1>
+          <p class="muted">
+            {{ store.currentSet?.sourceFile }} · {{ questions.length }} 题 · 启用 {{ store.enabledQuestions.length }}
+            <template v-if="needsReviewCount"> · <span class="text-alert">{{ needsReviewCount }} 题待确认</span></template>
+            <template v-if="missingAnswerCount"> · {{ missingAnswerCount }} 题缺答案</template>
+          </p>
+        </div>
       </div>
       <div class="page-head__actions">
         <button v-if="!store.hasKnowledge" type="button" class="btn-outline" :disabled="store.importing || !store.enabledQuestions.length" title="让 Agent 把这些题归入知识点，生成图谱和背诵卡" @click="store.deriveKnowledge()">
@@ -262,7 +270,7 @@ const missingTypeOptions = [{ value: 'short', label: '简答题' }, { value: 'bl
           <strong>发现 {{ formulaReport.issues.length }} 处公式语法问题（共校验 {{ formulaReport.checked }} 题）：</strong>
           <ul>
             <li v-for="(issue, idx) in formulaReport.issues" :key="`${issue.questionId}-${idx}`">
-              <button type="button" class="btn-ghost" @click="selectQuestion(issue.questionId)">
+              <button type="button" class="btn-ghost" @click="selectQuestion(issue.questionId, true)">
                 第 {{ issue.questionIndex + 1 }} 题 · {{ issue.field }}
               </button>
               ：{{ issue.message }}
@@ -309,6 +317,18 @@ const missingTypeOptions = [{ value: 'short', label: '简答题' }, { value: 'bl
       >{{ label }} <span class="source-section-filter__count">{{ count }}</span></button>
     </div>
 
+    <div v-if="visibleQuestions.length > 3" class="question-jump-bar" role="navigation" aria-label="快速跳转题目">
+      <span class="question-jump-bar__label">快速跳转</span>
+      <button
+        v-for="question in visibleQuestions"
+        :key="question.id"
+        type="button"
+        class="question-jump-bar__item"
+        :class="{ active: selectedQuestionId === question.id }"
+        @click="selectQuestion(question, true)"
+      >{{ String(questionIndex(question) + 1).padStart(2, '0') }}</button>
+    </div>
+
     <div class="bank-body">
       <aside v-if="store.currentSet?.ocr && hasOcrPreview" class="bank-inspector">
         <OcrPageInspector
@@ -331,6 +351,7 @@ const missingTypeOptions = [{ value: 'short', label: '简答题' }, { value: 'bl
       <div class="bank-list">
         <div
           v-for="question in visibleQuestions"
+          :id="`preview-q-${question.id}`"
           :key="question.id"
           class="question-editor-row"
           :class="{ dragging: draggedQuestionId === question.id }"
@@ -409,5 +430,53 @@ const missingTypeOptions = [{ value: 'short', label: '简答题' }, { value: 'bl
 
 .source-section-filter button[aria-pressed='true'] {
   border-bottom-color: currentColor;
+}
+
+.page-head__left {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px 16px;
+}
+
+.back-pill {
+  flex-shrink: 0;
+}
+
+.question-jump-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: -4px 0 14px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--soft, rgba(24, 24, 27, 0.02));
+}
+
+.question-jump-bar__label {
+  font-size: 12px;
+  color: var(--muted);
+  margin-right: 4px;
+}
+
+.question-jump-bar__item {
+  min-width: 30px;
+  height: 26px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--panel-solid, #fff);
+  color: var(--ink);
+  font-size: 12px;
+  font-family: var(--mono, monospace);
+  cursor: pointer;
+}
+
+.question-jump-bar__item.active {
+  background: var(--ink);
+  color: var(--paper);
+  border-color: var(--ink);
 }
 </style>

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { BookOpen, BrainCircuit, ChevronDown, ChevronRight, Download, Network, Swords } from 'lucide-vue-next'
+import { ArrowLeft, BookOpen, BrainCircuit, ChevronDown, ChevronRight, Download, Network, Swords } from 'lucide-vue-next'
 import MathText from '../components/MathText.vue'
 import QuestionFigures from '../components/QuestionFigures.vue'
 import { isMathQuestionType } from '../services/questions/mathResponse'
@@ -97,6 +97,10 @@ function reciteSection(section: TutorialSection) {
   void store.deriveKnowledge()
 }
 
+function scrollTop() {
+  window.scrollTo({ top: 0, behavior: 'smooth' })
+}
+
 function exportMarkdown() {
   const set = store.currentSet
   if (!set) return
@@ -139,11 +143,16 @@ function exportMarkdown() {
 <template>
   <section class="tutorial-page">
     <header class="page-head">
-      <div>
-        <h1><BookOpen :size="20" class="tutorial-head-icon" aria-hidden="true" /> 图文教程</h1>
-        <p class="muted">
-          {{ store.currentSet?.title }} · 共 {{ sections.length }} 节 · {{ store.enabledQuestions.length }} 道配套例题
-        </p>
+      <div class="page-head__left">
+        <button type="button" class="btn-outline back-pill" @click="store.openLibrary()">
+          <ArrowLeft :size="15" /> 返回题库
+        </button>
+        <div>
+          <h1><BookOpen :size="20" class="tutorial-head-icon" aria-hidden="true" /> 图文教程</h1>
+          <p class="muted">
+            {{ store.currentSet?.title }} · 共 {{ sections.length }} 节 · {{ store.enabledQuestions.length }} 道配套例题
+          </p>
+        </div>
       </div>
       <div class="page-head__actions">
         <button v-if="!store.hasKnowledge" type="button" class="btn-outline" :disabled="store.importing || !store.enabledQuestions.length" @click="store.deriveKnowledge()">
@@ -238,6 +247,10 @@ function exportMarkdown() {
       <p>还没有可整理的教程内容，先在对话中导入视频或文档生成题库吧。</p>
       <button type="button" class="btn-dark" @click="store.openLibrary()">返回题库</button>
     </div>
+
+    <button v-if="sections.length > 2" type="button" class="btn-outline tutorial-top-btn" @click="scrollTop">
+      ↑ 回到顶部
+    </button>
   </section>
 </template>
 
@@ -252,6 +265,23 @@ function exportMarkdown() {
 .tutorial-head-icon {
   vertical-align: -3px;
   margin-right: 4px;
+}
+
+.page-head__left {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px 16px;
+}
+
+.back-pill {
+  flex-shrink: 0;
+}
+
+.tutorial-top-btn {
+  justify-self: end;
+  position: sticky;
+  bottom: 16px;
 }
 
 .tutorial-toc {

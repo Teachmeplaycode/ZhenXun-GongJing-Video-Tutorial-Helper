@@ -355,6 +355,14 @@ export default function NoteEditor({ jobId }) {
     if (!await save()) return
     window.print()
   }
+  const goBack = async () => {
+    if (saveTimer.current) await save()
+    if (window.history.length > 1) {
+      window.history.back()
+    } else {
+      window.location.hash = ''
+    }
+  }
 
   if (state.loading) return <div className="nb-page nb-page--message"><p className="muted">正在打开笔记…</p></div>
   if (state.error || !board) return <div className="nb-page nb-page--message"><p>{state.error}</p></div>
@@ -367,6 +375,7 @@ export default function NoteEditor({ jobId }) {
     <div className="nb-page">
       <header className="nb-bar">
         <div className="nb-bar__title">
+          <button type="button" className="btn btn--ghost nb-bar__back" onClick={goBack} title="返回上一页">← 返回</button>
           <span className="eyebrow">笔记</span>
           <strong>{state.note.title}</strong>
           <span className="mono-sm nb-bar__save" data-state={saveState} role="status">{savedLabel}</span>
