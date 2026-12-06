@@ -140,7 +140,7 @@ export default function ImportPanel({ compact = false, showDesktopDetails = true
     else if (mode === 'file') onStart({ file, task, sampling: samplingSpec(sampling), trigger })
     else if (links.length) onStart({ links, task, sampling: samplingSpec(sampling), trigger })
     else {
-      setError('请先粘贴教程链接，或用「＋」上传视频或图片')
+      setError('请先粘贴视频链接，或用「＋」上传视频或图片')
       draftRef.current?.focus()
     }
   }
@@ -153,7 +153,6 @@ export default function ImportPanel({ compact = false, showDesktopDetails = true
         <div className="magazine-hero__brand-layout">
           <div className="magazine-hero__imprint">
             <strong>{BRAND.product}</strong>
-            <p>{WORKSPACE_CONTENT.evidence.map(line => <span key={line}>{line}</span>)}</p>
           </div>
           <div className="magazine-hero__lettering" aria-hidden="true"><Wordmark /></div>
         </div>
@@ -208,8 +207,8 @@ export default function ImportPanel({ compact = false, showDesktopDetails = true
             <div className="home-composer__prompt">
               <span aria-hidden="true">›</span>
               <textarea ref={draftRef} id="import-question" className="import-control__link home-composer__input" rows={2}
-                value={draft} aria-label="教程链接或问题" aria-describedby="import-link-hint" autoCapitalize="off"
-                placeholder={mode !== 'empty' ? '写下你想问的问题' : '粘贴教程链接，或写下你的问题'}
+                value={draft} aria-label="视频链接或问题" aria-describedby="import-link-hint" autoCapitalize="off"
+                placeholder={mode !== 'empty' ? '写下你想整理或提问的内容' : '粘贴任意视频链接，或写下你的问题'}
                 onChange={(event) => changeDraft(event.target.value)} onPaste={paste}
                 onKeyDown={(event) => {
                   if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {

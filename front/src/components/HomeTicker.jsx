@@ -4,10 +4,10 @@ import bilibiliLogo from '../assets/social/bilibili.svg'
 import '../styles/home-ticker.css'
 
 const FEATURES = [
-  '截图定位教程卡点',
-  '按时间整理操作步骤',
-  '结合画面、语音与字幕',
-  '点时间戳回看原视频',
+  '万物皆教程，视频一键转图文',
+  '逐帧提取关键画面与操作步骤',
+  '融合画面、语音与字幕细节',
+  '点击任意步骤，直达原片那一秒',
 ]
 
 export default function HomeTicker() {

@@ -24,7 +24,7 @@
 .app--idle .magazine-hero__title {
   display: block;
   margin-bottom: var(--sp-12);
-  font-size: clamp(32px, 3.25vw, 50px);
+  font-size: clamp(36px, 3.65vw, 56px);
   font-weight: 600;
   letter-spacing: -0.04em;
   line-height: 1.14;
@@ -261,14 +261,14 @@
 @container home (min-width: 1052px) {
   .app--idle .magazine-hero {
     --home-gutter: clamp(28px, 3.8vw, 56px);
-    --home-composer-offset: calc(clamp(12px, 1.8vw, 30px) - clamp(8px, 1vw, 16px));
-    --home-top-space: clamp(116px, 14.8vh, 164px);
-    --home-composer-drop: clamp(14px, 2.2vh, 22px);
+    --home-composer-offset: 0px;
+    --home-top-space: clamp(80px, 10.5vh, 124px);
+    --home-composer-drop: 0px;
     display: grid;
     grid-template-areas: 'intro brand' 'import brand';
-    grid-template-columns: minmax(0, calc(min(616px, 49%) + var(--home-composer-offset))) minmax(0, 1fr);
+    grid-template-columns: minmax(0, min(580px, 46%)) minmax(0, 1fr);
     align-items: start;
-    gap: calc(clamp(var(--sp-40), 6.4vh, var(--sp-64)) + var(--home-composer-drop)) var(--sp-24);
+    gap: clamp(var(--sp-24), 3.6vh, var(--sp-40)) clamp(var(--sp-32), 4vw, var(--sp-56));
     padding-block: var(--home-top-space) calc(var(--sp-32) - var(--home-composer-drop));
     padding-inline: var(--home-gutter);
   }
@@ -280,7 +280,7 @@
     grid-area: brand;
     container-type: inline-size;
     margin: 0;
-    margin-block-start: calc(clamp(176px, 22vh, 236px) - var(--home-top-space));
+    margin-block-start: calc(clamp(140px, 18vh, 196px) - var(--home-top-space));
     margin-inline-end: calc(clamp(42px, 5vw, 84px) - var(--home-gutter));
     pointer-events: none;
   }
@@ -322,10 +322,14 @@
   }
   .magazine-hero__imprint strong {
     display: block;
-    font-size: clamp(36px, 16cqi, 55px);
-    font-weight: 600;
-    letter-spacing: -0.045em;
-    line-height: 1.02;
+    padding-bottom: 0.12em;
+    font-size: clamp(22px, 10cqi, 32px);
+    font-weight: 500;
+    letter-spacing: -0.02em;
+    line-height: 1.1;
+    color: color-mix(in srgb, var(--text-primary) 78%, var(--bg-canvas));
+    paint-order: stroke fill;
+    -webkit-text-stroke: 3px color-mix(in srgb, var(--bg-canvas) 75%, transparent);
   }
   .magazine-hero__imprint p {
     margin-block: var(--sp-10) 0;
@@ -336,7 +340,7 @@
   .magazine-hero__imprint p > span { display: block; white-space: nowrap; }
   .app--idle .magazine-hero__evidence-inline { display: none; }
   .app--idle .magazine-hero__description {
-    max-width: min(26em, 36vw);
+    max-width: min(28em, 38vw);
   }
   .app--idle .import-entry {
     grid-area: import;
