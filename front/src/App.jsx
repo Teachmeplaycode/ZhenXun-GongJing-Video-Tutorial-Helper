@@ -1384,10 +1384,12 @@ export default function App() {
       active={workspaceView}
       onNavigate={navigateWorkspace}
       settingsOpen={Boolean(settingsTab)}
-      onOpenSettings={(control) => openSettings('model', null, control)}
+      onOpenSettings={(tab, control) => openSettings(tab || 'model', null, control)}
       themeChoice={themeChoice}
       onCycleTheme={cycleTheme}
       onOpenDocs={(control) => setDocsDialog({ entranceOrigin: captureWindowOrigin(control) })}
+      publicDemo={publicDemo}
+      runId={runId}
     />
     <div hidden={Boolean(studyView)} data-sidebar={desktopLayout && sidebarOpen || undefined}
       className={`app app--${stage === 'uploading' ? 'idle app--uploading' : stage}${mobileProcessing ? ' app--mobile-processing' : ''}${desktopLayout ? ' app--desktop-chat' : ''}`}>
