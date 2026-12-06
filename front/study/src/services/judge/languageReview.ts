@@ -55,7 +55,7 @@ export async function requestLanguageReview(result: GradedQuestion, assetUrl?: s
   let image: string | undefined
   let problemImage: string | undefined
   if (isMathQuestionType(type) || visualOnly) {
-    const [finalResult, working, attachment] = mathResponse(userAnswer)
+    const [finalResult, working, attachment] = mathResponse(userAnswer, isMathQuestionType(type) ? type : 'proof')
     answer = [finalResult.trim() && `结果：${finalResult.trim()}`, working.trim()].filter(Boolean).join('\n')
     image = isMathImage(attachment) ? attachment : undefined
   }

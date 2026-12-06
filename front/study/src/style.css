@@ -1296,7 +1296,7 @@ input[type='range'] {
   overflow-wrap: anywhere;
 }
 
-.choice-grid button span {
+.choice-grid button > span:first-child {
   display: inline-grid;
   width: 34px;
   height: 34px;
@@ -1314,7 +1314,7 @@ input[type='range'] {
   color: var(--panel);
 }
 
-.choice-grid button.selected span {
+.choice-grid button.selected > span:first-child {
   border-color: rgb(255 255 255 / 38%);
 }
 
@@ -1518,7 +1518,7 @@ input[type='range'] {
   border-radius: 8px;
 }
 
-.compare-grid span {
+.compare-grid > section > span:first-child {
   display: inline-flex;
   align-items: center;
   gap: 6px;

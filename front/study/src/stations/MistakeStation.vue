@@ -5,6 +5,7 @@ import { useReviewStore } from '../stores/review'
 import QuestionReferenceLink from '../components/QuestionReferenceLink.vue'
 import QuestionVisualImage from '../components/QuestionVisualImage.vue'
 import QuestionFigures from '../components/QuestionFigures.vue'
+import MathText from '../components/MathText.vue'
 import MathAnswerView from '../components/MathAnswerView.vue'
 import { MISTAKE_REASONS, RESOLVE_STREAK } from '../services/mistakes/mistakeBook'
 import { isChoiceQuestion, isVisualOnlyQuestion, visualQuestionTypeLabel } from '../services/questions/visualQuestion'
@@ -190,7 +191,10 @@ function resetFilters() {
           </header>
 
           <div class="question-stem-block">
-            <h3 class="mistake-card__stem">{{ question(entry).stem }}</h3>
+            <h3 class="mistake-card__stem">
+              <template v-if="question(entry).type === 'code'">{{ question(entry).stem }}</template>
+              <MathText v-else :text="question(entry).stem" :infer="isMathQuestionType(question(entry).type)" />
+            </h3>
             <QuestionFigures :asset-ids="question(entry).figureAssetIds" :asset-urls="store.assetUrls" />
           </div>
 
@@ -201,7 +205,7 @@ function resetFilters() {
           />
           <ul v-if="!isVisualOnlyQuestion(question(entry)) && isChoiceQuestion(question(entry)) && question(entry).options.length" class="mistake-options">
             <li v-for="option in question(entry).options" :key="option.label" :class="{ correct: optionState(entry, option.label).correct, picked: optionState(entry, option.label).picked && !optionState(entry, option.label).correct }">
-              <span class="mistake-options__label">{{ option.label }}</span>{{ option.text }}
+              <span class="mistake-options__label">{{ option.label }}</span><MathText :text="option.text" :infer="false" />
               <span v-if="optionState(entry, option.label).picked" class="mistake-options__tag">你的选择</span>
             </li>
           </ul>
@@ -211,18 +215,18 @@ function resetFilters() {
               <MathAnswerView v-if="isMathQuestionType(question(entry).type)" :type="question(entry).type as MathQuestionType" :value="entry.lastAnswer" />
               <MathAnswerView v-else-if="isVisualOnlyQuestion(question(entry))" :value="entry.lastAnswer" />
               <pre v-else-if="question(entry).type === 'code'">{{ answerText(entry.lastAnswer, question(entry)) }}</pre>
-              <p v-else>{{ answerText(entry.lastAnswer, question(entry)) }}</p>
+              <p v-else><MathText :text="answerText(entry.lastAnswer, question(entry))" :infer="false" /></p>
             </div>
             <div class="mistake-compare__right">
               <p class="section-label">参考答案</p>
               <pre v-if="question(entry).type === 'code'">{{ correctText(question(entry)) || '（暂无）' }}</pre>
-              <p v-else>{{ correctText(question(entry)) || '（暂无）' }}</p>
+              <p v-else><MathText :text="correctText(question(entry)) || '（暂无）'" :infer="isMathQuestionType(question(entry).type)" :math-only="question(entry).type === 'calculation'" /></p>
             </div>
           </div>
 
           <details v-if="question(entry).explanation || question(entry).explanationFigureAssetIds?.length" class="mistake-card__explain">
             <summary>解析 <ChevronDown :size="14" /></summary>
-            <p v-if="question(entry).explanation">{{ question(entry).explanation }}</p>
+            <p v-if="question(entry).explanation"><MathText :text="question(entry).explanation ?? ''" :infer="isMathQuestionType(question(entry).type)" /></p>
             <QuestionFigures :asset-ids="question(entry).explanationFigureAssetIds" :asset-urls="store.assetUrls" label="解析图" />
           </details>
           <QuestionReferenceLink v-if="question(entry).reference" :source="question(entry).reference!" />

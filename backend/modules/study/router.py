@@ -50,6 +50,7 @@ SYSTEM = """你是一个学习出题助手。用户消息中有出题要求和�
 {"knowledge":[{"id":"k1","title":"知识点","chapter":"章节","summary":"背诵内容","keyPoints":["要点"],"terms":["原样出现在摘要或要点中的词"],"importance":2,"prerequisites":[],"related":[]}],
 "questions":[{"type":"choice","stem":"题面","options":[{"label":"A","text":"选项甲"},{"label":"B","text":"选项乙"}],"answer":"A","explanation":"解析","knowledgeIds":["k1"],"evidenceId":"E1","questionFigureEvidenceIds":[],"explanationFigureEvidenceIds":[]}]}
 题型使用 choice, true_false, blank, short, calculation, proof, drawing, reading, passage_cloze, vocabulary, translation, writing。choice 和 reading 的 options 至少两个，答案为选项字母（多选连续写）；reading 和 passage_cloze 要有自足的 passage。判断题答案为 √ 或 ×。填空题用 ______ 表示空位，blankAnswers 使用形如 [["答案","同义表达"]] 的分空二维数组。写作和翻译题要说明作答语言。每题知识点编号只能引用本次 knowledge，evidenceId 必须使用提供的来源编号。知识点关联使用本次知识点的编号。
+计算题、证明题的题干、参考答案与解析中，数学式用行内 $...$ 或独立行 $$...$$ 标记，中文说明写在公式外，LaTeX 的反斜杠须按 JSON 字符串规则转义。
 如果用户消息包含「允许题型」，只能生成其中的题型，且这项设置优先于「本轮出题要求」中的题型描述。single_choice 和 multiple_choice 均输出 type 为 choice 的题目，single_choice 的 answer 必须只有一个正确选项字母，multiple_choice 的 answer 至少有两个不同的正确选项字母。选择了多种题型时，有素材支持就适当分配。"""
 
 

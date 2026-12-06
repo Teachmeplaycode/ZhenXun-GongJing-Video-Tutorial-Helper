@@ -2143,7 +2143,7 @@ progress::-moz-progress-bar { background: var(--blue); }
   background: var(--panel-solid);
 }
 
-.choice-grid button span {
+.choice-grid button > span:first-child {
   width: 30px;
   height: 30px;
   flex: 0 0 30px;
@@ -2161,7 +2161,7 @@ progress::-moz-progress-bar { background: var(--blue); }
   box-shadow: 0 0 0 3px rgb(30 43 224 / 12%);
 }
 
-.choice-grid button.selected span {
+.choice-grid button.selected > span:first-child {
   border-color: var(--blue);
   background: var(--blue);
   color: #fff;

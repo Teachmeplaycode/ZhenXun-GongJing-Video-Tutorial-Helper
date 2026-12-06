@@ -1,0 +1,50 @@
+import { mount } from '@vue/test-utils'
+import { describe, expect, it } from 'vitest'
+import MathText from './MathText.vue'
+import { studyMathParts } from '../services/questions/mathText'
+
+function render(text: string, mathOnly = false, infer = true) {
+  return mount(MathText, { props: { text, mathOnly, infer } })
+}
+
+describe('study math rendering', () => {
+  it('typesets unmarked textbook equations while preserving the Chinese question', () => {
+    const text = '设区域D由y=x²（0≤x≤1）、y轴及y=1围成。'
+    const wrapper = render(text)
+    expect(wrapper.findAll('annotation').map((el) => el.text())).toEqual(['y=x²', '0≤x≤1', 'y=1'])
+    expect(wrapper.find('msup').exists()).toBe(true)
+    expect(wrapper.text()).toContain('、y轴及')
+    for (const part of studyMathParts(text)) expect(text.slice(part.start, part.end)).toBe(part.source)
+  })
+
+  it('uses KaTeX for all four delimiters and preserves ranges and source text', () => {
+    const text = String.raw`所以 $V=1$，\(x^2\)，$$\frac{4\pi}{5}$$ 和 \[\int_0^1 x^2\,dx\]。`
+    const parts = studyMathParts(text)
+    expect(parts.map((part) => part.source).join('')).toBe(text)
+    expect(parts.filter((part) => part.type === 'math').map((part) => part.display)).toEqual([false, false, true, true])
+    expect(render(text).findAll('math')).toHaveLength(4)
+  })
+
+  it('renders raw answers and independent TeX lines without converting prose into math', () => {
+    expect(render(String.raw`\frac{4\pi}{5}`, true).find('.katex-display mfrac').exists()).toBe(true)
+    expect(render('体积为零', true).text()).toBe('体积为零')
+    expect(render('No solution', true).find('math').exists()).toBe(false)
+    expect(render('因此\n' + String.raw`V=\pi\int_0^1(1-x^4)\,dx`).findAll('math')).toHaveLength(1)
+  })
+
+  it('preserves unfinished formulas and escapes untrusted input as ordinary text', () => {
+    const invalid = String.raw`$\frac{1}{2$`
+    expect(render(invalid).text()).toBe(invalid)
+    expect(render('结果 $x^2 未完成').text()).toBe('结果 $x^2 未完成')
+    const wrapper = render('<img src=x> '+String.raw`$\href{javascript:alert(1)}{x}$`)
+    expect(wrapper.find('img, a').exists()).toBe(false)
+    expect(wrapper.text()).toContain('<img src=x>')
+  })
+
+  it('keeps prose, prices, URLs and code literal outside explicit math', () => {
+    const text = '2026-12-05 costs $20; 5/10. `x=2`\nhttps://example.org/x=2'
+    expect(render(text, false, false).find('math').exists()).toBe(false)
+    expect(render('```js\nx=2\n``` 与 https://example.org/x=2').find('math').exists()).toBe(false)
+    expect(render(text + ' 公式 $a=1$', false, false).findAll('math')).toHaveLength(1)
+  })
+})

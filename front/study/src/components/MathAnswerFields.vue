@@ -5,6 +5,7 @@ import type { MathQuestionType, MathResponse } from '../types'
 import { readMathPhoto } from '../services/questions/mathPhoto'
 import { isMathImage, mathResponse } from '../services/questions/mathResponse'
 import DrawingPad from './DrawingPad.vue'
+import MathEntry from './MathEntry.vue'
 
 const props = defineProps<{
   type?: MathQuestionType
@@ -22,7 +23,7 @@ const uploading = ref(false)
 const padBusy = ref(false)
 const error = ref('')
 let mounted = true
-const response = computed(() => mathResponse(props.modelValue))
+const response = computed(() => mathResponse(props.modelValue, props.type ?? 'proof'))
 const isDrawing = computed(() => props.type === 'drawing')
 const image = computed(() => isMathImage(response.value[2]) ? response.value[2] : '')
 // The pad exports PNG. Photos are normalized to JPEG so reopening a draft can restore the right editor.
@@ -75,13 +76,15 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="math-answer-fields">
-    <label v-if="type === 'calculation'" class="field">
-      <span>最终结果</span>
-      <input :value="response[0]" :disabled="disabled" maxlength="2000" spellcheck="false" @input="update(0, ($event.target as HTMLInputElement).value)" />
-    </label>
-    <label v-if="!isDrawing" class="field">
+    <MathEntry v-if="type === 'calculation'" label="最终结果" :model-value="response[0]"
+      :disabled="disabled" :maxlength="2000" @update:model-value="update(0, $event)" />
+    <MathEntry v-if="type === 'calculation' || type === 'proof'" :label="notesLabel" multiline
+      :model-value="response[1]" :disabled="disabled" :rows="type === 'proof' ? 8 : 5"
+      :maxlength="type === 'calculation' ? 9500 : 12000" @update:model-value="update(1, $event)" />
+    <label v-else-if="!isDrawing" class="field">
       <span>{{ notesLabel }}</span>
-      <textarea :value="response[1]" :rows="type === 'proof' ? 8 : 5" :maxlength="type === 'calculation' ? 9500 : 12000" :disabled="disabled" spellcheck="false" @input="update(1, ($event.target as HTMLTextAreaElement).value)" />
+      <textarea :value="response[1]" rows="5" maxlength="12000" :disabled="disabled" spellcheck="false"
+        @input="update(1, ($event.target as HTMLTextAreaElement).value)" />
     </label>
 
     <DrawingPad

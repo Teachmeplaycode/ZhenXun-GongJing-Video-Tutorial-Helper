@@ -1,11 +1,13 @@
 <script setup lang="ts">
+import MathText from './MathText.vue'
+
 defineProps<{ passage: string }>()
 </script>
 
 <template>
   <section class="reading-passage" aria-label="阅读原文">
     <strong>阅读原文</strong>
-    <p lang="en">{{ passage }}</p>
+    <p lang="en"><MathText :text="passage" :infer="false" /></p>
   </section>
 </template>
 

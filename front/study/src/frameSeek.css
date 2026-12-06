@@ -114,7 +114,7 @@
 }
 
 :root[data-frameseek-embedded] :is(.skip-link, .mini-command.active, .mini-command[aria-pressed='true'],
-  .choice-grid button.selected span, .question-numbers button.active, .nav-preview i.on,
+  .choice-grid button.selected > span:first-child, .question-numbers button.active, .nav-preview i.on,
   .file-drop__icon, .job-stages li.done .job-mark, .hint-level, .web-check__sources li.cited .source-index) {
   border-color: var(--study-control-edge);
   color: var(--study-accent-ink);

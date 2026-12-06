@@ -657,6 +657,29 @@ describe('review store language grading', () => {
     }
   })
 
+  it('keeps typed formulas editable in a saved attempt and sends their source for grading', async () => {
+    const store = useReviewStore()
+    const set = makeStudySet()
+    const result = String.raw`\frac{4\pi}{5}`
+    const steps = String.raw`外半径为 1，内半径为 $x^2$。
+由垫片法，$V=\pi\int_0^1(1-x^4)\,dx$。`
+    set.questions = [{ ...set.questions[0], id: 'washer', type: 'calculation',
+      stem: '求区域绕 x 轴旋转所得的体积。', answer: result, options: [] }]
+    const actual = await vi.importActual<typeof import('../services/judge/languageReview')>('../services/judge/languageReview')
+    vi.mocked(requestLanguageReview).mockImplementation(actual.requestLanguageReview)
+    vi.mocked(judgeRequest).mockResolvedValue(review)
+    store.currentSet = set
+    store.startQuiz()
+    store.setAnswer('washer', [result, steps, ''])
+    await store.submitQuiz()
+    const payload = JSON.parse(String(vi.mocked(judgeRequest).mock.calls[0]?.[1]?.body))
+    expect(payload).toMatchObject({ type: 'calculation', answer: `结果：${result}\n${steps}`, reference: result })
+    expect(payload.image).toBeUndefined()
+    expect(saveAttempt).toHaveBeenCalledWith(expect.objectContaining({
+      answers: [{ questionId: 'washer', value: [result, steps, ''] }],
+    }))
+  })
+
   it('submits math photos, drawings and typed proofs through the grading route before saving', async () => {
     const store = useReviewStore()
     const set = makeStudySet()

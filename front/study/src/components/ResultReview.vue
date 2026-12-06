@@ -9,6 +9,7 @@ import { canSelfAssessResult, isScoreIncluded, usesRuleBasedScore } from '../ser
 import QuestionVisualImage from './QuestionVisualImage.vue'
 import QuestionFigures from './QuestionFigures.vue'
 import ReadingPassage from './ReadingPassage.vue'
+import MathText from './MathText.vue'
 import MathAnswerView from './MathAnswerView.vue'
 import QuestionReferenceLink from './QuestionReferenceLink.vue'
 import CodeRunPanel from './CodeRunPanel.vue'
@@ -134,7 +135,10 @@ function isExpectedOption(label: string): boolean {
 
     <ReadingPassage v-if="type === 'reading' && props.result.question.passage?.trim()" :passage="props.result.question.passage" />
     <div class="question-stem-block">
-      <h3 :class="{ 'reading-stem': type === 'reading' }">{{ props.result.question.stem }}</h3>
+      <h3 :class="{ 'reading-stem': type === 'reading' }">
+        <template v-if="type === 'code'">{{ props.result.question.stem }}</template>
+        <MathText v-else :text="props.result.question.stem" :infer="Boolean(mathType)" />
+      </h3>
       <QuestionFigures :asset-ids="result.question.figureAssetIds" :asset-urls="figureUrls" />
     </div>
 
@@ -171,7 +175,7 @@ function isExpectedOption(label: string): boolean {
           :class="{ user: isUserOption(option.label), expected: isExpectedOption(option.label) }"
         >
           <strong>{{ option.label }}</strong>
-          <p>{{ option.text }}</p>
+          <p><MathText :text="option.text" :infer="false" /></p>
           <em v-if="isExpectedOption(option.label)">标准答案</em>
           <em v-else-if="isUserOption(option.label)">你的选项</em>
         </div>
@@ -183,20 +187,20 @@ function isExpectedOption(label: string): boolean {
         <span><XCircle :size="14" /> 你的答案</span>
         <MathAnswerView v-if="mathType || visualOnly" :type="mathType ?? undefined" :value="props.result.userAnswer" />
         <pre v-else-if="props.result.question.type === 'code'" class="code-answer">{{ answerText(props.result.userAnswer) || '未作答' }}</pre>
-        <p v-else>{{ answerText(props.result.userAnswer) || '未作答' }}</p>
+        <p v-else><MathText :text="answerText(props.result.userAnswer) || '未作答'" :infer="false" /></p>
       </section>
       <section>
         <span><Eye :size="14" /> {{ referenceLabel }}</span>
         <template v-if="props.showAnswer && props.result.question.type === 'code' && !visualOnly && codeParts.length">
           <template v-for="(part, partIndex) in codeParts" :key="partIndex"><pre v-if="part.code" class="code-answer">{{ part.text }}</pre><p v-else>{{ part.text }}</p></template>
         </template>
-        <p v-else-if="props.showAnswer">{{ expectedAnswer || '未确定参考答案，请自行复核' }}</p>
+        <p v-else-if="props.showAnswer"><MathText :text="expectedAnswer || '未确定参考答案，请自行复核'" :infer="Boolean(mathType)" :math-only="type === 'calculation'" /></p>
         <p v-else class="answer-hidden">答案已隐藏，点击上方「显示答案」后查看。</p>
       </section>
     </div>
     <section v-if="showAnswer && (result.question.explanation || result.question.explanationFigureAssetIds?.length)" class="answer-explanation">
       <strong>{{ result.question.explanationSource === 'ai' ? 'AI 解析' : '解析' }}</strong>
-      <p v-if="result.question.explanation">{{ result.question.explanation }}</p>
+      <p v-if="result.question.explanation"><MathText :text="result.question.explanation" :infer="Boolean(mathType)" /></p>
       <QuestionFigures :asset-ids="result.question.explanationFigureAssetIds" :asset-urls="figureUrls" label="解析图" />
     </section>
     <section v-if="props.showAnswer && readingEvidence" class="answer-explanation"><strong>原文依据</strong><p lang="en">{{ readingEvidence }}</p></section>
@@ -205,10 +209,10 @@ function isExpectedOption(label: string): boolean {
         <strong>AI 点评</strong>
         <span v-if="languageReview.model" class="muted small">{{ languageReview.model }}</span>
       </div>
-      <p>{{ languageReview.summary }}</p>
+      <p><MathText :text="languageReview.summary" :infer="Boolean(mathType)" /></p>
       <div v-if="alternateReference" class="language-review__alternate">
         <strong>{{ alternateLabel }}</strong>
-        <p>{{ alternateReference }}</p>
+        <p><MathText :text="alternateReference" :infer="Boolean(mathType)" /></p>
       </div>
       <ol v-if="languageReview.issues.length" class="language-review__issues" aria-label="逐处修改建议">
         <li v-for="(issue, issueIndex) in languageReview.issues" :key="issueIndex">

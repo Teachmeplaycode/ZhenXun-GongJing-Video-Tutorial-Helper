@@ -1528,3 +1528,120 @@ test('a pasted video is parsed and used without leaving the study conversation',
   await expect(study.getByText('已生成 2 道题')).toBeVisible()
   expect(requests[0]).toMatchObject({ session_id: 'job1', question_count: 2 })
 })
+
+for (const [layout, width] of [['desktop', 1440], ['mobile', 390]]) {
+  test(`calculation formulas can be entered, restored and reviewed on ${layout}`, async ({ page }) => {
+    await page.setViewportSize({ width, height: layout === 'desktop' ? 960 : 844 })
+    const mock = new MockApi(page)
+    await mock.install()
+    const formula = String.raw`\frac{4\pi}{5}`
+    const stem = '设区域 D 由 y=x²（0≤x≤1）、y 轴及 y=1 围成，求 D 绕 x 轴旋转一周所得旋转体的体积。'
+    const explanation = String.raw`外半径为 1，内半径为 $x^2$，故体积为 $\pi\int_0^1(1-x^4)\,dx$。`
+    await captureQuestions(page, () => {
+      const bank = draft(1)
+      return {
+        ...bank, title: '微积分 · 旋转体体积', sourceFile: '旋转体体积练习', text: stem,
+        knowledge: [{ id: 'washer', title: '垫片法', chapter: '定积分应用', summary: '利用截面积积分求旋转体体积。',
+          keyPoints: ['内半径与外半径'], terms: ['旋转体'], importance: 2, prerequisites: [], related: [] }],
+        questions: [{ ...bank.questions[0], type: 'calculation', stem, answer: `$${formula}$`, explanation, knowledgeIds: ['washer'] }],
+      }
+    })
+    const graded = []
+    await page.route('**/api/study/recall/api/language/review', (route) => {
+      graded.push(route.request().postDataJSON())
+      return route.fulfill({ json: { score: 100, summary: '积分式与结果均正确。', referenceAnswer: `$${formula}$`, issues: [], model: 'test' } })
+    })
+    await page.goto('/')
+    const { rail, study, embed } = await openPractice(page)
+    await study.getByLabel('练习要求').fill('出一道旋转体体积计算题')
+    await study.getByRole('button', { name: '发送', exact: true }).click()
+    await study.getByRole('button', { name: '打开题库', exact: true }).click()
+    await embed.getByRole('button', { name: '保存并练习', exact: true }).click()
+    await embed.getByRole('button', { name: '开始作答', exact: true }).click()
+
+    const quiz = embed.locator('.quiz-page')
+    await expect(quiz.getByRole('heading', { level: 2 }).locator('.katex').first()).toBeVisible()
+    const resultBox = quiz.getByRole('group', { name: '最终结果', exact: true })
+    const notesBox = quiz.getByRole('group', { name: '计算过程', exact: true })
+    const resultInput = resultBox.getByRole('textbox', { name: '最终结果', exact: true })
+    const notesInput = notesBox.getByRole('textbox', { name: '计算过程', exact: true })
+
+    await resultInput.fill(String.raw`4\pi/5`)
+    await expect(resultBox.locator('.katex').first()).toBeVisible()
+    await resultInput.press('ControlOrMeta+a')
+    await resultBox.getByRole('button', { name: '最终结果插入公式' }).click()
+    await resultBox.getByRole('button', { name: '分数', exact: true }).click()
+    const top = resultBox.getByRole('textbox', { name: '分子', exact: true })
+    await top.fill(String.raw`4\pi`)
+    await top.press('Tab')
+    const bottom = resultBox.getByRole('textbox', { name: '分母', exact: true })
+    await expect(bottom).toBeFocused()
+    await bottom.fill('5')
+    if (layout === 'mobile') {
+      await resultBox.getByRole('region', { name: '最终结果公式编辑器' }).evaluate((el) => el.scrollIntoView({ block: 'center' }))
+    }
+    await page.screenshot({ path: test.info().outputPath(`math-${layout}-formula-editor.png`), animations: 'disabled' })
+    await resultBox.getByRole('button', { name: '插入到答案', exact: true }).click()
+    await expect(resultInput).toHaveValue(formula)
+    await resultInput.press('ControlOrMeta+z')
+    await expect(resultInput).toHaveValue(String.raw`4\pi/5`)
+    await resultInput.press('ControlOrMeta+Shift+z')
+    await expect(resultInput).toHaveValue(formula)
+    await expect(resultBox.locator('math mfrac')).toHaveCount(1)
+
+    const prefix = '由垫片法，外半径为 1，内半径为 x²。\n所以 '
+    await notesInput.fill(prefix)
+    await notesInput.press('End')
+    await notesBox.getByRole('button', { name: '计算过程插入公式' }).click()
+    await notesBox.getByRole('button', { name: '定积分', exact: true }).click()
+    await notesBox.getByRole('textbox', { name: '下限', exact: true }).fill('0')
+    await notesBox.getByRole('textbox', { name: '上限', exact: true }).fill('1')
+    await notesBox.getByRole('textbox', { name: '被积函数', exact: true }).fill(String.raw`\pi(1-x^4)`)
+    await notesBox.getByRole('textbox', { name: '积分变量', exact: true }).fill('x')
+    await notesBox.getByRole('button', { name: '插入到答案', exact: true }).click()
+    const working = await notesInput.inputValue()
+    expect(working.startsWith(prefix)).toBe(true)
+    expect(working).toContain(String.raw`\int_`)
+    expect(working).toContain(String.raw`\pi(1-x^4)`)
+    await expect(notesBox.locator('.katex').last()).toBeVisible()
+    await expect(quiz.getByRole('button', { name: '上传手写图片', exact: true })).toBeVisible()
+    for (const control of [resultInput, notesInput]) {
+      expect(await control.evaluate((el) => {
+        const form = el.getBoundingClientRect()
+        return form.left >= 0 && form.right <= el.ownerDocument.documentElement.clientWidth
+      })).toBe(true)
+    }
+    await quiz.locator('.quiz-stage').screenshot({ path: test.info().outputPath(`math-${layout}-answer.png`), animations: 'disabled' })
+
+    await page.reload()
+    await rail.getByRole('button', { name: '个人知识库' }).click()
+    await embed.getByRole('navigation', { name: '工作区' }).getByRole('button', { name: '练习', exact: true }).click()
+    await expect(resultInput).toHaveValue(formula)
+    await expect(notesInput).toHaveValue(working)
+    await expect(resultBox.locator('math mfrac')).toHaveCount(1)
+    await quiz.getByRole('button', { name: '交卷', exact: true }).click()
+
+    const review = embed.locator('.result-review')
+    await expect(review.locator('.math-answer-view dd').first().locator('math mfrac')).toHaveCount(1)
+    await expect(review.locator('.math-answer-view dd').last()).toContainText('由垫片法')
+    await expect(review.locator('.math-answer-view dd').last().locator('.katex').last()).toBeVisible()
+    await expect(review.locator('.compare-grid > section').last().locator('math mfrac')).toHaveCount(1)
+    // The accessible MathML can be correct even when application CSS moves both numbers below the fraction bar.
+    for (const fraction of await review.locator('.compare-grid .katex-html .mfrac').all()) {
+      const positions = await fraction.evaluate((el) => {
+        const glyphCenter = (text) => {
+          const digit = [...el.querySelectorAll('span')].find((span) => !span.childElementCount && span.textContent === text)
+          const box = digit.getBoundingClientRect()
+          return box.top + box.height / 2
+        }
+        return { numerator: glyphCenter('4'), denominator: glyphCenter('5'), bar: el.querySelector('.frac-line').getBoundingClientRect().top }
+      })
+      expect(positions.numerator).toBeLessThan(positions.bar)
+      expect(positions.denominator).toBeGreaterThan(positions.bar)
+    }
+    await expect(review.locator('.answer-explanation .katex').last()).toBeVisible()
+    expect(graded).toHaveLength(1)
+    expect(graded[0].answer).toBe(`结果：${formula}\n${working}`)
+    await review.screenshot({ path: test.info().outputPath(`math-${layout}-review.png`), animations: 'disabled' })
+  })
+}

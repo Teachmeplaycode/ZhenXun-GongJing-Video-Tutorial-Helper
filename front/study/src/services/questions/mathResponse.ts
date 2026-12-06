@@ -8,9 +8,14 @@ export function isMathImage(value: string): boolean {
   return /^data:image\/(?:png|jpeg|webp);base64,[a-z\d+/]/i.test(value)
 }
 
-export function mathResponse(value?: string | string[]): MathResponse {
-  if (!Array.isArray(value)) return [value ?? '', '', '']
-  return [value[0] ?? '', value[1] ?? '', value[2] ?? '']
+export function mathResponse(value?: string | string[], type?: MathQuestionType): MathResponse {
+  const slots = Array.isArray(value) ? value : [value]
+  const result = slots[0] ?? ''
+  const working = slots[1] ?? ''
+  const image = slots[2] ?? ''
+  // Older proof drafts sometimes kept their text in the calculation-result slot.
+  if (type === 'proof' && result) return ['', [result, working].filter(Boolean).join('\n'), image]
+  return [result, working, image]
 }
 
 export function hasMathAnswer(type: MathQuestionType, value?: string | string[]): boolean {

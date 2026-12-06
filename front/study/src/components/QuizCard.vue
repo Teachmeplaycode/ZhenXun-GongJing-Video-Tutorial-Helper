@@ -9,6 +9,7 @@ import { isMathQuestionType } from '../services/questions/mathResponse'
 import QuestionVisualImage from './QuestionVisualImage.vue'
 import QuestionFigures from './QuestionFigures.vue'
 import ReadingPassage from './ReadingPassage.vue'
+import MathText from './MathText.vue'
 import MathAnswerFields from './MathAnswerFields.vue'
 import AnswerAssist from './AnswerAssist.vue'
 import { useReviewStore } from '../stores/review'
@@ -124,7 +125,10 @@ function blankIndex(part: string): number {
 
     <ReadingPassage v-if="question.type === 'reading' && question.passage?.trim()" :passage="question.passage" />
     <div class="question-stem-block">
-      <h2 v-if="!inlinePassage" :class="{ 'reading-stem': question.type === 'reading' }">{{ question.stem }}</h2>
+      <h2 v-if="!inlinePassage" :class="{ 'reading-stem': question.type === 'reading' }">
+        <template v-if="question.type === 'code'">{{ question.stem }}</template>
+        <MathText v-else :text="question.stem" :infer="Boolean(mathType)" />
+      </h2>
       <div v-else class="cloze-answer cloze-passage">
         <p>
           <template v-for="(part, index) in passageParts" :key="index">
@@ -136,7 +140,7 @@ function blankIndex(part: string): number {
               spellcheck="false"
               @input="setBlank(Math.floor(index / 2), $event)"
             />
-            <span v-else>{{ part }}</span>
+            <MathText v-else :text="part" :infer="false" />
           </template>
         </p>
       </div>
@@ -171,7 +175,7 @@ function blankIndex(part: string): number {
           @click="select(option.label)"
         >
           <span>{{ option.label }}</span>
-          {{ option.text }}
+          <MathText :text="option.text" :infer="false" />
         </button>
       </div>
 
@@ -193,7 +197,7 @@ function blankIndex(part: string): number {
               :aria-label="`第 ${blankIndex(part) + 1} 个空`"
               @input="setBlank(blankIndex(part), $event)"
             />
-            <span v-else>{{ part }}</span>
+            <MathText v-else :text="part" :infer="false" />
           </template>
         </p>
       </div>

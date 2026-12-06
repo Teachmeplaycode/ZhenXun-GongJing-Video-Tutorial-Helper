@@ -46,6 +46,7 @@ if (readStamp(installStamp) !== lock) {
 }
 
 const sourceHash = createHash('sha256').update(lock)
+sourceHash.update(readFileSync(join(source, '../src/lib/math.js')))
 for (const file of ['index.html', 'package.json', 'tsconfig.json', 'tsconfig.app.json', 'tsconfig.node.json', 'vite.config.ts']) {
   sourceHash.update(file).update(readFileSync(join(source, file)))
 }
