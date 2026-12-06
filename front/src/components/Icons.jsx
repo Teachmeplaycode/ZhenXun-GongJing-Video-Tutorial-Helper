@@ -12,6 +12,7 @@ export const IconCheck = (p) => <Icon {...p}><path d="M3.5 8.5l3 3 6-7" /></Icon
 export const IconChevron = (p) => <Icon {...p}><path d="M6 4l4 4-4 4" /></Icon>
 export const IconPanel = ({ side = 'left', ...p }) => <Icon {...p}><rect x="2.5" y="3" width="11" height="10" rx="1.5" /><path d={side === 'left' ? 'M6 3v10' : 'M10 3v10'} /></Icon>
 export const IconUpload = (p) => <Icon {...p}><path d="M8 11V3M4.5 6.5L8 3l3.5 3.5M3 13h10" /></Icon>
+export const IconDownload = (p) => <Icon {...p}><path d="M8 3v8M4.5 7.5L8 11l3.5-3.5M3 13h10" /></Icon>
 export const IconArrowRight = (p) => <Icon {...p}><path d="M3 8h10M9 4l4 4-4 4" /></Icon>
 export const IconArrowLeft = (p) => <Icon {...p}><path d="M13 8H3M7 4L3 8l4 4" /></Icon>
 export const IconSend = (p) => <Icon {...p}><path d="M8 13V3M4 7l4-4 4 4" /></Icon>

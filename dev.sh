@@ -76,8 +76,8 @@ check_env() {
   if has_setting DEEPSEEK_API_KEY; then ok "联网搜索：DeepSeek 搜索（带权威度）"; fi
   if has_setting TAVILY_API_KEY || has_setting Tavily_API_KEY; then ok "联网搜索备用：Tavily"; fi
   if has_setting OPENALEX_API_KEY; then ok "论文检索：OpenAlex（带 key，约 1000 次/天）"; else warn "没有 OPENALEX_API_KEY：论文检索每天约 100 次（openalex.org 免费注册）"; fi
-  if has_setting BILIBILI_COOKIE; then ok "B 站评论：已配置登录 Cookie"; else warn "没有登录 B 站：评论只能读前 3 条热门（弹幕不受影响）；启动后在页面右上角「账号」扫码登录"; fi
-  if has_setting YUANBAO_COOKIE; then ok "视频号：已登录腾讯元宝（过期后在页面「账号」里重新扫码）"; else warn "没有登录腾讯元宝：视频号链接解析不了；启动后在页面右上角「账号」用微信扫码登录"; fi
+  if has_setting BILIBILI_COOKIE; then ok "B 站评论：已配置登录 Cookie"; else warn "没有登录 B 站：评论只能读前 3 条热门（弹幕不受影响）；启动后在左下角「设置 → 账号」扫码登录"; fi
+  if has_setting YUANBAO_COOKIE; then ok "视频号：已登录腾讯元宝（过期后在左下角「设置 → 账号」里重新扫码）"; else warn "没有登录腾讯元宝：视频号链接解析不了；启动后在左下角「设置 → 账号」用微信扫码登录"; fi
 }
 
 check_ollama() {
@@ -133,7 +133,7 @@ check_ports() {
 
 install_deps() {
   printf '%s依赖%s\n' "$BOLD" "$RESET"
-  if (cd "$BACKEND" && uv sync --quiet); then ok "后端依赖（uv sync）"; else fail "uv sync 失败"; return 1; fi
+  if (cd "$BACKEND" && uv sync --quiet --extra study); then ok "后端依赖（uv sync --extra study）"; else fail "uv sync 失败"; return 1; fi
   if [ "$(setting BROWSER)" != "off" ]; then
     local shell_dir
     shell_dir=$(cd "$BACKEND" && uv run --quiet playwright install --dry-run --only-shell chromium 2>/dev/null | awk '/Install location/ {print $3; exit}')

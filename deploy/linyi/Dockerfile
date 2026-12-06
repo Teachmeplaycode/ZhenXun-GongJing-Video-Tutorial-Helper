@@ -18,9 +18,11 @@ FROM node:22-slim AS web
 WORKDIR /src/front
 COPY front/package.json front/package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
+COPY front/study/package.json front/study/package-lock.json ./study/
+RUN --mount=type=cache,target=/root/.npm npm --prefix study ci --no-audit --no-fund
 COPY front/ ./
 ARG BASE_PATH=/ZhenXun
-RUN VITE_BASE="${BASE_PATH}/" VITE_API_BASE="${BASE_PATH}" npm run build
+RUN --mount=type=cache,target=/root/.npm VITE_BASE="${BASE_PATH}/" VITE_API_BASE="${BASE_PATH}" npm run build
 
 FROM python:3.12-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg ca-certificates \
@@ -36,7 +38,8 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app/backend
 COPY backend/pyproject.toml backend/uv.lock ./
-RUN --mount=type=cache,target=/root/.cache/uv uv sync --locked --extra cloud --no-dev
+ARG UV_EXTRAS="--extra cloud"
+RUN --mount=type=cache,target=/root/.cache/uv uv sync --locked ${UV_EXTRAS} --no-dev
 COPY backend/ ./
 COPY --from=web /src/front/dist /app/front/dist
 COPY --from=alcedo /opt/alcedo /opt/alcedo

@@ -101,7 +101,7 @@ const visibleScreentext = (screentext, enabled = true) =>
   enabled && screentext?.status !== 'disabled' ? screentext ?? null : null
 
 function readSettingsTab() {
-  const match = /^#\/settings(?:\/(model|quiz|accounts|runtime))?\/?$/.exec(window.location.hash)
+  const match = /^#\/settings(?:\/(model|quiz|env|accounts|runtime))?\/?$/.exec(window.location.hash)
   return match ? match[1] || 'model' : null
 }
 

@@ -24,7 +24,7 @@ from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request,
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
-from modules import accounts, archive, backup, blender, readiness, clip, compare, compare_check, log, members, playback, recipe, recipe_revise, recipe_script, spend, steps, steps_pipeline, steps_review, stuck, visitors
+from modules import accounts, archive, backup, blender, environment, readiness, clip, compare, compare_check, log, members, playback, recipe, recipe_revise, recipe_script, spend, steps, steps_pipeline, steps_review, stuck, visitors
 from modules.blender import check as blender_check
 from modules.chapters.router import ChapterService
 from modules.study.chat_quiz import quiz_path, run_chat_quiz
@@ -536,6 +536,7 @@ spend.use(lambda: DATA_ROOT / "spend.sqlite3")  # the public site's daily spend 
 member_service = members.Members(lambda: DATA_ROOT / "members.sqlite3", lambda: visitors.secret(DATA_ROOT),
                                  lambda old, new: store.reassign(old, new))
 app.include_router(member_service.router)
+app.include_router(environment.create_router(), dependencies=[Depends(local_config.local_only)])
 app.include_router(create_study_router(
     get_job=own_job, conversation_id=lambda job_id: store.conversation_id(job_id),
     children=lambda root_id: store.children(root_id), messages=lambda root_id: store.conversation_messages(root_id),

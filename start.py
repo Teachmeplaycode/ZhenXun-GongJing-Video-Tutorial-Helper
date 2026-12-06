@@ -162,11 +162,12 @@ def port_in_use(port: int) -> bool:
     return False
 
 
-def check_ports() -> None:
+def check_ports(*, prod: bool = False) -> None:
     print(f"{BOLD}端口{RESET}")
-    for port, label in [(API_PORT, "后端"), (WEB_PORT, "前端")]:
+    targets = [(API_PORT, "服务")] if prod else [(API_PORT, "后端"), (WEB_PORT, "前端")]
+    for port, label in targets:
         if port_in_use(port):
-            fail(f"{label} 端口 {port} 已被占用，请先关掉占用它的程序，或设置 {'API_PORT' if label == '后端' else 'WEB_PORT'} 环境变量换一个端口")
+            fail(f"{label} 端口 {port} 已被占用，请先关掉占用它的程序，或设置 {'WEB_PORT' if label == '前端' else 'API_PORT'} 环境变量换一个端口")
         else:
             ok(f"{label} {port} 空闲")
 
@@ -183,18 +184,20 @@ def child_environment() -> dict[str, str]:
             "VITE_API_BASE": "", "VITE_BASE": "/", "PUBLIC_DEMO": "off"}
 
 
-def install_deps(qwen_asr: str | None = None) -> bool:
+def install_deps(qwen_asr: str | None = None, *, study: bool = True) -> bool:
     print(f"{BOLD}依赖{RESET}")
     env = child_environment()
     command = ["uv", "sync", "--frozen", "--python", "3.12"]
     if not IS_MAC:
         command += ["--extra", "cloud"]
+    if study:
+        command += ["--extra", "study"]
     if qwen_asr:
         command += ["--extra", f"qwen-local-{qwen_asr}"]
     if subprocess.run(command, cwd=BACKEND, env=env).returncode:
         fail("后端依赖安装失败，请检查网络后重试")
         return False
-    ok("后端依赖（锁定版本，Windows/Linux 含语音转写和 OCR）")
+    ok("后端依赖（锁定版本，含学习工作台；Windows/Linux 含语音转写和 OCR）")
     lock_hash = hashlib.sha256((FRONT / "package-lock.json").read_bytes() + (FRONT / "package.json").read_bytes()).hexdigest()
     marker = FRONT / "node_modules" / ".zhenxun-lock.sha256"
     installed = marker.read_text(encoding="ascii").strip() if marker.exists() else ""
@@ -260,6 +263,8 @@ def main() -> int:
     parser.add_argument("--check", action="store_true", help="只检查环境，不启动")
     parser.add_argument("--no-browser", action="store_true", help="不自动打开浏览器")
     parser.add_argument("--skip-install", action="store_true", help="使用已安装的依赖，不联网安装")
+    parser.add_argument("--no-study", action="store_true", help="跳过学习工作台可选依赖（PyMuPDF/Pillow）")
+    parser.add_argument("--prod", action="store_true", help="构建前端并以单进程 uvicorn 启动生产模式")
     parser.add_argument("--qwen-asr", choices=("mlx", "torch"), help="为本机 Qwen3-ASR 安装 MLX 或 CPU 推理依赖")
     args = parser.parse_args()
     if args.qwen_asr == "mlx" and not (IS_MAC and platform.machine() == "arm64"):
@@ -268,13 +273,13 @@ def main() -> int:
     try:
         API_PORT = int(os.environ.get("API_PORT", "8000"))
         WEB_PORT = int(os.environ.get("WEB_PORT", "5173"))
-        if not (1 <= API_PORT <= 65535 and 1 <= WEB_PORT <= 65535 and API_PORT != WEB_PORT):
+        if not (1 <= API_PORT <= 65535 and 1 <= WEB_PORT <= 65535 and (args.prod or API_PORT != WEB_PORT)):
             raise ValueError
     except ValueError:
         fail("API_PORT 和 WEB_PORT 必须是 1–65535 之间不同的整数端口")
         return 1
     check_tools()
-    check_ports()
+    check_ports(prod=args.prod)
     if failures:
         print(f"{failures} 项必须先处理，处理后再运行", flush=True)
         return 1
@@ -288,24 +293,40 @@ def main() -> int:
     import atexit
     atexit.register(cleanup)
     try:
-        if not args.skip_install and not install_deps(args.qwen_asr):
+        if not args.skip_install and not install_deps(args.qwen_asr, study=not args.no_study):
             return 1
         if not backend_python().is_file() or not (FRONT / "node_modules").is_dir():
             fail("尚未安装依赖，请去掉 --skip-install 后重试")
             return 1
         env = child_environment()
-        backend_cmd = [str(backend_python()), "-m", "uvicorn", "app:app", "--host", HOST,
-                       "--port", str(API_PORT), "--timeout-graceful-shutdown", "3"]
-        processes.start(backend_cmd, cwd=BACKEND, env=env)
         npm = shutil.which("npm")
         if not npm:
             fail("找不到 npm，请重新安装 Node.js LTS")
             return 1
-        processes.start([npm, "run", "dev", "--", "--host", HOST], cwd=FRONT, env=env, shell=IS_WIN)
-        if not wait_for_health(API_PORT, WAIT_TIMEOUT) or not wait_for_health(WEB_PORT, WAIT_TIMEOUT, frontend=True):
-            fail("服务未能就绪，请查看上面的启动日志")
-            return 1
-        url = f"http://{HOST}:{WEB_PORT}"
+        if args.prod:
+            if not args.skip_install or not (FRONT / "dist" / "index.html").is_file():
+                print(f"{BOLD}构建前端{RESET}")
+                build_env = {**env, "VITE_BASE": "/", "VITE_API_BASE": ""}
+                if subprocess.run([npm, "run", "build"], cwd=FRONT, env=build_env, shell=IS_WIN).returncode:
+                    fail("前端生产构建失败")
+                    return 1
+                ok("前端已构建至 front/dist")
+            backend_cmd = [str(backend_python()), "-m", "uvicorn", "cloud_app:app", "--host", HOST,
+                           "--port", str(API_PORT), "--timeout-graceful-shutdown", "3"]
+            processes.start(backend_cmd, cwd=BACKEND, env=env)
+            if not wait_for_health(API_PORT, WAIT_TIMEOUT):
+                fail("服务未能就绪，请查看上面的启动日志")
+                return 1
+            url = f"http://{HOST}:{API_PORT}"
+        else:
+            backend_cmd = [str(backend_python()), "-m", "uvicorn", "app:app", "--host", HOST,
+                           "--port", str(API_PORT), "--timeout-graceful-shutdown", "3"]
+            processes.start(backend_cmd, cwd=BACKEND, env=env)
+            processes.start([npm, "run", "dev", "--", "--host", HOST], cwd=FRONT, env=env, shell=IS_WIN)
+            if not wait_for_health(API_PORT, WAIT_TIMEOUT) or not wait_for_health(WEB_PORT, WAIT_TIMEOUT, frontend=True):
+                fail("服务未能就绪，请查看上面的启动日志")
+                return 1
+            url = f"http://{HOST}:{WEB_PORT}"
         print(f"\n就绪  {url}（Ctrl+C 停止）", flush=True)
         if not args.no_browser:
             webbrowser.open(url)

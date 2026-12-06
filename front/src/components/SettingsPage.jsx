@@ -6,7 +6,8 @@ import { AccountsList } from './AccountsDrawer'
 import SettingsAsciiBackground from './SettingsAsciiBackground'
 import SettingsProvider, { modelService, OLLAMA_PROFILE } from './SettingsProvider'
 import StudyQuizSettingsPanel from './StudyQuizSettingsPanel'
-import { IconBook, IconCheck, IconClose, IconGlobe, IconRefresh, IconSparkle, IconTerminal, IconTheme, IconUser } from './Icons'
+import EnvironmentModelsPanel from './EnvironmentModelsPanel'
+import { IconBook, IconCheck, IconClose, IconDownload, IconGlobe, IconRefresh, IconSparkle, IconTerminal, IconTheme, IconUser } from './Icons'
 
 const SOURCE_LABEL = { local: '设置面板', environment: '环境变量', env: 'backend/.env', accounts: '扫码登录', overlay: '本次请求' }
 const CHECK_LABELS = { connection: '连接', stream: '流式回复', usage: '用量', vision: '看图', tools: '工具调用', reasoning: '推理字段' }
@@ -29,6 +30,7 @@ const MODEL_SECTIONS = [
 const TABS = [
   { id: 'model', label: '模型与 API', icon: IconGlobe },
   { id: 'quiz', label: '出题与练习', icon: IconSparkle, note: '配置默认题量、题型偏好与学习工作台模型。' },
+  { id: 'env', label: '环境与模型', icon: IconDownload, note: '一键下载本机 Ollama 模型，检测并安装运行环境。' },
   { id: 'accounts', label: '平台账号', icon: IconUser, note: '登录后能解析视频号等链接，读到更多评论。' },
   { id: 'runtime', label: '本地运行', icon: IconTerminal, note: '本机推理和浏览器的运行参数。' },
 ]
@@ -472,14 +474,16 @@ export default function SettingsPage({
               </nav>
             ) : null}
           </header>
-        <div ref={bodyRef} className="settings-body" role="tabpanel" id="settings-content" aria-labelledby={`settings-tab-${tab}`} aria-busy={tab !== 'quiz' && loading}>
-          {loading && tab !== 'quiz' ? <p role="status">正在读取设置…</p> : null}
-          {error && !groups.length && tab !== 'quiz' ? <button type="button" onClick={() => setRetry((n) => n + 1)}>重试</button> : null}
+        <div ref={bodyRef} className="settings-body" role="tabpanel" id="settings-content" aria-labelledby={`settings-tab-${tab}`} aria-busy={!['quiz', 'env'].includes(tab) && loading}>
+          {loading && !['quiz', 'env'].includes(tab) ? <p role="status">正在读取设置…</p> : null}
+          {error && !groups.length && !['quiz', 'env'].includes(tab) ? <button type="button" onClick={() => setRetry((n) => n + 1)}>重试</button> : null}
           {error ? <p className="field-error" role="alert">{error}</p> : null}
           {saved ? <p className="settings-saved" role="status">已保存。{tab === 'model' ? '问答设置用于下一次提问，转写设置用于新导入的视频。' : tab === 'quiz' ? '出题偏好与学习模型设置已更新。' : null}</p> : null}
-          {readonly && tab !== 'quiz' ? <p className="mono-sm muted settings-readonly">模型由站点管理，本地启动后可以配置自己的 API</p> : null}
+          {readonly && !['quiz', 'env'].includes(tab) ? <p className="mono-sm muted settings-readonly">模型由站点管理，本地启动后可以配置自己的 API</p> : null}
           {tab === 'quiz' ? (
             <StudyQuizSettingsPanel ref={quizPanelRef} publicDemo={publicDemo} disabled={busy} />
+          ) : tab === 'env' ? (
+            <EnvironmentModelsPanel publicDemo={publicDemo} />
           ) : tab === 'accounts' ? (
             <>
               {publicDemo ? <p className="mono-sm muted">绑定你自己的平台账号后，登录凭证加密保存，只用于你自己导入的视频，随时可以解除绑定</p> : null}
@@ -510,7 +514,7 @@ export default function SettingsPage({
             </>
           ) : activeGroup ? <ul className="settings-fields settings-fields--rows">{activeGroup.fields.filter(fieldApplies).map((f) => drawField(f))}</ul> : null}
         </div>
-          {tab === 'quiz' || (tab !== 'accounts' && activeGroup) ? (
+          {tab === 'quiz' || (!['accounts', 'env'].includes(tab) && activeGroup) ? (
             <div className="settings-actions">
               <button type="button" className="btn btn--dark" onClick={save} disabled={tab === 'quiz' ? busy : disabled}>
                 {busy ? '保存中…' : '保存'}

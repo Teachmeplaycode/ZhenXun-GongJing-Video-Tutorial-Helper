@@ -1,0 +1,29 @@
+# One-command self-hosted Docker deployment for FrameSeek (帧寻).
+# Builds a standalone single-container image served at http://127.0.0.1:${ZHENXUN_PORT:-8000}.
+# Secrets and custom API keys can live in ../backend/.env (never baked into the image).
+name: zhenxun-local
+services:
+  zhenxun:
+    build:
+      context: ..
+      dockerfile: deploy/linyi/Dockerfile
+      args:
+        BASE_PATH: ""
+        UV_EXTRAS: "--extra cloud --extra study"
+        APP_VERSION: ${APP_VERSION:-local}
+    image: zhenxun-local:latest
+    container_name: zhenxun-local
+    restart: unless-stopped
+    ports:
+      - "${ZHENXUN_PORT:-8000}:8000"
+    env_file:
+      - path: ../backend/.env
+        required: false
+    environment:
+      PUBLIC_DEMO: "0"
+      PUBLIC_PATH: ""
+      ASR_BACKEND: "${ASR_BACKEND:-faster-whisper}"
+      OCR_BACKEND: "${OCR_BACKEND:-rapidocr}"
+    volumes:
+      - ../backend/data:/data
+    stop_grace_period: 45s
