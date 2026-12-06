@@ -25,9 +25,40 @@ export default function WorkspaceRail({
   publicDemo = false,
 }) {
   const [menuOpen, setMenuOpen] = useState(false)
+  const [indicator, setIndicator] = useState({ top: 0, height: 50 })
+  const [ready, setReady] = useState(false)
   const triggerRef = useRef(null)
   const panelRef = useRef(null)
   const originRef = useRef(null)
+  const navRef = useRef(null)
+  const itemRefs = useRef({})
+  const hasMountedRef = useRef(false)
+
+  useLayoutEffect(() => {
+    const navEl = navRef.current
+    const activeEl = itemRefs.current[active]
+    if (!navEl || !activeEl) return undefined
+
+    const measure = () => {
+      const top = activeEl.offsetTop
+      const height = activeEl.offsetHeight || 50
+      setIndicator((prev) => (prev.top === top && prev.height === height ? prev : { top, height }))
+      if (!hasMountedRef.current) {
+        hasMountedRef.current = true
+        requestAnimationFrame(() => setReady(true))
+      }
+    }
+
+    measure()
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null
+    observer?.observe(navEl)
+    observer?.observe(activeEl)
+    window.addEventListener('resize', measure)
+    return () => {
+      observer?.disconnect()
+      window.removeEventListener('resize', measure)
+    }
+  }, [active])
 
   useLayoutEffect(() => {
     if (menuOpen && panelRef.current) {
@@ -67,12 +98,49 @@ export default function WorkspaceRail({
   }, [menuOpen])
 
   const themeLabel = `主题：${THEME_LABEL[themeChoice] || '跟随系统'}`
+  const activeKnown = DESTINATIONS.some((item) => item.id === active)
   return (
     <nav className="workspace-rail" aria-label="工作区导航">
-      <div className="workspace-rail__nav">
+      <svg className="workspace-rail__goo-defs" aria-hidden="true" focusable="false">
+        <defs>
+          <filter id="workspace-rail-goo">
+            <feGaussianBlur in="SourceGraphic" stdDeviation="5.5" result="blur" />
+            <feColorMatrix
+              in="blur"
+              mode="matrix"
+              values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 22 -9"
+              result="goo"
+            />
+          </filter>
+        </defs>
+      </svg>
+      <div className="workspace-rail__nav" ref={navRef}>
+        {activeKnown ? (
+          <div
+            className="workspace-rail__liquid"
+            aria-hidden="true"
+            data-ready={ready || undefined}
+            style={{ '--pill-y': `${indicator.top}px`, '--pill-h': `${indicator.height}px` }}
+          >
+            <span className="workspace-rail__blob workspace-rail__blob--trail" />
+            <span className="workspace-rail__blob workspace-rail__blob--mid" />
+            <span className="workspace-rail__blob workspace-rail__blob--lead" />
+          </div>
+        ) : null}
         {DESTINATIONS.map(({ id, label, shortLabel, glyph }) => (
-          <button key={id} type="button" className="workspace-rail__button" title={label}
-            aria-label={label} aria-current={active === id ? 'page' : undefined} onClick={() => onNavigate(id)}>
+          <button
+            key={id}
+            ref={(el) => {
+              if (el) itemRefs.current[id] = el
+              else delete itemRefs.current[id]
+            }}
+            type="button"
+            className="workspace-rail__button"
+            title={label}
+            aria-label={label}
+            aria-current={active === id ? 'page' : undefined}
+            onClick={() => onNavigate(id)}
+          >
             <Glyph className="workspace-rail__glyph" name={glyph} />
             <span className="workspace-rail__label">{shortLabel || label}</span>
           </button>

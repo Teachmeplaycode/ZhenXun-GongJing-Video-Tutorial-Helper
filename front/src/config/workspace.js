@@ -14,7 +14,7 @@ export const WORKSPACE_CONTENT = {
   title: ['万物皆教程，', '视频转图文'], // the closing dot is drawn in the accent colour (workspace.css)
   subtitle: '万物皆教程，把视频变成图文教程',
   description: '导入你想看的任意视频，帧寻自动提炼为带关键帧配图与步骤的图文教程。',
-  evidence: ['逐帧抽取画面、语音与字幕，还原每一步细节。', '点击任意步骤，即刻跳回原片对应那一秒。'],
+  evidence: ['提炼画面、语音与字幕，还原每一步。', '点击任意步骤，回到原片那一秒。'],
   issue: 'FIELD NOTES / 001',
   capabilities: [
     { label: '操作步骤', title: '列出步骤', description: '按顺序列出每一步，标上时间，点一下回到那一秒。', task: '按顺序列出这个教程的操作步骤，每步标上时间', mark: '01' },

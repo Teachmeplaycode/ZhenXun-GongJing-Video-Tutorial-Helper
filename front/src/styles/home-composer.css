@@ -1,3 +1,11 @@
+.app--idle {
+  user-select: none;
+  -webkit-user-select: none;
+}
+.app--idle :is(input, textarea, [contenteditable='true']) {
+  user-select: text;
+  -webkit-user-select: text;
+}
 .app--idle .layer--ui { container: home / inline-size; }
 .app--idle .magazine-hero {
   --home-column-width: min(592px, 60%);
@@ -321,11 +329,11 @@
   }
   .magazine-hero__imprint p {
     margin-block: var(--sp-10) 0;
-    font-size: clamp(var(--fs-caption), 4.7cqi, var(--fs-body-reading));
+    font-size: clamp(var(--fs-caption), 4.5cqi, var(--fs-body-reading));
     white-space: normal;
     line-height: 1.48;
   }
-  .magazine-hero__imprint p > span { display: block; }
+  .magazine-hero__imprint p > span { display: block; white-space: nowrap; }
   .app--idle .magazine-hero__evidence-inline { display: none; }
   .app--idle .magazine-hero__description {
     max-width: min(26em, 36vw);
