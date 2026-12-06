@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { Plus, Trash2 } from 'lucide-vue-next'
+import StudyFilter from './StudyFilter.vue'
+import { codeLanguageOptions } from './studyOptions'
 import { defaultCodeLanguage } from '../services/judge/codeJudge'
-import type { CodeLanguage, CodeTest, ParsedQuestion, ProgrammingQuestion } from '../types'
+import type { CodeTest, ParsedQuestion, ProgrammingQuestion } from '../types'
 
 const props = defineProps<{ question: ParsedQuestion }>()
 const emit = defineEmits<{ update: [programming: ProgrammingQuestion] }>()
@@ -27,13 +29,11 @@ function add() {
   <details class="programming-tests">
     <summary>判题用例（{{ tests.length }}）</summary>
     <p class="setup-hint">每个用例会把标准输入交给程序，并比较标准输出。勾选「显示为样例」的用例可在作答时直接试跑。</p>
-    <label class="field">
+    <div class="field">
       <span>默认语言</span>
-      <select :value="language" @change="emit('update', { language: ($event.target as HTMLSelectElement).value as CodeLanguage, tests })">
-        <option value="python">Python 3.12</option>
-        <option value="cpp">C++20</option>
-      </select>
-    </label>
+      <StudyFilter compact label="默认语言" :model-value="language" :options="codeLanguageOptions"
+        @update:model-value="value => emit('update', { language: value, tests })" />
+    </div>
     <fieldset v-for="(test, index) in tests" :key="index" class="programming-test-edit">
       <legend>用例 {{ index + 1 }}</legend>
       <label class="field"><span>标准输入</span><textarea :value="test.input" rows="2" maxlength="32768" @input="change(index, { input: ($event.target as HTMLTextAreaElement).value })" /></label>

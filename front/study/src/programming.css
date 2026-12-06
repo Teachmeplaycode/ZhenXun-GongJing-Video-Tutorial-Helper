@@ -106,12 +106,6 @@
   font-size: 18px;
 }
 
-.programming-editor-header select {
-  width: auto;
-  min-height: 34px;
-  font-size: 13px;
-}
-
 .programming-assist,
 .programming-completion {
   display: flex;

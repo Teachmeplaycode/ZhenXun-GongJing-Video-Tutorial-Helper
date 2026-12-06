@@ -65,7 +65,7 @@ function onAnswer(questionId: string, value: string | string[]) {
 function onKey(event: KeyboardEvent) {
   const target = event.target as HTMLElement
   if (locked.value || event.metaKey || event.ctrlKey || event.altKey) return
-  if (target.closest('input, textarea, select, [contenteditable="true"], .cm-editor')) return
+  if (target.closest('input, textarea, select, [role="combobox"], [contenteditable="true"], .cm-editor')) return
   if (event.key === 'ArrowRight') store.nextQuestion()
   if (event.key === 'ArrowLeft') store.previousQuestion()
 }

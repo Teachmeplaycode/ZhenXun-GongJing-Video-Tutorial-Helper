@@ -2501,10 +2501,6 @@ progress::-moz-progress-bar { background: var(--blue); }
   font-size: 13px;
 }
 
-.menu-field select {
-  height: 36px;
-}
-
 .banners {
   display: grid;
   gap: 8px;

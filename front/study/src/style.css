@@ -703,27 +703,6 @@ p {
   font-weight: 800;
 }
 
-.select-wrap {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-}
-
-.select-wrap select {
-  min-height: 36px;
-  padding: 0 32px 0 12px;
-  appearance: none;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: transparent;
-}
-
-.select-wrap svg {
-  position: absolute;
-  right: 12px;
-  pointer-events: none;
-}
-
 .field {
   display: grid;
   gap: 8px;
@@ -933,20 +912,6 @@ select:focus {
 .recognition-settings header {
   justify-content: space-between;
   margin-bottom: 10px;
-}
-
-.ocr-inspector header label {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--faint);
-  font-size: 12px;
-}
-
-.ocr-inspector header select {
-  min-height: 30px;
-  width: min(230px, 48vw);
-  padding: 0 8px;
 }
 
 .ocr-page-actions {

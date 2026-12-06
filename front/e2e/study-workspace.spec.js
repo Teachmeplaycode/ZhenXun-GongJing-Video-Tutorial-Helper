@@ -716,7 +716,7 @@ test('Recall keeps Word source sections and automatically suggests an answer wit
 
   await categories.getByRole('button', { name: '应用题 1', exact: true }).click()
   await expect(titleInputs).toHaveValue(application)
-  await expect(embed.getByRole('combobox', { name: '题型', exact: true })).toHaveValue('calculation')
+  await expect(embed.getByRole('combobox', { name: '题型', exact: true })).toHaveText('计算题')
 
   await categories.getByRole('button', { name: '填空题 1', exact: true }).click()
   await expect(titleInputs).toHaveValue(blank)

@@ -1,10 +1,13 @@
-<script setup lang="ts" generic="T extends string">
-import { computed, nextTick, ref, useId, watch } from 'vue'
+<script setup lang="ts" generic="T extends string | number">
+import { computed, nextTick, ref, shallowRef, useId, watch } from 'vue'
 import { Check, ChevronDown } from 'lucide-vue-next'
 
 defineOptions({ inheritAttrs: false })
 const props = defineProps<{
   label: string
+  placeholder?: string
+  disabled?: boolean
+  compact?: boolean
   options: readonly { value: T; label: string }[]
 }>()
 const model = defineModel<T>({ required: true })
@@ -12,6 +15,8 @@ const id = useId()
 const trigger = ref<HTMLButtonElement>()
 const menu = ref<HTMLElement>()
 const open = ref(false)
+const portal = shallowRef<HTMLElement>()
+const hasPopover = typeof HTMLElement !== 'undefined' && typeof HTMLElement.prototype.showPopover === 'function'
 const active = ref(0)
 const selected = computed(() => props.options.findIndex((option) => option.value === model.value))
 const menuStyle = ref({ top: '0px', left: '0px', minWidth: '0px', maxHeight: '18rem' })
@@ -45,9 +50,10 @@ function outside(event: PointerEvent) {
   if (!trigger.value?.contains(node) && !menu.value?.contains(node)) open.value = false
 }
 
-watch(open, async (shown, _, onCleanup) => {
+watch([open, () => props.disabled], async ([shown, disabled], _, onCleanup) => {
   prefix = ''
   if (!shown) return
+  if (disabled) { open.value = false; return }
   const repositionOnScroll = (event: Event) => {
     if (event.target !== menu.value) positionMenu()
   }
@@ -60,6 +66,8 @@ watch(open, async (shown, _, onCleanup) => {
     window.removeEventListener('resize', positionMenu)
   })
   await nextTick()
+  if (!open.value) return
+  menu.value?.showPopover?.()
   positionMenu()
   scrollActive()
 })
@@ -69,7 +77,9 @@ function scrollActive() {
 }
 
 function show() {
-  if (!props.options.length) return
+  if (props.disabled || !props.options.length) return
+  const dialog = trigger.value?.closest<HTMLElement>('dialog, [role="dialog"]')
+  portal.value = hasPopover || dialog?.tagName === 'DIALOG' ? dialog ?? document.body : document.body
   active.value = Math.max(0, selected.value)
   trigger.value?.focus({ preventScroll: true })
   open.value = true
@@ -77,12 +87,12 @@ function show() {
 
 function choose(index: number) {
   const item = props.options[index]
-  if (item) model.value = item.value
+  if (item && !props.disabled) model.value = item.value
   open.value = false
 }
 
 function onKey(event: KeyboardEvent) {
-  if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return
+  if (props.disabled || event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return
   const last = props.options.length - 1
   if (event.key === 'Tab') { open.value = false; return }
   if (last < 0) return
@@ -124,15 +134,15 @@ function onKey(event: KeyboardEvent) {
 </script>
 
 <template>
-  <button v-bind="$attrs" ref="trigger" type="button" role="combobox" class="study-filter" aria-haspopup="listbox"
+  <button v-bind="$attrs" ref="trigger" type="button" role="combobox" class="study-filter" :class="{ 'study-filter--compact': compact }" aria-haspopup="listbox"
     :aria-label="label" :aria-controls="open ? id : undefined" :aria-expanded="open"
-    :aria-activedescendant="open ? id + '-' + active : undefined" :disabled="!options.length"
+    :aria-activedescendant="open ? id + '-' + active : undefined" :disabled="disabled || !options.length"
     @click="open ? open = false : show()" @keydown="onKey" @blur="open = false">
-    <slot /><span class="study-filter__text">{{ options[selected]?.label ?? label }}</span>
+    <slot /><span class="study-filter__text">{{ options[selected]?.label ?? placeholder ?? label }}</span>
     <ChevronDown class="study-filter__chevron" :size="14" aria-hidden="true" />
   </button>
-  <Teleport to="body">
-    <ul v-if="open" :id="id" ref="menu" role="listbox" :aria-label="label" class="study-filter-menu" :style="menuStyle">
+  <Teleport v-if="open && portal" :to="portal">
+    <ul :popover="hasPopover ? 'manual' : undefined" :id="id" ref="menu" role="listbox" :aria-label="label" class="study-filter-menu" :style="menuStyle">
       <li v-for="(option, index) in options" :id="id + '-' + index" :key="option.value" role="option"
         :aria-selected="option.value === model" :data-active="active === index || undefined"
         @pointermove="active = index" @mousedown.prevent @click="choose(index)">
@@ -161,6 +171,7 @@ function onKey(event: KeyboardEvent) {
   cursor: pointer;
   transition: color 150ms, background 150ms, border-color 150ms;
 }
+.study-filter--compact { height: 34px; gap: 6px; padding-inline: 9px; font-size: 13px; }
 .study-filter__text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .study-filter__chevron { flex: none; margin-inline-start: auto; transition: transform 150ms; }
 .study-filter[aria-expanded='true'] .study-filter__chevron { transform: rotate(180deg); }
@@ -170,10 +181,11 @@ function onKey(event: KeyboardEvent) {
   color: var(--study-accent-ink, var(--paper));
 }
 @media (hover: hover) {
-  .study-filter:hover { border-color: var(--study-control-edge, var(--ink)); background: var(--study-accent, var(--ink)); color: var(--study-accent-ink, var(--paper)); }
+  .study-filter:not(:disabled):hover { border-color: var(--study-control-edge, var(--ink)); background: var(--study-accent, var(--ink)); color: var(--study-accent-ink, var(--paper)); }
 }
 .study-filter-menu {
   position: fixed;
+  inset: auto;
   z-index: 100;
   width: max-content;
   max-width: min(22rem, calc(100vw - 16px));

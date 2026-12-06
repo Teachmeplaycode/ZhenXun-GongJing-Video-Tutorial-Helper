@@ -10,6 +10,7 @@ import type { SettingsTab } from '../stores/reviewState'
 import { formatModelSize, isManagedOllamaUrl, LOCAL_OLLAMA_URL, ollamaModelPage, OLLAMA_LIBRARY_URL } from '../services/models/localModels'
 import type { ModelRecommendation, ModelRoleId } from '../services/models/localModels'
 import type { QuizPreferences, QuizSettings } from '../frameSeekBridge'
+import StudyFilter from './StudyFilter.vue'
 import LocalModelSetup from './LocalModelSetup.vue'
 import StudyQuizSettings from './StudyQuizSettings.vue'
 
@@ -169,10 +170,8 @@ function rolesFor(model: string) {
   return entry ? modelRoles.filter((role) => entry.roles.includes(role.source)) : modelRoles
 }
 
-function assignModel(model: string, event: Event) {
-  const select = event.target as HTMLSelectElement
-  const role = rolesFor(model).find((item) => item.source === select.value)
-  select.value = ''
+function assignModel(model: string, source: ModelRoleId | '') {
+  const role = rolesFor(model).find((item) => item.source === source)
   if (!draft.value || !role || !installed.value.has(model)) return
   draft.value[role.source] = 'ollama'
   draft.value[role.localModel] = model
@@ -476,10 +475,9 @@ onBeforeUnmount(() => {
                         class="btn-outline btn-sm ollama-source-link">
                         {{ model.source ? '下载来源' : '查找来源' }} <ExternalLink :size="14" aria-hidden="true" />
                       </a>
-                      <select v-else :aria-label="`给 ${model.name} 分配用途`" @change="assignModel(model.name, $event)">
-                        <option value="">分配用途</option>
-                        <option v-for="role in rolesFor(model.name)" :key="role.source" :value="role.source">{{ role.label }}</option>
-                      </select>
+                      <StudyFilter v-else compact :label="`给 ${model.name} 分配用途`" placeholder="分配用途" model-value=""
+                        :options="rolesFor(model.name).map(role => ({ value: role.source, label: role.label }))"
+                        @update:model-value="source => assignModel(model.name, source)" />
                     </li>
                   </ul>
                 </section>
@@ -747,13 +745,6 @@ onBeforeUnmount(() => {
 
 .installed-model .chips {
   margin-top: 6px;
-}
-
-.installed-model select {
-  min-height: 34px;
-  width: auto;
-  max-width: 100%;
-  font-size: 12px;
 }
 
 .ollama-source-link {

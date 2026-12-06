@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, ref, watch } from 'vue'
 import { AlignLeft, ClipboardCheck, Loader2, Play, Send, Sparkles } from 'lucide-vue-next'
+import StudyFilter from './StudyFilter.vue'
+import { codeLanguageOptions } from './studyOptions'
 import CodeRunPanel from './CodeRunPanel.vue'
 import CodeReviewPanel from './CodeReviewPanel.vue'
 import QuestionFigures from './QuestionFigures.vue'
@@ -132,10 +134,8 @@ async function execute(mode: 'run' | 'submit') {
     <section class="programming-code">
       <header class="programming-editor-header">
         <h2>代码编辑器</h2>
-        <select aria-label="编程语言" :value="language" :disabled="Boolean(busy) || locked" @change="emit('language', ($event.target as HTMLSelectElement).value as CodeLanguage)">
-          <option value="python">Python 3.12</option>
-          <option value="cpp">C++20</option>
-        </select>
+        <StudyFilter compact label="编程语言" :model-value="language" :disabled="Boolean(busy) || locked" :options="codeLanguageOptions"
+          @update:model-value="value => emit('language', value)" />
       </header>
       <div class="programming-assist">
         <button class="mini-command" type="button" :disabled="!editor || Boolean(busy) || locked" title="整理格式（⇧⌥F）" @click="editor?.format()">

@@ -26,7 +26,7 @@ function StudySteps({ steps, active, failed }) {
                 {StatusIcon ? <StatusIcon size={13} /> : <i aria-hidden="true" />}
               </span>
               <div>
-                <span>{step.label}</span>
+                <span>{step.status === 'running' ? step.label : step.label.replace(/^正在/, '')}</span>
                 {step.detail && step.detail !== step.label ? <p>{step.detail}</p> : null}
               </div>
             </li>

@@ -7,7 +7,8 @@ import QuestionEditor from '../components/QuestionEditor.vue'
 import { needsReadingPassage } from '../services/questions/questionTypes'
 import { visualQuestionTypeLabel } from '../services/questions/visualQuestion'
 import { useReviewStore } from '../stores/review'
-import type { OcrBox, ParsedQuestion, QuestionType } from '../types'
+import StudyFilter from '../components/StudyFilter.vue'
+import type { OcrBox, ParsedQuestion } from '../types'
 
 type PreviewFilter = 'current' | 'all' | 'needs_review' | 'ignored'
 
@@ -162,9 +163,7 @@ function questionIndex(question: ParsedQuestion): number {
   return Math.max(0, questions.value.findIndex((item) => item.id === question.id))
 }
 
-function updateMissingAnswerType(event: Event) {
-  store.setMissingAnswerType((event.target as HTMLSelectElement).value as QuestionType)
-}
+const missingTypeOptions = [{ value: 'short', label: '简答题' }, { value: 'blank', label: '填空题' }, { value: 'choice', label: '选择题' }] as const
 </script>
 
 <template>
@@ -196,14 +195,11 @@ function updateMissingAnswerType(event: Event) {
               <button type="button" @click="store.setPageIgnored(selectedPageNumber, true); showSettings = false">忽略第 {{ selectedPageNumber }} 页</button>
               <button type="button" @click="store.setPageIgnored(selectedPageNumber, false); showSettings = false">恢复第 {{ selectedPageNumber }} 页</button>
             </template>
-            <label class="menu-field">
+            <div class="menu-field">
               <span>缺答案的题改成</span>
-              <select value="short" @change="updateMissingAnswerType">
-                <option value="short">简答题</option>
-                <option value="blank">填空题</option>
-                <option value="choice">选择题</option>
-              </select>
-            </label>
+              <StudyFilter compact label="缺答案的题改成" placeholder="选择题型" model-value="" :options="missingTypeOptions"
+                @update:model-value="value => value && store.setMissingAnswerType(value)" />
+            </div>
           </div>
         </div>
         <button type="button" class="btn-outline" @click="store.saveCurrentSet()"><Save :size="16" /> 保存</button>

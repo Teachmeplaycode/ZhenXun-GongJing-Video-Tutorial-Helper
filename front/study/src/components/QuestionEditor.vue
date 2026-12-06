@@ -1,14 +1,16 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { ChevronDown, Combine, EyeOff, Plus, RotateCcw, Scissors, Trash2 } from 'lucide-vue-next'
-import { MATH_QUESTION_TYPES, QUESTION_TYPES, type ParsedQuestion, type QuestionOption, type QuestionType } from '../types'
-import { isChoiceQuestion, isVisualOnlyQuestion, QUESTION_TYPE_LABELS, visualQuestionTypeLabel } from '../services/questions/visualQuestion'
+import { Combine, EyeOff, Plus, RotateCcw, Scissors, Trash2 } from 'lucide-vue-next'
+import type { ParsedQuestion, QuestionOption } from '../types'
+import { isChoiceQuestion, isVisualOnlyQuestion, visualQuestionTypeLabel } from '../services/questions/visualQuestion'
 import { canConfirmQuestionAnswer, canConfirmSuggestedAnswer } from '../services/questions/questionTypes'
 import { isMathQuestionType } from '../services/questions/mathResponse'
 import QuestionVisualImage from './QuestionVisualImage.vue'
 import QuestionFigures from './QuestionFigures.vue'
 import QuestionReferenceLink from './QuestionReferenceLink.vue'
 import CodeTestEditor from './CodeTestEditor.vue'
+import StudyFilter from './StudyFilter.vue'
+import { answerLanguageOptions, imageQuestionTypeOptions, questionTypeOptions } from './studyOptions'
 
 const props = defineProps<{
   question: ParsedQuestion
@@ -33,7 +35,6 @@ const emit = defineEmits<{
 
 const visualOnly = computed(() => isVisualOnlyQuestion(props.question))
 const hasQuestionCrop = computed(() => props.question.visual && props.question.visual.source !== 'synthetic_text')
-const typeOptions = computed<readonly QuestionType[]>(() => hasQuestionCrop.value ? ['short', ...MATH_QUESTION_TYPES] : QUESTION_TYPES)
 const allowsOptions = computed(() => ['choice', 'reading', 'passage_cloze'].includes(props.question.type))
 const allowsAliases = computed(() => ['vocabulary', 'passage_cloze', 'translation'].includes(props.question.type) && !isChoiceQuestion(props.question))
 const aliases = computed(() => props.question.blankAnswers?.map((group) => group.join(' | ')).join('\n') ?? '')
@@ -49,15 +50,6 @@ function patchText(field: 'stem' | 'passage' | 'answer' | 'explanation', event: 
 
 function patchEnabled(event: Event) {
   emit('patch', props.question.id, { enabled: (event.target as HTMLInputElement).checked })
-}
-
-function patchType(event: Event) {
-  emit('patch', props.question.id, { type: (event.target as HTMLSelectElement).value as QuestionType })
-}
-
-function patchAnswerLanguage(event: Event) {
-  const language = (event.target as HTMLSelectElement).value
-  emit('patch', props.question.id, { answerLanguage: language === 'en' || language === 'zh' ? language : undefined })
 }
 
 function patchAliases(event: Event) {
@@ -91,12 +83,8 @@ function patchOption(optionIndex: number, field: keyof QuestionOption, event: Ev
         <span v-if="question.warnings.length" class="warning">{{ question.warnings[0] }}</span>
       </div>
 
-      <label class="select-wrap">
-        <select :value="visualOnly ? 'short' : question.type" aria-label="题型" @change="patchType">
-          <option v-for="type in typeOptions" :key="type" :value="type">{{ type === 'short' && hasQuestionCrop ? '图片题' : QUESTION_TYPE_LABELS[type] }}</option>
-        </select>
-        <ChevronDown :size="14" />
-      </label>
+      <StudyFilter compact label="题型" :model-value="visualOnly ? 'short' : question.type"
+        :options="hasQuestionCrop ? imageQuestionTypeOptions : questionTypeOptions" @update:model-value="type => emit('patch', question.id, { type })" />
     </header>
 
     <div v-if="question.suggestedType" class="type-review-note">
@@ -128,14 +116,11 @@ function patchOption(optionIndex: number, field: keyof QuestionOption, event: Ev
         </label>
         <QuestionFigures :asset-ids="question.figureAssetIds" :asset-urls="figureUrls" />
       </div>
-      <label v-if="question.type === 'writing'" class="field">
+      <div v-if="question.type === 'writing'" class="field">
         <span>作答语言</span>
-        <select :value="question.answerLanguage || ''" @change="patchAnswerLanguage">
-          <option value="">自动判断</option>
-          <option value="en">英文</option>
-          <option value="zh">中文</option>
-        </select>
-      </label>
+        <StudyFilter label="作答语言" :model-value="question.answerLanguage || ''" :options="answerLanguageOptions"
+          @update:model-value="value => emit('patch', question.id, { answerLanguage: value || undefined })" />
+      </div>
 
       <div v-if="allowsOptions || (question.suggestedType && question.options.length)" class="option-list">
         <label v-for="(option, optionIndex) in question.options" :key="`${question.id}-${optionIndex}`">

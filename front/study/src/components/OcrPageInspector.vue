@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import StudyFilter from './StudyFilter.vue'
 import { EyeOff, Plus, RefreshCw, RotateCcw } from 'lucide-vue-next'
 import type { OcrBox, OcrPage, ParsedQuestion } from '../types'
 
@@ -53,9 +54,19 @@ const pageQuestions = computed(() => props.questions.filter((question) => {
 const activeAssetUrl = computed(() => activePage.value ? props.assetUrls[activePage.value.assetId] : '')
 const activePageIgnored = computed(() => allPageQuestions.value.length > 0 && allPageQuestions.value.every((question) => question.ignored))
 
-function pageQuestionCount(pageNumber: number): number {
-  return props.questions.filter((question) => question.visual?.pageNumber === pageNumber && !question.ignored).length
-}
+const pageOptions = computed(() => {
+  const counts = new Map<number, number>()
+  for (const question of props.questions) {
+    if (question.visual && !question.ignored) {
+      const page = question.visual.pageNumber
+      counts.set(page, (counts.get(page) ?? 0) + 1)
+    }
+  }
+  return props.pages.map((page) => ({
+    value: page.pageNumber,
+    label: `第 ${page.pageNumber} 页 · ${counts.get(page.pageNumber) ?? 0} 题 · ${page.pageReviewState || '扫描中'}`,
+  }))
+})
 
 function boxStyle(box: OcrBox) {
   return {
@@ -64,10 +75,6 @@ function boxStyle(box: OcrBox) {
     width: `${box.width * 100}%`,
     height: `${box.height * 100}%`,
   }
-}
-
-function selectPage(event: Event) {
-  emit('page', Number((event.target as HTMLSelectElement).value))
 }
 
 function startDrag(event: PointerEvent, question: ParsedQuestion, mode: DragMode) {
@@ -221,14 +228,7 @@ function pointInStage(event: PointerEvent, bounds: DOMRect): { x: number, y: num
   <section v-if="activePage" class="ocr-inspector">
     <header>
       <strong>OCR 框选</strong>
-      <label>
-        <span>页</span>
-        <select :value="activePage.pageNumber" @change="selectPage">
-          <option v-for="page in pages" :key="page.pageNumber" :value="page.pageNumber">
-            第 {{ page.pageNumber }} 页 · {{ pageQuestionCount(page.pageNumber) }} 题 · {{ page.pageReviewState || '扫描中' }}
-          </option>
-        </select>
-      </label>
+      <StudyFilter compact label="页" :model-value="activePage.pageNumber" :options="pageOptions" @update:model-value="value => emit('page', value)" />
     </header>
 
     <div class="ocr-page-actions">
