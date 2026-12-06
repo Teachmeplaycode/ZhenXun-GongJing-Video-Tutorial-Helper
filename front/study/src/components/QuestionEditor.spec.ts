@@ -21,27 +21,40 @@ function makeQuestion(overrides: Partial<ParsedQuestion> = {}): ParsedQuestion {
 }
 
 describe('QuestionEditor math formula preview', () => {
-  it('renders live KaTeX previews for stem, standard answer, and explanation while keeping textareas editable', () => {
+  it('renders formulas directly by default and toggles to editable textareas via the edit button', async () => {
     const wrapper = mount(QuestionEditor, {
       props: { question: makeQuestion(), index: 0, canMergeNext: false },
     })
 
-    const stemPreview = wrapper.find('[aria-label="题干公式预览"]')
-    const answerPreview = wrapper.find('[aria-label="标准答案公式预览"]')
-    const explanationPreview = wrapper.find('[aria-label="解析公式预览"]')
+    // Default mode renders KaTeX directly without duplicate textareas.
+    const stemView = wrapper.find('[aria-label="题干公式视图"]')
+    const answerView = wrapper.find('[aria-label="标准答案公式视图"]')
+    const explanationView = wrapper.find('[aria-label="解析公式视图"]')
 
-    expect(stemPreview.exists()).toBe(true)
-    expect(stemPreview.findAll('.katex').length).toBeGreaterThanOrEqual(4)
-    expect(answerPreview.exists()).toBe(true)
-    expect(answerPreview.findAll('.katex').length).toBeGreaterThanOrEqual(1)
-    expect(explanationPreview.exists()).toBe(true)
-    expect(explanationPreview.findAll('.katex').length).toBeGreaterThanOrEqual(2)
+    expect(stemView.exists()).toBe(true)
+    expect(stemView.findAll('.katex').length).toBeGreaterThanOrEqual(4)
+    expect(answerView.exists()).toBe(true)
+    expect(answerView.findAll('.katex').length).toBeGreaterThanOrEqual(1)
+    expect(explanationView.exists()).toBe(true)
+    expect(explanationView.findAll('.katex').length).toBeGreaterThanOrEqual(2)
+    expect(wrapper.find('textarea[id^="standard-answer-"]').exists()).toBe(false)
 
-    // Editable textareas remain intact for editing and E2E selectors.
+    // Clicking the bottom-right Edit button switches to editable textareas with live preview.
+    const editBtn = wrapper.find('.editor-toggle-btn')
+    expect(editBtn.text()).toContain('编辑')
+    await editBtn.trigger('click')
+
+    expect(wrapper.find('textarea[id^="standard-answer-"]').exists()).toBe(true)
     expect((wrapper.find('textarea[id^="standard-answer-"]').element as HTMLTextAreaElement).value).toContain('\\dfrac{\\pi}{5}')
+    expect(wrapper.find('[aria-label="标准答案公式预览"]').findAll('.katex').length).toBeGreaterThanOrEqual(1)
+    expect(editBtn.text()).toContain('完成编辑')
+
+    await editBtn.trigger('click')
+    expect(wrapper.find('textarea[id^="standard-answer-"]').exists()).toBe(false)
+    expect(wrapper.find('[aria-label="标准答案公式视图"]').exists()).toBe(true)
   })
 
-  it('omits math preview boxes for plain text questions without formulas', () => {
+  it('keeps plain text questions directly editable without formula preview boxes', () => {
     const wrapper = mount(QuestionEditor, {
       props: {
         question: makeQuestion({
@@ -55,12 +68,12 @@ describe('QuestionEditor math formula preview', () => {
       },
     })
 
-    expect(wrapper.find('[aria-label="题干公式预览"]').exists()).toBe(false)
-    expect(wrapper.find('[aria-label="标准答案公式预览"]').exists()).toBe(false)
-    expect(wrapper.find('[aria-label="解析公式预览"]').exists()).toBe(false)
+    expect(wrapper.find('textarea[id^="standard-answer-"]').exists()).toBe(true)
+    expect(wrapper.find('[aria-label="题干公式视图"]').exists()).toBe(false)
+    expect(wrapper.find('.editor-toggle-btn').exists()).toBe(false)
   })
 
-  it('renders KaTeX preview for choice options containing formulas', () => {
+  it('renders KaTeX for choice options in default view and shows preview while editing', async () => {
     const wrapper = mount(QuestionEditor, {
       props: {
         question: makeQuestion({
@@ -78,6 +91,11 @@ describe('QuestionEditor math formula preview', () => {
       },
     })
 
+    const renderedOpts = wrapper.findAll('.math-option-rendered')
+    expect(renderedOpts.length).toBe(2)
+    expect(renderedOpts[0].findAll('.katex').length).toBe(1)
+
+    await wrapper.find('.editor-toggle-btn').trigger('click')
     expect(wrapper.find('[aria-label="选项 A 公式预览"]').findAll('.katex').length).toBe(1)
     expect(wrapper.find('[aria-label="选项 B 公式预览"]').exists()).toBe(false)
   })

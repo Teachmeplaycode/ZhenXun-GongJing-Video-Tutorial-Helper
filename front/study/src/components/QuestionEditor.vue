@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed } from 'vue'
-import { Combine, EyeOff, Loader2, Plus, RefreshCw, RotateCcw, Scissors, Sparkles, Trash2 } from 'lucide-vue-next'
+import { computed, ref } from 'vue'
+import { Check, Combine, EyeOff, Loader2, Pencil, Plus, RefreshCw, RotateCcw, Scissors, Sparkles, Trash2 } from 'lucide-vue-next'
 import type { ParsedQuestion, QuestionOption } from '../types'
 import { isChoiceQuestion, isVisualOnlyQuestion, visualQuestionTypeLabel } from '../services/questions/visualQuestion'
 import { canConfirmQuestionAnswer, canConfirmSuggestedAnswer } from '../services/questions/questionTypes'
@@ -52,6 +52,15 @@ const showExplanationPreview = computed(() => hasStudyMath(props.question.explan
 function showOptionPreview(text: string): boolean {
   return hasStudyMath(text, false, isMathQuestion.value)
 }
+
+const editing = ref(false)
+const hasAnyFormula = computed(() =>
+  showStemPreview.value
+  || showAnswerPreview.value
+  || showExplanationPreview.value
+  || props.question.options.some((option) => showOptionPreview(option.text)),
+)
+const renderedMode = computed(() => hasAnyFormula.value && !editing.value)
 
 function patchText(field: 'stem' | 'passage' | 'answer' | 'explanation', event: Event) {
   const value = (event.target as HTMLTextAreaElement).value
@@ -123,14 +132,21 @@ function patchOption(optionIndex: number, field: keyof QuestionOption, event: Ev
         <textarea :value="question.passage || ''" :rows="question.passage ? 6 : 3" lang="en" @input="patchText('passage', $event)" />
       </label>
       <div class="question-stem-block">
-        <label class="field">
+        <div v-if="renderedMode" class="field">
           <span>题干</span>
-          <textarea :value="question.stem" rows="2" @input="patchText('stem', $event)" />
-        </label>
-        <div v-if="showStemPreview" class="math-field-preview" aria-label="题干公式预览">
-          <span class="math-field-preview__tag">公式预览</span>
-          <MathText :text="question.stem" :infer="isMathQuestion" />
+          <div class="math-field-rendered" aria-label="题干公式视图">
+            <MathText :text="question.stem" :infer="isMathQuestion" />
+          </div>
         </div>
+        <template v-else>
+          <label class="field">
+            <span>题干</span>
+            <textarea :value="question.stem" rows="2" @input="patchText('stem', $event)" />
+          </label>
+          <div v-if="showStemPreview" class="math-field-preview" aria-label="题干公式预览">
+            <MathText :text="question.stem" :infer="isMathQuestion" />
+          </div>
+        </template>
         <QuestionFigures :asset-ids="question.figureAssetIds" :asset-urls="figureUrls" />
       </div>
       <div v-if="question.type === 'writing'" class="field">
@@ -140,36 +156,48 @@ function patchOption(optionIndex: number, field: keyof QuestionOption, event: Ev
       </div>
 
       <div v-if="allowsOptions || (question.suggestedType && question.options.length)" class="option-list">
-        <div v-for="(option, optionIndex) in question.options" :key="`${question.id}-${optionIndex}`" class="option-item">
-          <label>
-            <input
-              class="option-label"
-              :aria-label="`选项 ${optionIndex + 1} 标号`"
-              :value="option.label"
-              maxlength="2"
-              @input="patchOption(optionIndex, 'label', $event)"
-            />
-            <input :aria-label="`选项 ${optionIndex + 1} 内容`" :value="option.text" @input="patchOption(optionIndex, 'text', $event)" />
-            <button type="button" title="删除选项" @click="emit('removeOption', question.id, optionIndex)">
-              <Trash2 :size="15" />
-            </button>
-          </label>
-          <div v-if="showOptionPreview(option.text)" class="math-field-preview math-field-preview--option" :aria-label="`选项 ${option.label || optionIndex + 1} 公式预览`">
+        <template v-if="renderedMode">
+          <div v-for="(option, optionIndex) in question.options" :key="`${question.id}-${optionIndex}`" class="math-option-rendered">
+            <strong>{{ option.label || optionIndex + 1 }}.</strong>
             <MathText :text="option.text" :infer="isMathQuestion" />
           </div>
-        </div>
-        <button v-if="allowsOptions" type="button" class="mini-command" @click="emit('addOption', question.id)">
-          <Plus :size="14" /> 添加选项
-        </button>
+        </template>
+        <template v-else>
+          <div v-for="(option, optionIndex) in question.options" :key="`${question.id}-${optionIndex}`" class="option-item">
+            <label>
+              <input
+                class="option-label"
+                :aria-label="`选项 ${optionIndex + 1} 标号`"
+                :value="option.label"
+                maxlength="2"
+                @input="patchOption(optionIndex, 'label', $event)"
+              />
+              <input :aria-label="`选项 ${optionIndex + 1} 内容`" :value="option.text" @input="patchOption(optionIndex, 'text', $event)" />
+              <button type="button" title="删除选项" @click="emit('removeOption', question.id, optionIndex)">
+                <Trash2 :size="15" />
+              </button>
+            </label>
+            <div v-if="showOptionPreview(option.text)" class="math-field-preview math-field-preview--option" :aria-label="`选项 ${option.label || optionIndex + 1} 公式预览`">
+              <MathText :text="option.text" :infer="isMathQuestion" />
+            </div>
+          </div>
+          <button v-if="allowsOptions" type="button" class="mini-command" @click="emit('addOption', question.id)">
+            <Plus :size="14" /> 添加选项
+          </button>
+        </template>
       </div>
 
       <div class="field">
         <label :for="`standard-answer-${question.id}`">标准答案</label>
-        <textarea :id="`standard-answer-${question.id}`" :value="question.answer" rows="3" @input="patchText('answer', $event)" />
-        <div v-if="showAnswerPreview" class="math-field-preview" aria-label="标准答案公式预览">
-          <span class="math-field-preview__tag">公式预览</span>
-          <MathText :text="question.answer" :infer="isMathQuestion" :math-only="question.type === 'calculation'" />
+        <div v-if="renderedMode" class="math-field-rendered" aria-label="标准答案公式视图">
+          <MathText :text="question.answer || '（暂无）'" :infer="isMathQuestion" :math-only="question.type === 'calculation'" />
         </div>
+        <template v-else>
+          <textarea :id="`standard-answer-${question.id}`" :value="question.answer" rows="3" @input="patchText('answer', $event)" />
+          <div v-if="showAnswerPreview" class="math-field-preview" aria-label="标准答案公式预览">
+            <MathText :text="question.answer" :infer="isMathQuestion" :math-only="question.type === 'calculation'" />
+          </div>
+        </template>
       </div>
       <template v-if="question.answerNeedsReview || question.optionNeedsReview">
         <div v-if="question.suggestedOptions?.length">
@@ -202,11 +230,15 @@ function patchOption(optionIndex: number, field: keyof QuestionOption, event: Ev
             <small v-if="question.explanationSource === 'ai'"> · AI 生成</small>
             <small v-else-if="question.answerSource === 'ai'"> · AI 生成答案</small>
           </label>
-          <textarea :id="`explanation-${question.id}`" :aria-label="explanationLabel" :value="question.explanation || ''" rows="2" @input="patchText('explanation', $event)" />
-          <div v-if="showExplanationPreview" class="math-field-preview" aria-label="解析公式预览">
-            <span class="math-field-preview__tag">公式预览</span>
-            <MathText :text="question.explanation || ''" :infer="isMathQuestion" />
+          <div v-if="renderedMode" class="math-field-rendered" aria-label="解析公式视图">
+            <MathText :text="question.explanation || '（暂无）'" :infer="isMathQuestion" />
           </div>
+          <template v-else>
+            <textarea :id="`explanation-${question.id}`" :aria-label="explanationLabel" :value="question.explanation || ''" rows="2" @input="patchText('explanation', $event)" />
+            <div v-if="showExplanationPreview" class="math-field-preview" aria-label="解析公式预览">
+              <MathText :text="question.explanation || ''" :infer="isMathQuestion" />
+            </div>
+          </template>
         </div>
         <QuestionFigures :asset-ids="question.explanationFigureAssetIds" :asset-urls="figureUrls" label="解析图" />
       </div>
@@ -236,6 +268,11 @@ function patchOption(optionIndex: number, field: keyof QuestionOption, event: Ev
         <EyeOff v-else :size="14" />
         {{ question.ignored ? '恢复题目' : '忽略题目' }}
       </button>
+      <button v-if="!visualOnly && hasAnyFormula" type="button" class="mini-command editor-toggle-btn" @click="editing = !editing">
+        <Check v-if="editing" :size="14" />
+        <Pencil v-else :size="14" />
+        {{ editing ? '完成编辑' : '编辑' }}
+      </button>
     </footer>
   </article>
 </template>
@@ -251,17 +288,42 @@ function patchOption(optionIndex: number, field: keyof QuestionOption, event: Ev
   gap: 6px;
 }
 
+.math-field-rendered {
+  padding: 10px 12px;
+  border: 1px solid var(--line, rgba(24, 24, 27, 0.1));
+  border-radius: 10px;
+  background: var(--panel-solid, #fff);
+  line-height: 1.75;
+  font-size: 0.96rem;
+}
+
+.math-option-rendered {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--line, rgba(24, 24, 27, 0.1));
+  border-radius: 8px;
+  background: var(--panel-solid, #fff);
+  line-height: 1.65;
+  font-size: 0.94rem;
+}
+
+.editor-toggle-btn {
+  margin-left: auto;
+}
+
 .math-field-preview {
   display: flex;
   flex-direction: column;
   gap: 4px;
   margin-top: 6px;
-  padding: 10px 12px;
+  padding: 8px 12px;
   border: 1px solid var(--line, rgba(24, 24, 27, 0.1));
   border-radius: 10px;
   background: var(--surface-subtle, rgba(24, 24, 27, 0.025));
   line-height: 1.7;
-  font-size: 0.96rem;
+  font-size: 0.94rem;
 }
 
 .math-field-preview--option {
