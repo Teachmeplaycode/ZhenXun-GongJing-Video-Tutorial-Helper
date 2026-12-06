@@ -118,6 +118,7 @@ def test_docx_import_binds_original_images_in_order_and_keeps_uncertain_claims_u
             {
                 "type": "short", "stem": "解释上下文切换。", "answer": "保存并恢复状态。",
                 "answerSource": "source", "sourceLabel": "简答题 2", "figureRefs": ["F004"],
+                "explanation": "原文给出的解析。",
             },
         ]}
         return httpx.Response(200, json={

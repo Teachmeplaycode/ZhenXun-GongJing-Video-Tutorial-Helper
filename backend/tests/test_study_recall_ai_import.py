@@ -19,6 +19,7 @@ def choice(number, answer="B", texts=("计划", "协作", "反馈")):
         "options": [{"label": label, "text": text} for label, text in zip("ABC", texts)],
         "answer": answer,
         "answerSource": "source",
+        "explanation": "依原文作答。",
     }
 
 
@@ -285,3 +286,68 @@ def test_recall_docx_keeps_readable_rows_when_a_later_batch_fails_validation(tmp
     assert "第 2、3 批未完整整理" in batch_warning
     assert "1 个整理结果缺少可用题目字段" in row_warning
     assert requested == [0, 1, 1, 2]
+
+
+
+def test_recall_import_backfills_a_missing_explanation_using_the_existing_key(tmp_path):
+    original = "原文已经提供的解析。"
+    generated = "多道程序设计允许多项作业同时驻留在内存，通过调度共享系统资源。"
+    target = {**choice(1, texts=("实时处理", "多道程序设计", "多重处理")), "explanation": "",
+              "stem": "多个作业同时放在主存并共享系统资源，属于哪种技术？"}
+    preserved = {**choice(2), "explanation": original}
+    figure_only = {**choice(3), "stem": "根据下图判断连接关系。", "explanation": ""}
+    requests = []
+
+    def upstream(request):
+        system, user = json.loads(request.content)["messages"]
+        requests.append(system["content"])
+        if len(requests) == 1:
+            return model_response(serialize([target, preserved, figure_only]))
+        [candidate] = json.loads(user["content"][0]["text"])
+        assert candidate["answer"] == "B"
+        assert candidate["stem"] == target["stem"]
+        assert candidate["options"] == target["options"]
+        return model_response(json.dumps({"explanations": [
+            {"id": "model-invented-id", "explanation": "不得写入。"},
+            {"id": candidate["id"], "explanation": generated, "answer": "A"},
+        ]}, ensure_ascii=False))
+
+    job = upload_docx(tmp_path, [target["stem"]], upstream)
+    assert job["status"] == "complete", job["error"]
+    assert len(requests) == 2
+    assert "只输出 JSON 对象" in requests[-1] and "explanations" in requests[-1]
+    repaired, unchanged, skipped = job["result"]["questions"]
+    assert repaired["answer"] == "B"
+    assert repaired["answerSource"] == "source"
+    assert repaired["options"] == target["options"]
+    assert repaired["explanation"] == generated
+    assert repaired["explanationSource"] == "ai"
+    assert unchanged["explanation"] == original
+    assert "explanationSource" not in unchanged
+    assert skipped["explanation"] == ""
+
+
+def test_recall_import_explanations_stop_soft_after_a_provider_rejection(tmp_path):
+    originals = [{**choice(index), "explanation": ""} for index in range(1, 42)]
+    requested_batches = []
+
+    def upstream(request):
+        system, user = json.loads(request.content)["messages"]
+        if '"explanations"' not in system["content"]:
+            return model_response(serialize(originals))
+        candidates = json.loads(user["content"][0]["text"])
+        requested_batches.append(len(candidates))
+        if len(requested_batches) == 2:
+            return httpx.Response(503, json={"error": {"message": "模拟解析模型暂时不可用"}})
+        return model_response(json.dumps({"explanations": [
+            {"id": question["id"], "explanation": "依据学科知识和题干。"} for question in candidates
+        ]}, ensure_ascii=False))
+
+    job = upload_docx(tmp_path, ["已保存题库"], upstream)
+    assert job["status"] == "complete", job["error"]
+    assert requested_batches == [20, 20]
+    questions = job["result"]["questions"]
+    assert len(questions) == 41
+    assert all(question["answer"] == "B" for question in questions)
+    assert all(question["explanationSource"] == "ai" for question in questions[:20])
+    assert all(not question["explanation"] for question in questions[20:])
