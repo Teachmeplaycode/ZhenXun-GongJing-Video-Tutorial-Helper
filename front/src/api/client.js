@@ -311,15 +311,34 @@ export const stepShotUrl = (jobId, step) => (step.shot ? `${LINK_BASE}/api/link-
 
 /** Follow a job's events (frame / missing / status / done) from `since` until its run is done. */
 export async function streamLinkJob(jobId, since, onEvent, signal) {
-  let response
-  try {
-    response = await fetch(`${LINK_BASE}/api/link-jobs/${jobId}/events?since=${since}`, { headers: { Accept: 'text/event-stream' }, signal })
-  } catch (err) {
-    if (err.name === 'AbortError') throw err
-    throw new Error('与解析服务的连接中断')
+  let cursor = Number(since) || 0
+  const track = (event) => {
+    if (typeof event?.seq === 'number') cursor = Math.max(cursor, event.seq + 1)
+    onEvent(event)
   }
-  if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`)
-  await readEventStream(response, onEvent)
+  const maxRetries = 3
+  for (let attempt = 0; ; attempt++) {
+    let response
+    try {
+      response = await fetch(`${LINK_BASE}/api/link-jobs/${jobId}/events?since=${cursor}`, { headers: { Accept: 'text/event-stream' }, signal })
+      if (!response.ok || !response.body) {
+        const err = new Error(`HTTP ${response.status}`)
+        err.status = response.status
+        throw err
+      }
+      await readEventStream(response, track)
+      return
+    } catch (err) {
+      if (err?.name === 'AbortError' || signal?.aborted) throw err
+      if (err?.status && err.status >= 400 && err.status < 500) throw err
+      if (attempt >= maxRetries) throw err?.status ? err : new Error('与解析服务的连接中断')
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve() }, 600 * (2 ** attempt))
+        const onAbort = () => { clearTimeout(timer); reject(new DOMException('aborted', 'AbortError')) }
+        signal?.addEventListener('abort', onAbort, { once: true })
+      })
+    }
+  }
 }
 
 // ---- Saved conversations (with one or more video jobs; kept in SQLite) -------------------

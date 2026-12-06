@@ -21,7 +21,7 @@ from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
-from modules import accounts, archive, backup, blender, readiness, clip, compare, compare_check, log, members, playback, recipe, recipe_revise, recipe_script, spend, steps, steps_pipeline, steps_review, stuck, visitors
+from modules import accounts, archive, backup, blender, concurrency, readiness, clip, compare, compare_check, log, members, playback, recipe, recipe_revise, recipe_script, spend, steps, steps_pipeline, steps_review, stuck, visitors
 from modules.blender import check as blender_check
 from modules.chapters.router import ChapterService
 from modules.suggest import SuggestService
@@ -181,7 +181,8 @@ async def on_unexpected(request: Request, exc: Exception):
 def prune(force: bool = False) -> None:
     """Unload idle jobs from memory; on startup also delete frame folders no session owns."""
     now = time.time()
-    for job_id in [j for j, job in jobs.items() if now - job.created > JOB_TTL and j not in media_retrying and not busy(job)]:
+    active_bg = steps_building | reviewing | stuck_building | set(getattr(chapter_service, "running", ())) | set(answering_sessions.values())
+    for job_id in [j for j, job in jobs.items() if now - job.created > JOB_TTL and j not in media_retrying and j not in active_bg and not busy(job)]:
         jobs.pop(job_id)
     if force and DATA_DIR.exists():
         saved = store.ids()
@@ -331,10 +332,10 @@ async def find_cuts(job: FrameJob) -> None:
         return
     timer = log.Timer()
     cutting.add(job.id)
-    cutting_events[job.id] = asyncio.Event()
+    cutting_events.setdefault(job.id, asyncio.Event())
 
     async def refresh():
-        job.video = sampling.preserve(job.video, await job.resolver.refresh(job.video))
+        await job.refresh_streams()
         return job.video.streams
 
     try:
@@ -362,8 +363,9 @@ def start_sampling(job: FrameJob, plan: sampling.Plan) -> Awaitable[None]:
 
 
 def busy(job: FrameJob) -> bool:
-    """Frames, transcript or on-screen text still in progress."""
-    return job.running or job.filling or job.transcript.running or job.screentext.running
+    """Frames, transcript, on-screen text, shot scan or account import queue still in progress."""
+    return (getattr(job, "queued", False) or job.running or job.filling
+            or job.transcript.running or job.screentext.running or job.id in cutting)
 
 
 def snapshot(job: FrameJob) -> dict:
@@ -583,15 +585,33 @@ async def create_link_job(body: LinkRequest):
     plan = sampling.plan(body.sampling, video.duration or 0)
     job = FrameJob(job_id, video, resolver, DATA_DIR / job_id, count=plan.frames)
     job.transcript = Transcript()
+    owner = visitors.owner()
     frames_run = start_sampling(job, plan)
+    job.queued = True
     jobs[job_id] = job
-    store.create(job, body.url, body.task, visitors.owner(), parent_id=parent_id, source_order=body.source_order)
-    spawn(frames_run)
-    spawn(transcribe(job))
-    if plan.ocr_fps:
-        spawn(read_screen(job))
-    spawn(find_cuts(job))
-    chapter_service.start(job)
+    store.create(job, body.url, body.task, owner, parent_id=parent_id, source_order=body.source_order)
+    if plan.shots:
+        cutting.add(job.id)
+        cutting_events[job.id] = asyncio.Event()
+
+    async def run_import() -> None:
+        try:
+            async with concurrency.account_import_slot(owner, job):
+                job.queued = False
+                work = [frames_run, transcribe(job), find_cuts(job)]
+                if plan.ocr_fps:
+                    work.append(read_screen(job))
+                producers = asyncio.gather(*work, return_exceptions=True)
+                chapter_service.start(job)
+                await producers
+        finally:
+            job.queued = False
+            cutting.discard(job.id)
+            if event := cutting_events.pop(job.id, None):
+                event.set()
+            job.emit({"type": "status", "message": ""})
+
+    spawn(run_import())
     warm_decider()
     return {**snapshot(job), "session_id": parent_id or job_id}
 
@@ -699,20 +719,31 @@ async def upload_video(file: UploadFile = File(...), task: str = Form(""), sampl
     plan = sampling.plan(spec, video.duration or 0)
     job = FrameJob(job_id, video, resolver, root, count=plan.frames)
     job.transcript = Transcript()
+    owner = visitors.owner()
     frames_run = start_sampling(job, plan)
+    job.queued = True
     jobs[job_id] = job
-    store.create(job, f"上传：{name}", task, visitors.owner())
+    store.create(job, f"上传：{name}", task, owner)
+    if plan.shots:
+        cutting.add(job.id)
+        cutting_events[job.id] = asyncio.Event()
 
     async def process() -> None:
         try:
-            work = [frames_run, transcribe(job), find_cuts(job)]
-            if plan.ocr_fps:
-                work.append(read_screen(job))
-            # Let the cut scan reserve the job before chapters check for a missing scan.
-            producers = asyncio.gather(*work)
-            chapter_service.start(job)
-            await producers
+            async with concurrency.account_import_slot(owner, job):
+                job.queued = False
+                work = [frames_run, transcribe(job), find_cuts(job)]
+                if plan.ocr_fps:
+                    work.append(read_screen(job))
+                # Let the cut scan reserve the job before chapters check for a missing scan.
+                producers = asyncio.gather(*work, return_exceptions=True)
+                chapter_service.start(job)
+                await producers
         finally:
+            job.queued = False
+            cutting.discard(job.id)
+            if event := cutting_events.pop(job.id, None):
+                event.set()
             if not KEEP_UPLOADS:
                 path.unlink(missing_ok=True)
             elif archive.root() is not None:
@@ -720,6 +751,7 @@ async def upload_video(file: UploadFile = File(...), task: str = Form(""), sampl
                     await asyncio.to_thread(archive.keep, path, job_id)
                 except OSError as exc:  # the bucket is unreachable: the upload stays on local disk
                     log.event("archive", ok=False, job_id=job_id, error=str(exc)[:120])
+            job.emit({"type": "status", "message": ""})
 
     spawn(process())
     warm_decider()

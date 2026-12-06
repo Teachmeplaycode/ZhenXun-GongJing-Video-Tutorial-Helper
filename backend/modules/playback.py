@@ -12,10 +12,12 @@ Platform addresses expire; a relayed request that is refused re-acquires them on
 """
 from __future__ import annotations
 
+import asyncio
 import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from weakref import WeakKeyDictionary
 
 import httpx
 
@@ -38,7 +40,19 @@ class Playable:
 
 
 _cache: dict[str, Playable] = {}
+_CACHE_MAX = 64
+_locks: WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, asyncio.Lock]] = WeakKeyDictionary()
 _http: httpx.AsyncClient | None = None
+
+
+def _job_lock(job_id: str) -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    bucket = _locks.setdefault(loop, {})
+    lock = bucket.get(job_id)
+    if lock is None:
+        lock = asyncio.Lock()
+        bucket[job_id] = lock
+    return lock
 
 
 def http() -> httpx.AsyncClient:
@@ -46,7 +60,7 @@ def http() -> httpx.AsyncClient:
     global _http
     if _http is None or _http.is_closed:
         _http = httpx.AsyncClient(timeout=httpx.Timeout(30, read=60), follow_redirects=True,
-                                  limits=httpx.Limits(max_keepalive_connections=8, keepalive_expiry=60))
+                                  limits=httpx.Limits(max_connections=32, max_keepalive_connections=16, keepalive_expiry=60))
     return _http
 
 
@@ -69,28 +83,37 @@ async def find(job: FrameJob, fresh: bool = False) -> Playable | None:
     resolver = job.resolver
     if resolver is None:
         return None
-    stream = None
-    if job.video.platform == "bilibili":
-        # The DASH tracks it reads frames from are picture-only; its html5 player's MP4 has sound.
-        try:
-            pick = getattr(resolver, "play_streams", None) or resolver.fallback_streams
-            found = await pick(job.video)
-        except ResolveError:
-            found = []
-        stream = found[0] if found else None
-    else:
-        stream = None if fresh else _combined(job)
-        if stream is None:
+    async with _job_lock(job.id):
+        hit = _cache.get(job.id)
+        if hit and not fresh and time.time() - hit.found < PLAY_TTL and not (hit.stream and hit.stream.expired()):
+            return hit
+        stream = None
+        if job.video.platform == "bilibili":
+            # The DASH tracks it reads frames from are picture-only; its html5 player's MP4 has sound.
             try:
-                job.video = sampling.preserve(job.video, await resolver.refresh(job.video))
-            except (ResolveError, NotImplementedError):
-                return None
-            stream = _combined(job)
-    if stream is None:
-        _cache.pop(job.id, None)
-        return None
-    _cache[job.id] = Playable("stream", stream=stream, label=f"{job.video.platform} 原视频", found=time.time())
-    return _cache[job.id]
+                pick = getattr(resolver, "play_streams", None) or resolver.fallback_streams
+                found = await pick(job.video)
+            except ResolveError:
+                found = []
+            stream = found[0] if found else None
+        else:
+            stream = None if fresh else _combined(job)
+            if stream is None:
+                try:
+                    if hasattr(job, "refresh_streams"):
+                        await job.refresh_streams()
+                    else:
+                        job.video = sampling.preserve(job.video, await resolver.refresh(job.video))
+                except (ResolveError, NotImplementedError):
+                    return None
+                stream = _combined(job)
+        if stream is None:
+            _cache.pop(job.id, None)
+            return None
+        if len(_cache) >= _CACHE_MAX and job.id not in _cache:
+            _cache.pop(next(iter(_cache)), None)
+        _cache[job.id] = Playable("stream", stream=stream, label=f"{job.video.platform} 原视频", found=time.time())
+        return _cache[job.id]
 
 
 def forget(job_id: str) -> None:

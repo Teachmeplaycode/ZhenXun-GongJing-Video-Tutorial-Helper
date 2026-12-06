@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 import time
 from pathlib import Path
 
@@ -61,8 +62,12 @@ CREATE TABLE IF NOT EXISTS decisions (
 class SessionStore:
     def __init__(self, path: Path):
         path.parent.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(path, check_same_thread=False)
+        self._lock = threading.RLock()
+        self.db = sqlite3.connect(path, check_same_thread=False, timeout=5.0)
         self.db.row_factory = sqlite3.Row
+        self.db.execute("PRAGMA journal_mode = WAL")
+        self.db.execute("PRAGMA synchronous = NORMAL")
+        self.db.execute("PRAGMA busy_timeout = 5000")
         self.db.execute("PRAGMA foreign_keys = ON")
         self.db.executescript(SCHEMA)
         columns = {row["name"] for row in self.db.execute("PRAGMA table_info(sessions)")}
@@ -79,14 +84,15 @@ class SessionStore:
         self.db.execute("CREATE INDEX IF NOT EXISTS sessions_parent ON sessions(parent_id, source_order, created)")
 
     def close(self) -> None:
-        self.db.close()
+        with self._lock:
+            self.db.close()
 
     # ---- sessions ------------------------------------------------------------------------
     def create(self, job: FrameJob, source: str, task: str = "", owner: str = "", *,
                parent_id: str | None = None, source_order: int = 0) -> None:
         now = time.time()
         screentext = json.dumps(job.screentext.as_dict(), ensure_ascii=False) if job.screentext is not None else None
-        with self.db:
+        with self._lock, self.db:
             self.db.execute(
                 """INSERT INTO sessions (id, created, updated, source, task, video, slots, owner, screentext, parent_id, source_order)
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
@@ -96,44 +102,49 @@ class SessionStore:
                 self.db.execute("UPDATE sessions SET updated = ? WHERE id = ?", (now, parent_id))
 
     def conversation_id(self, job_id: str) -> str | None:
-        row = self.db.execute("SELECT COALESCE(parent_id, id) FROM sessions WHERE id = ?", (job_id,)).fetchone()
+        with self._lock:
+            row = self.db.execute("SELECT COALESCE(parent_id, id) FROM sessions WHERE id = ?", (job_id,)).fetchone()
         return row[0] if row else None
 
     def children(self, session_id: str) -> list[str]:
-        return [r[0] for r in self.db.execute("""
-            SELECT id FROM sessions WHERE parent_id = ? ORDER BY source_order, created, id""", (session_id,))]
+        with self._lock:
+            return [r[0] for r in self.db.execute("""
+                SELECT id FROM sessions WHERE parent_id = ? ORDER BY source_order, created, id""", (session_id,))]
 
     def save_slots(self, job: FrameJob) -> None:
-        with self.db:
+        with self._lock, self.db:
             self.db.execute("UPDATE sessions SET slots = ? WHERE id = ?", (slots_json(job), job.id))
 
     def save_transcript(self, job: FrameJob) -> None:
-        with self.db:
+        with self._lock, self.db:
             self.db.execute("UPDATE sessions SET transcript = ? WHERE id = ?",
                             (json.dumps(job.transcript.as_dict(), ensure_ascii=False), job.id))
 
     def save_screentext(self, job: FrameJob) -> None:
-        with self.db:
+        with self._lock, self.db:
             self.db.execute("UPDATE sessions SET screentext = ? WHERE id = ?",
                             (json.dumps(job.screentext.as_dict(), ensure_ascii=False), job.id))
 
     def exists(self, session_id: str) -> bool:
-        return self.db.execute("SELECT 1 FROM sessions WHERE id = ?", (session_id,)).fetchone() is not None
+        with self._lock:
+            return self.db.execute("SELECT 1 FROM sessions WHERE id = ?", (session_id,)).fetchone() is not None
 
     def owner(self, session_id: str) -> str | None:
-        row = self.db.execute("SELECT owner FROM sessions WHERE id = ?", (session_id,)).fetchone()
+        with self._lock:
+            row = self.db.execute("SELECT owner FROM sessions WHERE id = ?", (session_id,)).fetchone()
         return None if row is None else row[0]
 
     def reassign(self, old: str, new: str) -> int:
         """Give `old`'s sessions to `new` (a browser signing in to an account); how many moved."""
-        with self.db:
+        with self._lock, self.db:
             return self.db.execute("UPDATE sessions SET owner = ? WHERE owner = ?", (new, old)).rowcount
 
     def ids(self) -> set[str]:
-        return {row[0] for row in self.db.execute("SELECT id FROM sessions")}
+        with self._lock:
+            return {row[0] for row in self.db.execute("SELECT id FROM sessions")}
 
     def delete(self, session_id: str) -> None:
-        with self.db:
+        with self._lock, self.db:
             self.db.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
 
     def get(self, session_id: str) -> sqlite3.Row | None:
@@ -193,7 +204,7 @@ class SessionStore:
 
     # ---- decisions -----------------------------------------------------------------------
     def log_decision(self, task: str, state: str, question: dict, decision) -> None:
-        with self.db:
+        with self._lock, self.db:
             self.db.execute(
                 "INSERT INTO decisions (created, task, model, state, question, probabilities, latency_ms) VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (time.time(), task, decision.model, state, json.dumps(question, ensure_ascii=False),
@@ -202,7 +213,7 @@ class SessionStore:
     # ---- messages ------------------------------------------------------------------------
     def add_message(self, session_id: str, role: str, content: str, *, status: str = "done", data: dict | None = None) -> None:
         now = time.time()
-        with self.db:
+        with self._lock, self.db:
             self.db.execute(
                 "INSERT INTO messages (session_id, created, role, content, status, data) VALUES (?, ?, ?, ?, ?, ?)",
                 (session_id, now, role, content, status, json.dumps(data or {}, ensure_ascii=False)))
@@ -212,7 +223,7 @@ class SessionStore:
         """One question per turn and one answer per source, even when the streams arrive out of order."""
         now = time.time()
         source_id = (data.get("source") or {}).get("id")
-        with self.db:
+        with self._lock, self.db:
             inserted = self.db.execute("""
                 INSERT INTO messages (session_id, created, role, content, status, data)
                 SELECT ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (

@@ -12,10 +12,12 @@ import asyncio
 import json
 import re
 import time
+import uuid
 from pathlib import Path
 
 from . import resume
 from .grabber import classify
+from ..concurrency import ffmpeg_threads, scan_slot
 from ..video_source import Stream
 
 SAMPLE_FPS = 4       # scene scores between frames 0.25 s apart: a cut lands within a quarter second
@@ -46,11 +48,11 @@ def pick_streams(streams: list[Stream]) -> list[Stream]:
 
 async def _pass(stream: Stream, folder: Path, offset: float, timeout: float) -> tuple[int | None, str, str]:
     """(exit code, stderr, scene lines) of one pass from `offset`; exit code None on timeout."""
-    out = folder / "scenes.txt"
+    out = folder / f"scenes.{uuid.uuid4().hex[:8]}.txt"
     out.unlink(missing_ok=True)
     graph = f"fps={SAMPLE_FPS},scale=-2:120,select='gt(scene,{THRESHOLD})',metadata=print:file={out.name}"
-    args = ["ffmpeg", "-nostdin", "-hide_banner", *resume.LOG_ARGS, *resume.seek_args(stream, offset), "-an", "-sn",
-            "-vf", graph, "-f", "null", "-"]
+    args = ["ffmpeg", "-nostdin", "-hide_banner", *resume.LOG_ARGS, "-threads", str(ffmpeg_threads()),
+            *resume.seek_args(stream, offset), "-an", "-sn", "-vf", graph, "-f", "null", "-"]
     proc = await asyncio.create_subprocess_exec(*args, cwd=folder, stdout=asyncio.subprocess.DEVNULL,
                                                 stderr=asyncio.subprocess.PIPE)
     try:
@@ -123,7 +125,8 @@ async def run(root: Path, streams: list[Stream], duration: float, refresh=None) 
     for attempt in range(2):
         started = time.monotonic()
         for stream in pick_streams(streams):
-            found, why = await detect(stream, root, timeout)
+            async with scan_slot():
+                found, why = await detect(stream, root, timeout)
             if found is not None:
                 return save(root, "done", found)
             if why not in ("forbidden", "timeout"):  # refused or stalled: the next address may do

@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Awaitable, Callable
 
+from .. import concurrency
 from ..video_source import ResolveError, ResolvedVideo, Resolver, Stream
 from .grabber import GrabResult, grab_batch, grab_frame
 
@@ -108,7 +109,7 @@ class Slot:
 
 class FrameJob:
     def __init__(self, job_id: str, video: ResolvedVideo, resolver: Resolver, root: Path, *,
-                 count: int | None = None, concurrency: int = 6, grab: Grab = grab_frame,
+                 count: int | None = None, concurrency: int = 4, grab: Grab = grab_frame,
                  max_refreshes: int = 2) -> None:
         self.id = job_id
         self.video = video
@@ -218,7 +219,7 @@ class FrameJob:
         sem = asyncio.Semaphore(self.concurrency)
 
         async def one(i: int) -> None:
-            async with sem:
+            async with sem, concurrency.frame_slot():
                 await self._sample(self.slots[i])
 
         try:
@@ -306,23 +307,27 @@ class FrameJob:
                 continue
             last_kind = result.kind
 
-    async def _recover(self, seen_generation: int) -> bool:
-        """All known addresses failed: re-acquire them, then fall back to permissive ones."""
+    async def refresh_streams(self, seen_generation: int | None = None, *, allow_fallback: bool = False) -> bool:
+        """Serialize stream refreshes across frames, cuts, transcript and screentext pipelines."""
+        target_gen = self._generation if seen_generation is None else seen_generation
         async with self._refresh_lock:
-            if self._generation != seen_generation:
-                return True  # refreshed while we waited for the lock
+            if self._generation != target_gen:
+                return True  # refreshed by another pipeline while waiting for the lock
             if self._refreshes < self._max_refreshes:
                 self._refreshes += 1
                 try:
                     from .sampling import preserve
                     self.video = preserve(self.video, await self.resolver.refresh(self.video))
                     self._fallback_added = False
+                    self._refused.clear()
                     self._generation += 1
                     self.emit({"type": "status", "message": "播放地址已重新获取"})
                     return True
                 except ResolveError as exc:
                     self.emit({"type": "status", "message": f"重新获取地址失败：{exc.message}"})
-            if not self._fallback_added:
+                    if not allow_fallback:
+                        raise
+            if allow_fallback and not self._fallback_added:
                 self._fallback_added = True
                 extra = await self.resolver.fallback_streams(self.video)
                 if extra:
@@ -331,6 +336,10 @@ class FrameJob:
                     self.emit({"type": "status", "message": "已切换到备用播放地址"})
                     return True
             return False
+
+    async def _recover(self, seen_generation: int) -> bool:
+        """All known addresses failed: re-acquire them, then fall back to permissive ones."""
+        return await self.refresh_streams(seen_generation, allow_fallback=True)
 
     def _finish(self, slot: Slot, status: str, reason: str = "") -> None:
         slot.status, slot.reason = status, reason

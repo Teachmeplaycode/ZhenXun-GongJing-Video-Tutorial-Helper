@@ -5,9 +5,11 @@ import asyncio
 import os
 import re
 import tempfile
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
+from ..concurrency import ffmpeg_threads
 from ..video_source import Stream
 
 FRAME_WIDTH = 640
@@ -45,13 +47,14 @@ def classify(stderr: str) -> str:
 
 
 async def grab_frame(stream: Stream, time_sec: float, out: Path, timeout: float = 40, width: int = FRAME_WIDTH) -> GrabResult:
-    tmp = out.with_suffix(".part.jpg")
+    tmp = out.with_name(f"{out.stem}.{uuid.uuid4().hex[:8]}.part.jpg")
     *before, i, url = input_args(stream)
+    threads = str(ffmpeg_threads())
     args = [
         "ffmpeg", "-nostdin", "-hide_banner", "-v", "error", "-y", *before,
-        "-ss", f"{max(0.0, time_sec):.3f}", i, url,
+        "-ss", f"{max(0.0, time_sec):.3f}", "-threads", threads, i, url,
         "-frames:v", "1", "-an", "-vf", f"scale='min({width},iw)':-2",
-        "-q:v", "2" if width > FRAME_WIDTH else "4", str(tmp),
+        "-threads", threads, "-q:v", "2" if width > FRAME_WIDTH else "4", str(tmp),
     ]
     try:
         proc = await asyncio.create_subprocess_exec(*args, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)

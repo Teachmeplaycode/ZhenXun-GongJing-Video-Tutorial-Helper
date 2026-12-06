@@ -16,6 +16,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .. import concurrency
 from ..frames import FrameJob
 from ..frames import resume, sampling
 from ..frames.grabber import GrabResult, classify
@@ -27,17 +28,12 @@ FPS = 1
 HEIGHT = 540        # frames are scaled to this height for OCR
 TARGET_HEIGHT = 480  # preferred stream height: subtitles stay legible, the download stays small
 BATCH = 40          # frames recognized per thread hop (progress is reported between batches)
-READ_SLOTS = max(1, int(os.environ.get("OCR_READ_SLOTS", "2")))
-_read_slots: asyncio.Semaphore | None = None
 
 
 @asynccontextmanager
 async def sampling_slot():
     """Bound full-clip decoders independently of the CPU recognition queue."""
-    global _read_slots
-    if _read_slots is None:
-        _read_slots = asyncio.Semaphore(READ_SLOTS)
-    async with _read_slots:
+    async with concurrency.scan_slot():
         yield
 
 # pending · running · done · empty · disabled (opt-out) · unavailable (no OCR here) · failed
@@ -80,7 +76,8 @@ async def _frames_from(stream: Stream, folder: Path, offset: float, timeout: flo
                        fps: float = FPS) -> tuple[int | None, str]:
     """(exit code, stderr) of one pass from `offset` s; frames continue the numbering (None: timed out)."""
     first = round(offset * fps) + 1  # 00001.jpg is 0 s
-    args = ["ffmpeg", "-nostdin", "-hide_banner", *resume.LOG_ARGS, "-y", *resume.seek_args(stream, offset), "-an",
+    args = ["ffmpeg", "-nostdin", "-hide_banner", *resume.LOG_ARGS, "-y", "-threads", str(concurrency.ffmpeg_threads()),
+            *resume.seek_args(stream, offset), "-an",
             "-vf", f"fps={fps},scale=-2:{HEIGHT}", "-q:v", "5", "-start_number", str(first), str(folder / "%05d.jpg")]
     proc = await asyncio.create_subprocess_exec(*args, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
     try:
@@ -180,6 +177,7 @@ async def run_screentext(job: FrameJob, *, read: ReadFrames = read_frames, recog
         result = None
         for attempt in range(2):
             started = _now()
+            generation = getattr(job, "_generation", 0)
             for stream in pick_streams(job.video.streams):
                 shutil.rmtree(folder, ignore_errors=True)
                 async with sampling_slot():
@@ -193,8 +191,12 @@ async def run_screentext(job: FrameJob, *, read: ReadFrames = read_frames, recog
                     break
                 await asyncio.sleep(STALL_PAUSE)  # the CDN stopped sending for a while (-rw_timeout): once more
                 continue
-            try:  # every address refused (expired): re-acquire them once
-                job.video = sampling.preserve(job.video, await job.resolver.refresh(job.video))
+            try:  # every address refused (expired): re-acquire them once via the job's shared refresh lock
+                if hasattr(job, "refresh_streams"):
+                    if not await job.refresh_streams(generation):
+                        return finish("failed", "视频地址无法访问")
+                else:
+                    job.video = sampling.preserve(job.video, await job.resolver.refresh(job.video))
             except ResolveError as exc:
                 return finish("failed", f"视频地址获取失败：{exc.message}")
         if result is None or not result.ok:
