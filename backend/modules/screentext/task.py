@@ -28,12 +28,17 @@ FPS = 1
 HEIGHT = 540        # frames are scaled to this height for OCR
 TARGET_HEIGHT = 480  # preferred stream height: subtitles stay legible, the download stays small
 BATCH = 40          # frames recognized per thread hop (progress is reported between batches)
+READ_SLOTS = concurrency.scan_slots_limit()
+_read_slots: asyncio.Semaphore | None = None
 
 
 @asynccontextmanager
 async def sampling_slot():
     """Bound full-clip decoders independently of the CPU recognition queue."""
-    async with concurrency.scan_slot():
+    global _read_slots
+    if _read_slots is None:
+        _read_slots = asyncio.Semaphore(READ_SLOTS)
+    async with _read_slots, concurrency.scan_slot():
         yield
 
 # pending · running · done · empty · disabled (opt-out) · unavailable (no OCR here) · failed

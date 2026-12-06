@@ -128,10 +128,9 @@ def test_refresh_streams_coalesces_concurrent_pipeline_refreshes(tmp_path: Path)
 def test_bilibili_concurrent_risk_control_resets_session_once(monkeypatch):
     spi_calls = 0
     nav_calls = 0
-    view_calls = 0
 
     def handler(request: httpx.Request) -> httpx.Response:
-        nonlocal spi_calls, nav_calls, view_calls
+        nonlocal spi_calls, nav_calls
         path = request.url.path
         if path.endswith("/finger/spi"):
             spi_calls += 1
@@ -142,8 +141,7 @@ def test_bilibili_concurrent_risk_control_resets_session_once(monkeypatch):
                 "img_url": "https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png",
                 "sub_url": "https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png",
             }}})
-        view_calls += 1
-        if view_calls <= 2:
+        if spi_calls == 1:
             return httpx.Response(200, json={"code": -352, "message": "risk"})
         return httpx.Response(200, json={"code": 0, "data": {"ok": True}})
 
