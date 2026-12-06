@@ -286,12 +286,24 @@ def parse_answer(raw: str, refs: dict[str, Evidence], wanted: int, allowed: set[
         raise HTTPException(502, "模型未返回可读取的题库，请重试")
     rows = data["questions"]
     if slots:
-        keyed = {row["slot"]: row for row in rows if isinstance(row, dict) and type(row.get("slot")) is int}
-        if len(slots) == 1 and len(rows) == 1 and isinstance(rows[0], dict) and "slot" not in rows[0]:
-            keyed = {slots[0]: rows[0]}
-        if len(rows) != len(slots) or set(keyed) != set(slots):
-            raise HTTPException(422, f"修订稿的题位必须依次对应 {slots}，请逐题核对 slot")
-        rows = [keyed[key] for key in slots]
+        if len(slots) == 1:
+            # A one-item work order already binds the response to one destination.
+            # Some providers restart numbering at 1 or echo the explicitly preserved questions.
+            candidates = [row for row in rows if isinstance(row, dict) and isinstance(row.get("stem"), str)]
+            if len(candidates) == len(rows) and len(candidates) > 1 and used_stems:
+                candidates = [row for row in candidates if question_agent.question_key(row) not in used_stems]
+            if len(candidates) != 1:
+                raise question_agent.SlotMismatch(slots)
+            rows = candidates
+        else:
+            keyed = {}
+            for row in rows:
+                value = row.get("slot") if isinstance(row, dict) else None
+                if isinstance(value, (int, str)) and re.fullmatch(r"[1-9]\d?", str(value)):
+                    keyed[int(value)] = row
+            if len(rows) != len(slots) or set(keyed) != set(slots):
+                raise question_agent.SlotMismatch(slots)
+            rows = [keyed[key] for key in slots]
     points, point_ids = normalize_points(data.get("knowledge"))
     questions = []
     accepted_rows = []
@@ -378,6 +390,7 @@ async def draft_questions(client, request, sources, wanted, adjustment=None):
     if request.question_types:
         payload["允许题型"] = list(dict.fromkeys(request.question_types))
     if adjustment:
+        payload.pop("上轮题干（修订时参考）", None)
         payload["本轮工作单"] = adjustment
     pictures, visual_refs = [], {}
     for ref, source in sources.refs.items():
@@ -390,8 +403,13 @@ async def draft_questions(client, request, sources, wanted, adjustment=None):
     if visual_refs:
         payload["已提供的画面证据"] = visual_refs
     content = [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}, *pictures]
-    system = SYSTEM + ("\n遇到本轮工作单，请按题位顺序出题。在每道返回题中附加 slot 整数，填写工作单的输出题位，作为逐题校对标识。"
-                       "旧题和所有历史摘录仅为参考资料。" if adjustment else "")
+    system = SYSTEM
+    if adjustment:
+        slots = [item["slot"] for item in adjustment["题位"]]
+        sample = '{"slot":' + str(slots[0]) + ',"type":"choice","stem"'
+        system = system.replace('{"type":"choice","stem"', sample)
+        system += (f"\n本次工具调用只交付 {wanted} 道题，输出题位依次为 {slots}。每题的 slot 原样填写工作单上的整数。"
+                   "只返回工作单列出的题目。沿用的题已由系统保留。旧题和对话历史只供参考，本次工作单优先。")
     prompt = [{"role": "system", "content": system}, {"role": "user", "content": content}]
     max_tokens = min(12000, 2300 + wanted * (450 if adjustment else 250))
     async with aclosing(client.stream(prompt, Usage(), max_tokens=max_tokens)) as stream:

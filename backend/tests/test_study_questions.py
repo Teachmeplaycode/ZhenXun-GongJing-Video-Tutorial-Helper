@@ -582,9 +582,8 @@ def test_agent_revises_only_selected_question_and_keeps_graph_and_figures(setup,
     plan = {"tool": "write_questions", "layout": ["keep:1", "revise:2"], "focus": "第二题改难一些"}
     bad = generated(1)
     bad["questions"][0]["slot"] = 1
-    changed = generated(1)
-    changed["questions"][0]["slot"] = 2
-    prompts = sequence(monkeypatch, model, [plan, bad, changed])
+    # A real provider numbers this single returned item from 1 although its destination is question 2.
+    prompts = sequence(monkeypatch, model, [plan, bad])
     response = client.post("/api/study/questions/stream", json={
         "question_count": 2, "instruction": "只改第二题", "history": [{"role": "user", "content": "重视回代"}],
         "previous_bank": {"title": "第一次练习", "questions": [original, old2], "knowledge": [
@@ -601,7 +600,10 @@ def test_agent_revises_only_selected_question_and_keeps_graph_and_figures(setup,
     new_prompt = json.loads(prompts[1][-1]["content"][0]["text"])["本轮工作单"]
     assert new_prompt["题位"][0]["待修订原题"]["stem"] == old2["stem"] and len(new_prompt["题位"]) == 1
     assert new_prompt["对话历史"][0]["content"] == "重视回代"
-    assert "请逐题核对 slot" in response.text
+    assert len(prompts) == 2
+    assert "已完成题干（避免重复）" not in new_prompt
+    assert "上轮题干（修订时参考）" not in json.loads(prompts[1][-1]["content"][0]["text"])
+    assert '"slot":2' in prompts[1][0]["content"]
 
 
 def test_agent_stops_invalid_plan_and_rejects_public_and_denied_access(conversation_setup, monkeypatch):
@@ -718,3 +720,25 @@ def test_agent_merges_shared_graph_nodes_and_video_images_across_batches(setup, 
     assert len(bank["knowledge"]) == 2 and len(bank["figureAssets"]) == 1
     assert len({item["figureAssetIds"][0] for item in bank["questions"]}) == 1
     assert len({item["knowledgeIds"][0] for item in bank["questions"]}) == 1
+
+
+def test_unclear_multi_target_numbering_retries_individual_edits_without_swapping_them(setup, monkeypatch):
+    client, model, _ = setup
+    old = [{"id": str(i), "type": "short", "stem": f"原题{i}", "answer": "消元"} for i in range(1, 5)]
+    plan = {"tool": "write_questions", "layout": ["keep:1", "revise:2", "keep:3", "revise:4"]}
+    ambiguous = generated(2)
+    for i, row in enumerate(ambiguous["questions"], 1):
+        row["slot"] = i
+    first, second = generated(1), generated(1)
+    first["questions"][0].update(stem="消元的第一种应用？", slot="1")
+    second["questions"][0].update(stem="消元的第二种应用？", slot=1)
+    prompts = sequence(monkeypatch, model, [plan, ambiguous, first, second])
+    events = stream_events(client.post("/api/study/questions/stream", json={
+        "previous_bank": {"questions": old}, "instruction": "调整第二和第四题", "question_count": 4,
+    }))
+    assert any("按原题逐道修订" in d.get("text", "") for _, d in events)
+    kind, bank = events[-1]
+    assert kind == "result" and bank["questions"][::2] == old[::2]
+    assert [q["stem"] for q in bank["questions"][1::2]] == ["消元的第一种应用？", "消元的第二种应用？"]
+    assert [json.loads(p[-1]["content"][0]["text"])["本轮工作单"]["题位"][0]["待修订原题"]["stem"]
+            for p in prompts[2:]] == ["原题2", "原题4"]

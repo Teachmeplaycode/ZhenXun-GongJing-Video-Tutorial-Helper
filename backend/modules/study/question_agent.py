@@ -48,6 +48,11 @@ def sse(event, data):
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False, separators=(',', ':'))}\n\n"
 
 
+class SlotMismatch(HTTPException):
+    def __init__(self, slots):
+        super().__init__(422, f"本次只应返回题位 {slots} 的 {len(slots)} 道题，请按工作单交付")
+
+
 class StudyEventStream(StreamingResponse):
     """Close the generator even if ASGI raises on a disconnected socket between two yields."""
     async def stream_response(self, send):
@@ -304,14 +309,17 @@ async def run(request, client, read_sources, draft, check, finish):
     stems = {question_key(row) for row in result_rows.values()}
     points = retained_points(previous, result_rows.values())
     assets = []
-    for offset in range(0, len(changed), 6):
-        batch = changed[offset:offset + 6]
+    batches = [changed[i:i + 6] for i in range(0, len(changed), 6)]
+    while batches:
+        batch = batches.pop(0)
         positions = [i for i, _ in batch]
-        adjustment = {"本轮要求": focus, "对话历史": context["对话历史"], "已完成题干（避免重复）": [r["stem"][:240] for r in result_rows.values()],
+        adjustment = {"本轮要求": focus, "对话历史": context["对话历史"],
                       "题位": [{"slot": i, **({"待修订原题": short_question(row)} if row else {})} for i, row in batch]}
+        if not (len(batch) == 1 and batch[0][1] is not None):
+            adjustment["已完成题干（避免重复）"] = [r["stem"][:240] for r in result_rows.values()]
         for attempt in range(2):
-            key = f"draft-{offset}-{attempt}"
-            check_id = f"check-{offset}-{attempt}"
+            key = f"draft-{positions[0]}-{len(batch)}-{attempt}"
+            check_id = f"check-{positions[0]}-{len(batch)}-{attempt}"
             where = "、".join(map(str, positions))
             yield step(key, "write_questions", "running", f"正在{'修订' if previous else '编写'}第 {where} 题")
             raw = await draft(client, request, sources, len(batch), adjustment)
@@ -322,6 +330,12 @@ async def run(request, client, read_sources, draft, check, finish):
                     check, raw, sources.refs, len(batch), set(request.question_types),
                     positions if previous else None, stems)
             except HTTPException as exc:
+                if isinstance(exc, SlotMismatch) and len(batch) > 1:
+                    # Ambiguous provider numbering cannot assign edits to source questions safely.
+                    # Retry each affected position with just its own question in scope.
+                    yield step(check_id, "check_questions", "done", "草稿题位无法一一对应，将按原题逐道修订")
+                    batches[:0] = [[item] for item in batch]
+                    break
                 yield step(check_id, "check_questions", "done", f"校验反馈：{exc.detail}")
                 if attempt == 1:
                     raise
