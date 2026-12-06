@@ -10,8 +10,8 @@ export const SHEET = { width: 3.2, height: 6.8, thickness: 0.065 }
 export const SCULPTURE_VIEW = { x: 0.14, y: -0.12, z: -0.06 }
 const ROCK_SPEED = { x: 0.07, y: 0.09, z: 0.04 }
 const ROCK_AMOUNT = { x: 0.12, y: 0.18, z: 0.045 }
-export const TWIST_SPEED = 0.15 // rad/s
-export const BREATH = { amplitude: 0.22, period: 8 }
+export const TWIST_SPEED = 0.18 // rad/s
+export const BREATH = { amplitude: 0.56, period: 4.6 }
 
 const CONTROL_POINTS = 24
 const LOBE_X = 11.2
@@ -44,19 +44,37 @@ export function twistAngle(u, time) {
   return TAU * u + TWIST_SPEED * time + 0.55 * Math.sin(TAU * 2 * u - TWIST_SPEED * 2 * time)
 }
 
-// Keep a substantial cross-section even at the narrowest point of the wave.
+export function globalBreath(time) {
+  const phase = (TAU * time) / BREATH.period
+  return 0.78 * Math.sin(phase) + 0.22 * Math.sin(2 * phase - 0.5)
+}
+
+// Keep a substantial cross-section while allowing the band to visibly breathe and pulse.
 export function bandScale(u, time) {
-  return 0.96 + 0.14 * Math.sin(TAU * 2 * u + 0.6 + 0.12 * time)
+  return 0.95 + 0.11 * globalBreath(time) + 0.13 * Math.sin(TAU * 2 * u - 1.25 * time)
 }
 
 export function breathOffset(u, time) {
   return BREATH.amplitude * Math.sin((TAU * time) / BREATH.period + TAU * 2 * u)
 }
 
-// A travelling wave where slats fan out of the band and scatter, then fold back in.
+// A travelling dual-crest riffle wave where slats fan out of the band and fold back in.
 export function fanAmount(u, time) {
-  const s = Math.sin(TAU * u - 0.11 * time)
-  return s > 0 ? s ** 8 : 0
+  const s = Math.sin(TAU * 2 * u - 1.15 * time)
+  return s > 0 ? s ** 5 : 0
+}
+
+// Discrete per-frame hop/riffle impulse so individual slats appear to bounce independently.
+export function frameHop(sheet, time) {
+  const speedA = 1.65 + sheet.jitter * 0.85
+  const phaseA = sheet.jitter * 23.7 + sheet.u * TAU * 7
+  const pulseA = Math.max(0, Math.sin(time * speedA + phaseA))
+  const hopA = pulseA ** 10
+  const speedB = 2.35 + (1 - sheet.jitter) * 0.65
+  const phaseB = (1 - sheet.jitter) * 31.1 - sheet.u * TAU * 5
+  const pulseB = Math.max(0, Math.sin(time * speedB + phaseB))
+  const hopB = 0.65 * (pulseB ** 12)
+  return Math.min(1, hopA + hopB)
 }
 
 // Precompute positions + rotation-minimizing frames (three's computeFrenetFrames does
@@ -120,21 +138,29 @@ export function composeSheetMatrix(sheet, time, animated, out, spread = 0, shape
   _p.copy(sheet.position)
 
   if (animated) {
+    const breath = globalBreath(time)
+    _p.multiplyScalar(1 + 0.048 * breath)
     _p.addScaledVector(sheet.normal, breathOffset(u, time))
     const fan = fanAmount(u, time)
-    if (fan > 0.001) {
-      // rotate the slat about its across-band axis and push it out of the band
-      const phi = fan * (0.32 + 0.12 * sheet.jitter)
+    const hop = frameHop(sheet, time)
+    if (fan > 0.001 || hop > 0.002) {
+      // rotate the slat about its across-band axis and pop individual frames out of the band
+      const dir = sheet.jitter > 0.5 ? 1 : -1
+      const phi = fan * (0.28 + 0.12 * sheet.jitter) + hop * (0.34 + 0.16 * sheet.jitter) * dir
       const cp = Math.cos(phi)
       const sp = Math.sin(phi)
       _tmp.copy(_t)
       _t.multiplyScalar(cp).addScaledVector(_e, sp)
       _e.multiplyScalar(cp).addScaledVector(_tmp, -sp)
-      _p.addScaledVector(_e, fan * (0.4 + 0.35 * sheet.jitter))
-      _p.addScaledVector(_a, fan * (sheet.jitter - 0.5) * 0.5)
+      _p.addScaledVector(_e, fan * (0.55 + 0.35 * sheet.jitter) + hop * (1.15 + 0.65 * sheet.jitter))
+      _p.addScaledVector(_a, (sheet.jitter - 0.5) * (0.55 * fan + 0.95 * hop))
+      _p.addScaledVector(_t, Math.sin(sheet.jitter * TAU) * 0.22 * hop)
     }
+    _a.multiplyScalar(bandScale(u, time) * (1 + 0.12 * hop + 0.06 * fan))
+    _e.multiplyScalar(1 + 0.22 * hop + 0.08 * fan)
+  } else {
+    _a.multiplyScalar(1)
   }
-  _a.multiplyScalar(animated ? bandScale(u, time) : 1)
   out.makeBasis(_e, _a, _t)
   out.setPosition(_p)
   return scatterMatrix(sheet, time, animated, out, spread, wordIndex)

@@ -32,6 +32,9 @@
 
   --brand-accent: #C8F04A;
   --brand-accent-dim: #A8CC3A;
+  --brand-accent-ink: #5A7A0E;
+  --brand-accent-on: #141413;
+  --brand-accent-hover: #B7DF3A;
 
   --accent-active: #191919;
   --accent-active-dim: #414141;
@@ -134,6 +137,9 @@
   --text-secondary: #A8A49D;
   --text-tertiary: #7A766F;
   --text-inverse: #141413;
+  --brand-accent-ink: #BBE440;
+  --brand-accent-on: #141413;
+  --brand-accent-hover: #D4F662;
 
   --accent-active: #EFEFEF;
   --accent-active-dim: #C9C9C9;

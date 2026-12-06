@@ -14,6 +14,7 @@ export const WORKSPACE_CONTENT = {
   title: ['万物皆教程，', '视频转图文'], // the closing dot is drawn in the accent colour (workspace.css)
   subtitle: '万物皆教程，把视频变成图文教程与背诵题库',
   description: '导入你想看的任意视频，一键转化为带关键帧的图文教程、知识笔记与背诵题库。',
+  descriptionAccent: '图文教程、知识笔记与背诵题库',
   evidence: ['图文教程 · 知识笔记 · 背诵题库'],
   issue: 'FIELD NOTES / 001',
   capabilities: [

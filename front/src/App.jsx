@@ -980,9 +980,9 @@ export default function App() {
       navigationRef.current = gsap.timeline({ onComplete: () => finish(true), onInterrupt: () => finish(false) })
       .set(wipe, { display: 'block' })
       .set(pixels, { scale: 0, transformOrigin: '50% 50%' })
-      .set(wipeSnake, { opacity: 0, scale: 0.72, x: 0, y: 10, rotation: -8 })
+      .set(wipeSnake, { opacity: 0, scale: 0.84, x: 0, y: 6, rotation: 0 })
       .to(pixels, { scale: 1.035, duration: 0.2, ease: EASE.enter, stagger: (index) => pixelDelay(index) }, 0)
-      .to(wipeSnake, { opacity: 1, scale: 1, y: 0, rotation: 0, duration: 0.3, ease: EASE.bounce }, 0.24)
+      .to(wipeSnake, { opacity: 1, scale: 1, x: 0, y: 0, rotation: 0, duration: 0.28, ease: EASE.enter }, 0.24)
       .add(apply, 0.44)
       .to(wipeSnake, snakeTo
         ? { ...snakeTo, scale: 0.32, opacity: 0, duration: 0.42, ease: EASE.enter }
@@ -997,10 +997,15 @@ export default function App() {
   const enterChat = () => {
     // The snake lands on the brand mark: the conversation is "inside" the workbench.
     const brandBox = document.querySelector('.brand__mark')?.getBoundingClientRect()
+    const shellStyle = getComputedStyle(document.querySelector('.workspace-shell') || document.documentElement)
+    const railWidth = parseFloat(shellStyle.getPropertyValue('--workspace-rail-width')) || 0
+    const railBottom = parseFloat(shellStyle.getPropertyValue('--workspace-rail-bottom')) || 0
+    const wipeCenterX = railWidth + (window.innerWidth - railWidth) / 2
+    const wipeCenterY = (window.innerHeight - railBottom) / 2
     const target = brandBox
       ? {
-          x: brandBox.left + brandBox.width / 2 - window.innerWidth / 2,
-          y: brandBox.top + brandBox.height / 2 - window.innerHeight / 2,
+          x: brandBox.left + brandBox.width / 2 - wipeCenterX,
+          y: brandBox.top + brandBox.height / 2 - wipeCenterY,
         }
       : { x: -window.innerWidth * 0.44, y: -window.innerHeight * 0.46 }
     wipeThrough(() => {

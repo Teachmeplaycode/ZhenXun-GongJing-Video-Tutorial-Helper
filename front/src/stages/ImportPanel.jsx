@@ -145,6 +145,9 @@ export default function ImportPanel({ compact = false, showDesktopDetails = true
     }
   }
 
+  const accent = WORKSPACE_CONTENT.descriptionAccent
+  const descIndex = accent ? WORKSPACE_CONTENT.description.indexOf(accent) : -1
+
   return (
     <section className={compact ? 'chat-lobby__import' : 'magazine-hero'} aria-label={compact ? '新会话素材' : undefined}>
       {!compact ? <>
@@ -162,7 +165,13 @@ export default function ImportPanel({ compact = false, showDesktopDetails = true
         <div>
           <h1 className="magazine-hero__title">{WORKSPACE_CONTENT.title.map((line) => <span key={line}>{line}</span>)}</h1>
           <p className="magazine-hero__description">
-            {WORKSPACE_CONTENT.description}
+            {descIndex >= 0 ? (
+              <>
+                {WORKSPACE_CONTENT.description.slice(0, descIndex)}
+                <em className="magazine-hero__accent">{accent}</em>
+                {WORKSPACE_CONTENT.description.slice(descIndex + accent.length)}
+              </>
+            ) : WORKSPACE_CONTENT.description}
             <span className="magazine-hero__evidence-inline">{WORKSPACE_CONTENT.evidence.join('')}</span>
           </p>
         </div>

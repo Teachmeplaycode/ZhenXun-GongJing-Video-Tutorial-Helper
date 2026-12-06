@@ -26,10 +26,12 @@ export default function SnakeMark({ state = 'idle', framed = false, className = 
           d="M7 19V9a2 2 0 0 1 2-2h10 M45 7h10a2 2 0 0 1 2 2v10 M57 45v10a2 2 0 0 1-2 2H45 M19 57H9a2 2 0 0 1-2-2V45"
         />
       ) : null}
-      <g className="snake-mark__body" transform={framed ? 'translate(8 14.75) scale(0.75)' : undefined}>
-        <path className="snake-mark__lobe snake-mark__lobe--a" d={MOBIUS_BACK_LEFT} />
-        <path className="snake-mark__lobe snake-mark__lobe--b" d={MOBIUS_BACK_RIGHT} />
-        <path className="snake-mark__ribbon" d={MOBIUS_FRONT} />
+      <g transform={framed ? 'translate(10.24 16.36) scale(0.68)' : undefined}>
+        <g className="snake-mark__body">
+          <path className="snake-mark__lobe snake-mark__lobe--a" d={MOBIUS_BACK_LEFT} />
+          <path className="snake-mark__lobe snake-mark__lobe--b" d={MOBIUS_BACK_RIGHT} />
+          <path className="snake-mark__ribbon" d={MOBIUS_FRONT} />
+        </g>
       </g>
     </svg>
   )

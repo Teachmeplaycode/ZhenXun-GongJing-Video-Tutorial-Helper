@@ -45,6 +45,11 @@
   line-height: 1.65;
   text-wrap: balance;
 }
+.magazine-hero__accent {
+  font-style: normal;
+  font-weight: 500;
+  color: var(--brand-accent-ink);
+}
 .app--idle :is(.magazine-hero__description, .magazine-hero__imprint p) {
   width: fit-content;
   margin-inline-start: calc(-1 * var(--sp-8));
@@ -336,9 +341,10 @@
     margin-block: var(--sp-8) 0;
     padding: 2px 8px;
     border-radius: 6px;
+    border: 1px solid color-mix(in srgb, var(--brand-accent-dim) 32%, transparent);
     background: color-mix(in srgb, var(--bg-canvas) 78%, transparent);
     font-size: clamp(12px, 4.1cqi, 14px);
-    color: var(--text-secondary);
+    color: var(--brand-accent-ink);
     letter-spacing: 0.02em;
     white-space: nowrap;
     line-height: 1.48;
@@ -423,8 +429,9 @@
 }
 .home-composer__window-marks i:first-child { background: color-mix(in srgb, var(--accent-error) 60%, var(--bg-surface)); }
 .home-composer__window-marks i:nth-child(2) { background: color-mix(in srgb, var(--accent-processing) 64%, var(--bg-surface)); }
+.home-composer__window-marks i:last-child { background: color-mix(in srgb, var(--brand-accent-dim) 65%, var(--bg-surface)); }
 .home-composer__box.has-file .home-composer__window-marks i:last-child {
-  background: var(--accent-success);
+  background: var(--brand-accent);
 }
 .home-composer__header::after {
   content: '';
@@ -447,7 +454,7 @@
   gap: var(--sp-8);
 }
 .home-composer__prompt > span {
-  color: var(--text-secondary);
+  color: var(--brand-accent-ink);
   font: 500 var(--fs-h2)/1.38 var(--font-mono);
   text-align: center;
 }
@@ -540,6 +547,10 @@
   color: var(--text-primary);
 }
 .home-composer__tool.import-entry__sampling[aria-expanded='true'] > svg { transform: none; }
+.home-composer__tool .import-chip__value {
+  color: var(--brand-accent-ink);
+  font-weight: 500;
+}
 .app--idle .home-composer__send, .app--idle .home-composer__send[data-idle] {
   flex: none;
   gap: var(--sp-8);
@@ -548,10 +559,22 @@
   margin-left: auto;
   padding: 0 var(--sp-12);
   border-radius: var(--radius-lg);
-  background: var(--accent-active);
-  color: var(--text-on-accent);
 }
-.app--idle .home-composer__send[data-idle] { background: var(--text-primary); color: var(--text-inverse); }
+.app--idle .home-composer__box .home-composer__send,
+.app--idle .home-composer__box .home-composer__send[data-idle],
+.app--idle .home-composer__box.has-file .home-composer__send,
+.chat-lobby__import .home-composer__send {
+  background: var(--brand-accent);
+  color: var(--brand-accent-on);
+  font-weight: 600;
+}
+.app--idle .home-composer__box .home-composer__send:hover,
+.app--idle .home-composer__box .home-composer__send[data-idle]:hover,
+.app--idle .home-composer__box.has-file .home-composer__send:hover,
+.chat-lobby__import .home-composer__send:hover {
+  background: var(--brand-accent-hover);
+  color: var(--brand-accent-on);
+}
 .home-composer__send svg, .home-composer__send:hover svg { transform: rotate(-90deg); }
 .app--idle .import-entry__footer {
   flex-direction: column;

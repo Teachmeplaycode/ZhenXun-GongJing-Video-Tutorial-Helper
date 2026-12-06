@@ -222,7 +222,7 @@ img { display: block; }
   background: var(--bg-canvas);
   transform: scale(0);
 }
-.wipe__pixel[data-accent] { background: color-mix(in srgb, var(--accent-active) 28%, var(--bg-canvas)); }
+.wipe__pixel[data-accent] { background: color-mix(in srgb, var(--brand-accent) 26%, var(--bg-canvas)); }
 .wipe__snake {
   position: absolute; left: 50%; top: 50%; z-index: 1;
   width: 96px; height: 96px; margin: -48px 0 0 -48px;
