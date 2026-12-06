@@ -6,15 +6,15 @@ export const BRAND = {
   name: `帧寻 ${ENGLISH_NAME}`,
   englishName: ENGLISH_NAME,
   slug: 'gongjing',
-  product: '视频图文教程',
+  product: '视频转图文与题库',
 }
 
 export const WORKSPACE_CONTENT = {
   // Platforms' summaries help you finish watching; 帧寻 turns any video into an illustrated step-by-step guide.
   title: ['万物皆教程，', '视频转图文'], // the closing dot is drawn in the accent colour (workspace.css)
-  subtitle: '万物皆教程，把视频变成图文教程',
-  description: '导入你想看的任意视频，帧寻自动提炼为带关键帧配图与步骤的图文教程。',
-  evidence: ['提炼画面、语音与字幕，还原每一步。', '点击任意步骤，回到原片那一秒。'],
+  subtitle: '万物皆教程，把视频变成图文教程与背诵题库',
+  description: '导入你想看的任意视频，一键转化为带关键帧的图文教程、知识笔记与背诵题库。',
+  evidence: ['图文教程 · 知识笔记 · 背诵题库'],
   issue: 'FIELD NOTES / 001',
   capabilities: [
     { label: '操作步骤', title: '列出步骤', description: '按顺序列出每一步，标上时间，点一下回到那一秒。', task: '按顺序列出这个教程的操作步骤，每步标上时间', mark: '01' },
