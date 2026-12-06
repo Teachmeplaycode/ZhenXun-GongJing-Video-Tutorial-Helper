@@ -1,11 +1,10 @@
 import React, { useLayoutEffect, useRef, useState } from 'react'
 import { IconArrowRight, IconClose, IconFilm, IconImage, IconLink, IconPlus, IconSettings } from '../components/Icons'
-import { linkFrameUrl } from '../api/client'
 import { extractLinks, withoutLinks, MAX_IMPORT_LINKS } from '../lib/links'
 import { normalizeOcrMode } from '../lib/ocrMode'
-import { fmtBytes, fmtClock } from '../lib/format'
+import { fmtBytes } from '../lib/format'
 import { animateWindowFrom, captureWindowOrigin } from '../lib/window-motion'
-import { linkPlatform, platformName } from '../lib/platforms'
+import { linkPlatform } from '../lib/platforms'
 import { BRAND, WORKSPACE_CONTENT } from '../config/workspace'
 import Wordmark from '../components/Wordmark'
 import HomeMotifs from '../components/HomeMotifs'
@@ -27,8 +26,7 @@ function isImage(file) {
   return file.type.startsWith('image/') || /\.(jpe?g|png|webp|bmp|gif)$/i.test(file.name)
 }
 
-export default function ImportPanel({ compact = false, showDesktopDetails = true, active = true, onStart, slideRef, externalError = '', onClearError, onShowAccounts, publicDemo = false, samples = [], onOpenSample = null }) {
-  const [picking, setPicking] = useState(false)
+export default function ImportPanel({ compact = false, showDesktopDetails = true, active = true, onStart, slideRef, externalError = '', onClearError, onShowAccounts, publicDemo = false }) {
   const [file, setFile] = useState(null)
   const [pics, setPics] = useState([])
   const [draft, setDraft] = useState('')
@@ -257,28 +255,9 @@ export default function ImportPanel({ compact = false, showDesktopDetails = true
           </p>
         ) : null}
         {!compact ? <div className="import-entry__footer" data-exit>
-          <button type="button" className="import-entry__sample" aria-expanded={samples.length ? picking : undefined}
-            onClick={(event) => (samples.length && onOpenSample ? setPicking((v) => !v) : onStart({ file: null, task, trigger: event.currentTarget }))}>
-            先用示例视频体验 <i aria-hidden="true" /><IconArrowRight size={14} />
-          </button>
           <a className="import-entry__ref" href="https://ynvan.com/?ref=zhenxun" target="_blank" rel="noopener noreferrer"
             title="「求原图」：免登录下载无水印视频、原图，转 GIF 和实况照片">只想下载视频、原图或做 GIF？去「求原图」↗</a>
         </div> : null}
-        {!compact && picking && samples.length ? (
-          <ul className="sample-list" aria-label="示例视频">
-            {samples.map((s) => (
-              <li key={s.id}>
-                <button type="button" className="sample-card" onClick={() => onOpenSample(s.id)}>
-                  {s.cover_index != null ? <img src={linkFrameUrl(s.id, s.cover_index)} alt="" loading="lazy" /> : <span className="sample-card__blank" />}
-                  <span className="sample-card__body">
-                    <span className="sample-card__title">{s.title}</span>
-                    <span className="mono-sm muted">{platformName(s.platform)} · {fmtClock(s.duration || 0)} · 已分析好，直接提问</span>
-                  </span>
-                </button>
-              </li>
-            ))}
-          </ul>
-        ) : null}
       </div>
     </section>
   )
