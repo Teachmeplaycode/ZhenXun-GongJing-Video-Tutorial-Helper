@@ -603,7 +603,7 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
               <div className="study-chat__context"><IconLink size={15} /><span title={selectedTitle || contextTitle}>{selectedTitle || contextTitle}</span></div>
             ) : null}
             <textarea ref={input} value={busy ? '' : draft} aria-label="练习要求" rows={1}
-              placeholder={turns.length ? '想怎么调整这组题？' : '粘贴视频链接，或告诉我想练什么…'}
+              placeholder={busy ? '' : context.bankId ? '想怎么调整这组题？' : '粘贴视频链接，或告诉我想练什么…'}
               disabled={busy} onChange={(event) => setDraft(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {

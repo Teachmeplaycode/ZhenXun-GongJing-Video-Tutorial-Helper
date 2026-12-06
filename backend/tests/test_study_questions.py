@@ -763,3 +763,52 @@ def test_progress_only_chapters_and_generated_quizzes_are_not_video_evidence(set
                 "events": [{"type": "study.quiz"}, {"type": "assistant.observation.delta", "delta": "第 1 题已通过校验"}]}]
     _, evidence = conversation_evidence([job], [("视频", history)], include_images=False)
     assert [item.text for item in evidence] == ["先消去未知数后回代", "线性方程回代示范"]
+
+
+def test_first_quiz_writes_from_sparse_evidence_if_planner_repeats_its_only_source(setup, monkeypatch):
+    client, model, _ = setup
+    repeated = {"tool": "read_evidence", "refs": ["E1"]}
+    prompts = sequence(monkeypatch, model, [repeated, repeated, generated(1)])
+    instruction = "出一道与消元相关的题"
+    events = stream_events(client.post("/api/study/questions/stream", json={
+        "material": {"text": "在方程组中用消元法消去未知数。"},
+        "question_count": 1, "instruction": instruction,
+    }))
+    assert events[-1][0] == "result" and len(events[-1][1]["questions"]) == 1
+    assert json.loads(prompts[1][-1]["content"])["可用工具"] == ["write_questions"]
+    assert json.loads(prompts[2][-1]["content"][0]["text"])["本轮工作单"]["本轮要求"] == instruction
+    assert any("工具反馈" in data.get("text", "") and "已读素材新出 1 题" in data["text"]
+               for _, data in events)
+
+
+def test_exhausting_sources_never_dispatches_a_fresh_bank_over_an_edit(setup, monkeypatch):
+    client, model, _ = setup
+    repeated = {"tool": "read_evidence", "refs": ["E1"]}
+    prompts = sequence(monkeypatch, model, [repeated] * 4)
+    events = stream_events(client.post("/api/study/questions/stream", json={
+        "previous_bank": {"questions": [{"id": str(i), "type": "short", "stem": f"原题{i}", "answer": "消元"}
+                                        for i in (1, 2)]},
+        "material": {"text": "在方程组中用消元法消去未知数。"},
+        "question_count": 2, "instruction": "只改第二题",
+    }))
+    assert len(prompts) == 4 and events[-1][0] == "error" and events[-1][1]["status"] == 422
+    assert all(data.get("tool") != "write_questions" for _, data in events)
+
+
+def test_frame_read_shows_time_stamped_observation_and_informs_next_action(setup, monkeypatch):
+    client, model, job = setup
+    jpeg = cached_frame(job, 0)
+    detail = "图中可见一条向右上方延伸的直线。"
+    prompts = sequence(monkeypatch, model, [
+        {"tool": "read_evidence", "refs": ["E2"]}, {"E2": detail},
+        {"tool": "write_questions", "focus": "读图"}, generated(1),
+    ])
+    items = stream_events(client.post("/api/study/questions/stream", json={
+        "question_count": 1, "session_id": job.id,
+    }))
+    observed = next(data for kind, data in items if kind == "observation" and data.get("frame"))
+    assert observed["frame"] == {"index": 0, "jobId": job.id, "time": job.slots[0].time}
+    assert detail in observed["text"] and "data:image" not in str(observed)
+    assert prompts[1][-1]["content"][1]["image_url"]["url"] == jpeg
+    assert detail in json.loads(prompts[2][-1]["content"])["观察结果"][0]["E2"]
+    assert items[-1][0] == "result"

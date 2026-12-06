@@ -50,7 +50,10 @@ async def run_chat_quiz(job, client, instruction, count, history, include_images
                         yield {"type": "tool_call.completed", **call, "result_count": 1}
                 elif kind == "observation":
                     yield {"type": "assistant.observation.delta", "id": data["id"], "title": "出题进展", "delta": data["text"]}
-                    yield {"type": "assistant.observation.completed", "id": data["id"], "status": "done"}
+                    frames = []
+                    if frame := data.get("frame"):
+                        frames.append({"src": f"/api/link-jobs/{frame['jobId']}/frames/{frame['index']}.jpg", "time": frame["time"]})
+                    yield {"type": "assistant.observation.completed", "id": data["id"], "status": "done", "frames": frames}
                 elif kind == "result":
                     quiz_id = uuid4()
                     await asyncio.to_thread(save_quiz, job, quiz_id, data)

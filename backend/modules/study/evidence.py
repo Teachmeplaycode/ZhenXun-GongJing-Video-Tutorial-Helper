@@ -29,6 +29,7 @@ class VideoFrame:
     root: Path
     path: Path
     time: float
+    index: int
 
 
 @dataclass(frozen=True)
@@ -122,7 +123,7 @@ def video_evidence(job: FrameJob, *, budget: int, picture_limit: int, picture_by
                 rows.append((segment.start, segment.end, label, segment.text.strip()))
     rows.sort(key=lambda row: row[0])
     available = [
-        VideoFrame(job.root, job.frame_path(slot.index), slot.time)
+        VideoFrame(job.root, job.frame_path(slot.index), slot.time, slot.index)
         for slot in job.in_time_order()
         if slot.status == "ok" and math.isfinite(slot.time) and job.frame_path(slot.index).is_file()
     ]
@@ -152,7 +153,7 @@ def video_evidence(job: FrameJob, *, budget: int, picture_limit: int, picture_by
     if picture_limit:
         slots, _ = pick_frames(job, None, picture_limit)
         for slot in slots:
-            frame = VideoFrame(job.root, job.frame_path(slot.index), slot.time)
+            frame = VideoFrame(job.root, job.frame_path(slot.index), slot.time, slot.index)
             image = read_frame_image(frame)
             if not image or image.size > picture_bytes:
                 continue
