@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { apiUrl } from '../api/client'
 import { notifyStudyModelsUpdated } from '../lib/studyPrefs'
-import { IconDownload, IconRefresh } from './Icons'
+import { IconDownload, IconRefresh, IconSearch } from './Icons'
 
 const ROLE_LABELS = {
   generator: '整理与出题',
@@ -17,6 +17,16 @@ const PLATFORM_LABELS = { macos: 'macOS', windows: 'Windows', linux: 'Linux' }
 function formatSize(bytes) {
   if (!Number.isFinite(bytes) || bytes <= 0) return ''
   return bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.round(bytes / 1e6)} MB`
+}
+
+function defaultSizeFor(sizes) {
+  if (!Array.isArray(sizes) || !sizes.length) return ''
+  const preferred = sizes.find((tag) => {
+    const match = /^(\d+(?:\.\d+)?)b$/i.exec(tag)
+    if (!match) return /m$/i.test(tag) || /^e\d+b$/i.test(tag)
+    return Number(match[1]) <= 14
+  })
+  return preferred || sizes[0]
 }
 
 async function fetchJson(path, options) {
@@ -35,6 +45,10 @@ export default function EnvironmentModelsPanel({ publicDemo }) {
   const [localUnavailable, setLocalUnavailable] = useState('')
   const [installedModels, setInstalledModels] = useState([])
   const [customModel, setCustomModel] = useState('')
+  const [searchResults, setSearchResults] = useState(null)
+  const [searching, setSearching] = useState(false)
+  const [searchError, setSearchError] = useState('')
+  const [selectedSizes, setSelectedSizes] = useState({})
   const [modelActionBusy, setModelActionBusy] = useState(false)
   const [modelActionError, setModelActionError] = useState('')
 
@@ -148,6 +162,33 @@ export default function EnvironmentModelsPanel({ publicDemo }) {
       setModelActionError(err?.message || '操作失败')
     } finally {
       if (aliveRef.current) setModelActionBusy(false)
+    }
+  }
+
+  const searchOnlineModels = async (queryText) => {
+    const q = (queryText ?? customModel).trim()
+    if (!q || searching) return
+    setSearching(true)
+    setSearchError('')
+    try {
+      const data = await fetchJson(`/api/study/recall/api/local-models/search?q=${encodeURIComponent(q)}`, {
+        cache: 'no-store',
+      })
+      if (!aliveRef.current) return
+      const items = Array.isArray(data?.models) ? data.models.slice(0, 8) : []
+      setSearchResults(items)
+      setSelectedSizes((prev) => {
+        const next = { ...prev }
+        for (const item of items) {
+          if (!next[item.name] && item.sizes?.length) next[item.name] = defaultSizeFor(item.sizes)
+        }
+        return next
+      })
+    } catch (err) {
+      if (!aliveRef.current) return
+      setSearchError(err?.message || '搜索 Ollama 模型库失败')
+    } finally {
+      if (aliveRef.current) setSearching(false)
     }
   }
 
@@ -362,26 +403,96 @@ export default function EnvironmentModelsPanel({ publicDemo }) {
                     className="env-custom-pull"
                     onSubmit={(e) => {
                       e.preventDefault()
-                      if (customModel.trim()) void runModelAction('pull', customModel.trim())
+                      const value = customModel.trim()
+                      if (!value) return
+                      if (/[:/]/.test(value)) {
+                        if (localStatus.running && !modelBusy) void runModelAction('pull', value)
+                      } else {
+                        void searchOnlineModels(value)
+                      }
                     }}
                   >
                     <input
                       type="text"
                       value={customModel}
                       spellCheck={false}
-                      maxLength={120}
-                      placeholder="输入 Ollama 模型名，例如 qwen3.5:9b"
-                      disabled={!localStatus.running || modelBusy}
-                      onChange={(e) => setCustomModel(e.target.value)}
+                      maxLength={200}
+                      placeholder="搜索关键词（如 deepseek），或填模型名 / hf.co/..."
+                      onChange={(e) => { setCustomModel(e.target.value); setSearchError('') }}
                     />
                     <button
-                      type="submit"
+                      type="button"
+                      className="settings-control-button env-compact-btn"
+                      disabled={searching || !customModel.trim()}
+                      onClick={() => searchOnlineModels(customModel)}
+                    >
+                      <IconSearch size={14} /> {searching ? '搜索中…' : '搜索模型库'}
+                    </button>
+                    <button
+                      type="button"
                       className="settings-control-button env-compact-btn"
                       disabled={!localStatus.running || modelBusy || !customModel.trim()}
+                      onClick={() => runModelAction('pull', customModel.trim())}
                     >
-                      下载模型
+                      <IconDownload size={14} /> 直接下载
                     </button>
                   </form>
+                  <p className="env-subnote">支持官方模型、<code>作者/模型</code> 及 <code>hf.co/作者/仓库:量化版本</code>；输入关键词可先在线搜索参数版本。</p>
+                  {searchError ? <p className="field-error" role="alert">{searchError}</p> : null}
+                  {searchResults ? (
+                    searchResults.length ? (
+                      <ul className="env-model-list env-search-results">
+                        {searchResults.map((item) => {
+                          const chosenSize = item.sizes?.length ? (selectedSizes[item.name] || defaultSizeFor(item.sizes)) : ''
+                          const fullTarget = chosenSize ? `${item.name}:${chosenSize}` : item.name
+                          const alreadyInstalled = installedNames.has(fullTarget) || (!chosenSize && installedNames.has(`${item.name}:latest`))
+                          return (
+                            <li key={item.name} className="env-model-item">
+                              <div className="env-model-item__info">
+                                <div className="env-item-title">
+                                  <strong><code>{item.name}</code></strong>
+                                  {item.capabilities?.map((cap) => (
+                                    <span key={cap} className="env-badge is-muted">{cap}</span>
+                                  ))}
+                                  {item.pulls ? <span className="env-subnote">{item.pulls} 下载</span> : null}
+                                </div>
+                                {item.description ? <span>{item.description}</span> : null}
+                                {item.sizes?.length ? (
+                                  <div className="env-size-pills" role="group" aria-label={`${item.name} 可选参数规格`}>
+                                    {item.sizes.map((size) => (
+                                      <button
+                                        key={size}
+                                        type="button"
+                                        className={`env-size-pill${chosenSize === size ? ' is-selected' : ''}`}
+                                        aria-pressed={chosenSize === size}
+                                        onClick={() => setSelectedSizes((prev) => ({ ...prev, [item.name]: size }))}
+                                      >
+                                        {size}
+                                      </button>
+                                    ))}
+                                  </div>
+                                ) : null}
+                              </div>
+                              {alreadyInstalled ? (
+                                <span className="env-badge is-ok">已安装</span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  className="settings-control-button env-compact-btn"
+                                  disabled={!localStatus.running || modelBusy}
+                                  onClick={() => runModelAction('pull', fullTarget)}
+                                >
+                                  <IconDownload size={14} /> 下载 {chosenSize || ''}
+                                </button>
+                              )}
+                            </li>
+                          )
+                        })}
+                      </ul>
+                    ) : (
+                      <p className="env-subnote">未在 Ollama 模型库搜到匹配项，可尝试换个关键词，或直接输入完整模型名 / Hugging Face 地址下载。</p>
+                    )
+                  ) : null}
                 </div>
               </details>
             </>

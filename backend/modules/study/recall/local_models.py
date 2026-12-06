@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import html as html_lib
 import ipaddress
 import json
 import logging
@@ -16,7 +17,7 @@ from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field, field_validator
 
 from .config import CORS_ORIGINS
@@ -26,7 +27,17 @@ from .settings_store import ollama_status
 
 LOCAL_URL = "http://127.0.0.1:11434"
 LOCAL_ORIGINS = {*CORS_ORIGINS, "http://127.0.0.1:8787", "http://localhost:8787"}
-MODEL_TAG = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*(?::[A-Za-z0-9][A-Za-z0-9_.-]*)?")
+MODEL_SEGMENT = r"[A-Za-z0-9](?:[A-Za-z0-9_.-]*[A-Za-z0-9])?"
+MODEL_TAG = re.compile(rf"(?:{MODEL_SEGMENT}/){{0,2}}{MODEL_SEGMENT}(?::[A-Za-z0-9][A-Za-z0-9_.-]*)?")
+SEARCH_CARD_RE = re.compile(
+    r'<a\s+href="/((?:library/)?[A-Za-z0-9][A-Za-z0-9_.-]*(?:/[A-Za-z0-9][A-Za-z0-9_.-]*)?)"[^>]*class="[^"]*\bgroup\b[^"]*"[^>]*>(.*?)</a>',
+    re.S,
+)
+PARAGRAPH_RE = re.compile(r"<p\b[^>]*>(.*?)</p>", re.S)
+BADGE_RE = re.compile(r"<span\b[^>]*class=\"([^\"]*)\"[^>]*>\s*([^<]+?)\s*</span>", re.S)
+PULLS_RE = re.compile(r'title="[^"]*downloads"[^>]*>.*?<span[^>]*>\s*([^<\s]+)\s*</span>', re.S)
+SIZE_TEXT_RE = re.compile(r"^(?:[a-z]\d+[a-z]?|\d+(?:\.\d+)?[bm]|latest|cloud)$", re.I)
+CAPABILITY_TAGS = {"tools", "thinking", "vision", "embedding", "cloud"}
 MAC_VERSION = "v0.40.21"
 MAC_ARCHIVE_URL = f"https://github.com/ollama/ollama/releases/download/{MAC_VERSION}/ollama-darwin.tgz"
 MAC_ARCHIVE_SHA = "f6eb3742fafa6ed9bfe337ddcb8047a4fc369bb75f4eb4097761624e19c012ac"
@@ -76,14 +87,83 @@ def require_local_request(request: Request) -> None:
 
 
 class PullInput(BaseModel):
-    model: str = Field(min_length=1, max_length=120)
+    model: str = Field(min_length=1, max_length=200)
 
     @field_validator("model")
     @classmethod
     def check_model(cls, name: str) -> str:
-        if MODEL_TAG.fullmatch(name) is None:
-            raise HTTPException(422, "请使用 Ollama 模型库中的模型名，例如 qwen3.5:4b")
-        return name
+        cleaned = name.strip()
+        if ".." in cleaned or MODEL_TAG.fullmatch(cleaned) is None:
+            raise HTTPException(
+                422,
+                "请填写合法的 Ollama 模型名，例如 qwen3.5:9b、作者/模型:标签 或 hf.co/作者/仓库:量化版本",
+            )
+        return cleaned
+
+
+def _clean_text(fragment: str) -> str:
+    text = html_lib.unescape(re.sub(r"<[^>]+>", " ", fragment))
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def parse_ollama_search_html(html: str, limit: int = 12) -> list[dict]:
+    """Extract model cards from an ollama.com/search HTML response."""
+    results: list[dict] = []
+    seen: set[str] = set()
+    for raw_href, body in SEARCH_CARD_RE.findall(html):
+        if "<h2" not in body:
+            continue
+        name = raw_href.removeprefix("library/")
+        if name in seen or MODEL_TAG.fullmatch(name) is None or ".." in name:
+            continue
+        seen.add(name)
+
+        desc_match = PARAGRAPH_RE.search(body)
+        description = _clean_text(desc_match.group(1))[:180] if desc_match else ""
+
+        sizes: list[str] = []
+        capabilities: list[str] = []
+        for cls_attr, raw_badge in BADGE_RE.findall(body):
+            badge = _clean_text(raw_badge)
+            if not badge:
+                continue
+            low = badge.lower()
+            if "bg-[#ddf4ff]" in cls_attr or (SIZE_TEXT_RE.fullmatch(low) and low not in CAPABILITY_TAGS):
+                if badge not in sizes:
+                    sizes.append(badge)
+            elif "bg-indigo-50" in cls_attr or low in CAPABILITY_TAGS:
+                if low in CAPABILITY_TAGS and low not in capabilities:
+                    capabilities.append(low)
+
+        pulls_match = PULLS_RE.search(body)
+        pulls = _clean_text(pulls_match.group(1)) if pulls_match else ""
+
+        results.append({
+            "name": name,
+            "description": description,
+            "capabilities": capabilities,
+            "sizes": sizes[:10],
+            "pulls": pulls,
+            "url": f"https://ollama.com/{raw_href}",
+        })
+        if len(results) >= limit:
+            break
+    return results
+
+
+async def search_ollama_library(query: str, *, limit: int = 12, transport=None) -> list[dict]:
+    cleaned = query.strip()
+    if not cleaned:
+        return []
+    async with httpx.AsyncClient(
+        timeout=httpx.Timeout(10, connect=4),
+        transport=transport,
+        follow_redirects=True,
+        headers={"User-Agent": "FrameSeek/1.0 (+https://ollama.com/search)"},
+    ) as client:
+        response = await client.get("https://ollama.com/search", params={"q": cleaned})
+        response.raise_for_status()
+    return parse_ollama_search_html(response.text, limit=limit)
 
 
 class LocalModelError(Exception):
@@ -342,6 +422,17 @@ def create_local_models_router(service: LocalModelService | None = None) -> APIR
     @router.get("/status")
     async def status():
         return await service.status()
+
+    @router.get("/search")
+    async def search(q: str = Query(min_length=1, max_length=80)):
+        cleaned = q.strip()
+        if not cleaned:
+            return {"query": "", "models": []}
+        try:
+            models = await search_ollama_library(cleaned, transport=service.transport)
+        except httpx.HTTPError as exc:
+            raise HTTPException(502, "无法连接 Ollama 在线模型库，请检查网络，或直接输入准确模型名下载。") from exc
+        return {"query": cleaned, "models": models}
 
     @router.post("/setup", status_code=202)
     async def setup():
