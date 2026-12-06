@@ -1,5 +1,5 @@
 import type { ParsedQuestion, QuestionReviewStat, QuizConfig, QuizQuestion, QuestionType } from '../../types'
-import { isVisualOnlyQuestion } from '../questions/visualQuestion'
+import { isVisualOnlyQuestion, visualQuestionTypeLabel } from '../questions/visualQuestion'
 import { generateCloze } from './cloze'
 
 export function buildQuizSession(
@@ -27,16 +27,23 @@ export function buildQuizSession(
   })
 }
 
+export function practiceSectionLabel(question: ParsedQuestion): string {
+  return question.sourceSection?.trim() || visualQuestionTypeLabel(question)
+}
+
 export function filterQuestionPool(
   questions: ParsedQuestion[],
   config: QuizConfig,
   reviewStats: QuestionReviewStat[] = [],
 ): ParsedQuestion[] {
   const allowedTypes = new Set<QuestionType>(config.types)
+  const allowedSections = config.sourceSections && new Set(config.sourceSections)
   const pool = questions.filter((question) => (
     question.enabled
     && !question.ignored
-    && (isVisualOnlyQuestion(question) || allowedTypes.has(question.type))
+    && (allowedSections
+      ? allowedSections.has(practiceSectionLabel(question))
+      : isVisualOnlyQuestion(question) || allowedTypes.has(question.type))
   ))
 
   if ((config.reviewMode ?? 'random') !== 'mistakes_only') return pool

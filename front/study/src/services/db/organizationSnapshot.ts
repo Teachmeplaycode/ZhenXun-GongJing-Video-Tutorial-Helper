@@ -1,4 +1,5 @@
 import type { StudySet } from '../../types'
+import { restoreDocxChoiceQuestion } from '../importers/docxChoiceRecovery'
 import { applyQuestionExplanation } from '../questions/questionExplanation'
 import { questionFigureFields, questionFigureIds } from '../questions/questionFigureFields'
 
@@ -52,6 +53,24 @@ export function applyDocxSectionSnapshot(current: StudySet, stored: StudySet) {
     if (section && !question.sourceSection) question.sourceSection = section
   }
   current.docxSectionsRecovered = true
+}
+
+/** Replay source-backed structural repairs without overwriting an edited row. */
+export function applyDocxChoiceSnapshot(current: StudySet, stored: StudySet) {
+  if (!stored.docxChoicesRecovered || current.docxChoicesRecovered) return
+  const byId = new Map(stored.questions.map((question) => [question.id, question]))
+  const previous = current.questions
+  current.questions = previous.map((question) => {
+    const source = byId.get(question.id)
+    if (!source) return question
+    const repaired = restoreDocxChoiceQuestion(question, source)
+    if (repaired !== question) applyQuestionExplanation(repaired, source)
+    return repaired
+  })
+  if (current.questions.some((question, index) => question !== previous[index])) {
+    current.aiSupplemented = stored.aiSupplemented
+  }
+  current.docxChoicesRecovered = true
 }
 
 /** Copy the original Word layout onto the same question IDs, preserving all other edits. */

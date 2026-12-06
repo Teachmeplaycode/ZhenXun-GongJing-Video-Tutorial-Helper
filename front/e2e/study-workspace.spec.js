@@ -520,6 +520,16 @@ test('Recall keeps Word source sections and automatically suggests an answer wit
   await page.screenshot({ path: test.info().outputPath('recall-word-source-sections.png'), animations: 'disabled' })
   expect(suggestions).toHaveLength(1)
   expect(suggestions[0].questions).toEqual([expect.objectContaining({ stem: blank, type: 'blank', options: [] })])
+
+  const practiceTypes = embed.getByRole('dialog', { name: '练习题型', exact: true })
+  await embed.getByRole('button', { name: '保存并练习', exact: true }).click()
+  await embed.getByRole('button', { name: '选择练习题型', exact: true }).click()
+  await expect(practiceTypes.getByRole('checkbox')).toHaveCount(3)
+  await expect(practiceTypes.getByRole('checkbox', { name: '填空题', exact: true })).toHaveCount(0)
+  await expect(practiceTypes.getByRole('checkbox', { name: '应用题', exact: true })).toBeVisible()
+  await practiceTypes.getByRole('button', { name: '取消', exact: true }).click()
+  await embed.getByRole('button', { name: '核对题目', exact: true }).click()
+  await categories.getByRole('button', { name: '填空题 1', exact: true }).click()
   await embed.getByRole('button', { name: '待确认 1', exact: true }).click()
   await expect(categories.getByRole('button', { name: '填空题 1', exact: true })).toHaveAttribute('aria-pressed', 'true')
   await expect(categories.getByRole('button', { name: '应用题 0', exact: true })).toBeVisible()
@@ -539,6 +549,23 @@ test('Recall keeps Word source sections and automatically suggests an answer wit
   await expect(embed.getByRole('textbox', { name: '标准答案', exact: true })).toHaveValue(answer)
   await expect(embed.getByRole('textbox', { name: '解析', exact: true })).toHaveValue(explanation)
   expect(suggestions).toHaveLength(1)
+
+  await embed.getByRole('button', { name: '保存并练习', exact: true }).click()
+  await embed.getByRole('button', { name: '选择练习题型', exact: true }).click()
+  await expect(practiceTypes.getByRole('checkbox')).toHaveCount(4)
+  for (const section of ['选择题', '填空题', '简答题', '应用题']) {
+    const checkbox = practiceTypes.getByRole('checkbox', { name: section, exact: true })
+    await expect(checkbox.locator('..')).toContainText('1 题')
+  }
+  await page.screenshot({ path: test.info().outputPath('recall-practice-source-sections.png'), animations: 'disabled' })
+  await practiceTypes.getByRole('button', { name: '清空', exact: true }).click()
+  await practiceTypes.getByRole('checkbox', { name: '应用题', exact: true }).check()
+  await practiceTypes.getByRole('button', { name: '确认', exact: true }).click()
+  await expect(embed.getByRole('slider', { name: '题量' })).toHaveAttribute('max', '1')
+  await embed.getByRole('button', { name: '开始作答', exact: true }).click()
+  const quiz = embed.locator('.quiz-page')
+  await expect(quiz.getByRole('heading', { level: 2 })).toHaveText(application)
+  await expect(quiz.getByRole('textbox', { name: '计算过程' })).toBeVisible()
 })
 
 test('Recall honors the local-only import setting without offering per-card model requests', async ({ page }) => {

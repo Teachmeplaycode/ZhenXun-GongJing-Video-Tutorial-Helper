@@ -138,6 +138,7 @@ export type StudySet = {
   sourceAssetId?: string
   docxFigureRecovery?: { addedQuestionIds: string[] }
   docxSectionsRecovered?: boolean
+  docxChoicesRecovered?: boolean
   aiReviewDisabled?: boolean
   aiSupplemented?: boolean
   aiOrganization?: StudySetAiOrganization
@@ -165,6 +166,7 @@ export type StudySet = {
 export type QuizConfig = {
   count: number
   types: QuestionType[]
+  sourceSections?: string[]
   enableCloze: boolean
   clozeRatio: number
   reviewMode: ReviewMode

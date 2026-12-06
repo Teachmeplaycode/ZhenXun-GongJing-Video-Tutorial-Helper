@@ -1,10 +1,9 @@
-<script setup lang="ts">
+<script setup lang="ts" generic="T extends string">
 import { ChevronDown, Search, X } from 'lucide-vue-next'
-import { computed, nextTick, ref, useId } from 'vue'
-import type { QuestionType } from '../types'
+import { computed, nextTick, ref, shallowRef, useId } from 'vue'
 
 type Option = {
-  value: QuestionType
+  value: T
   label: string
   group: string
   count?: number
@@ -12,20 +11,20 @@ type Option = {
 }
 
 const props = withDefaults(defineProps<{
-  modelValue: QuestionType[]
+  modelValue: T[]
   options: Option[]
   heading?: string
   required?: boolean
 }>(), { heading: '题型', required: false })
 
-const emit = defineEmits<{ 'update:modelValue': [value: QuestionType[]] }>()
+const emit = defineEmits<{ 'update:modelValue': [value: T[]] }>()
 const id = useId()
 const trigger = ref<HTMLButtonElement | null>(null)
 const dialog = ref<HTMLDialogElement | null>(null)
 const search = ref<HTMLInputElement | null>(null)
 const open = ref(false)
 const query = ref('')
-const draft = ref<QuestionType[]>([])
+const draft = shallowRef<T[]>([])
 
 const available = computed(() => props.options.filter((option) => option.count !== 0))
 const selected = computed(() => available.value.filter((option) => props.modelValue.includes(option.value)))

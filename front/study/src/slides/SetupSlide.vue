@@ -3,10 +3,10 @@ import { Play } from 'lucide-vue-next'
 import { computed } from 'vue'
 import QuestionTypePicker from '../components/QuestionTypePicker.vue'
 import { useReviewStore } from '../stores/review'
-import { PRACTICE_QUESTION_TYPES, type QuestionType, type ReviewMode } from '../types'
+import { PRACTICE_QUESTION_TYPES, type ParsedQuestion, type ReviewMode } from '../types'
 import { isVisualOnlyQuestion } from '../services/questions/visualQuestion'
 import { questionTypePickerOptions } from '../services/questions/typePickerOptions'
-import { filterQuestionPool } from '../services/quiz/session'
+import { filterQuestionPool, practiceSectionLabel } from '../services/quiz/session'
 
 const store = useReviewStore()
 
@@ -18,27 +18,52 @@ const reviewModeOptions: { label: string; description: string; value: ReviewMode
   { label: '只练错题', description: '只抽最近一次未完全正确的题', value: 'mistakes_only' },
 ]
 
+const groupBySource = computed(() => {
+  const bank = store.currentSet
+  return !!bank && /\.docx$/i.test(bank.sourceFile) && bank.questions.some((question) => question.sourceSection?.trim())
+})
+
+function isUnfilteredVisual(question: ParsedQuestion) {
+  return !groupBySource.value && isVisualOnlyQuestion(question)
+}
+
 const availableCount = computed(() => store.availableQuizQuestions.length)
-const visualAvailableCount = computed(() => store.availableQuizQuestions.filter((question) => isVisualOnlyQuestion(question)).length)
-const onlyVisualQuestions = computed(() => store.enabledQuestions.length > 0 && store.enabledQuestions.every((question) => isVisualOnlyQuestion(question)))
-const hasVisualQuestions = computed(() => visualAvailableCount.value > 0)
+const onlyVisualQuestions = computed(() => store.enabledQuestions.length > 0 && store.enabledQuestions.every(isUnfilteredVisual))
+const hasVisualQuestions = computed(() => store.availableQuizQuestions.some(isUnfilteredVisual))
 const maxCount = computed(() => Math.max(1, availableCount.value))
 const currentCount = computed(() => Math.min(store.quizConfig.count, maxCount.value))
 
 const activeModeDescription = computed(() => reviewModeOptions.find((mode) => mode.value === store.quizConfig.reviewMode)?.description ?? '')
 const typeCounts = computed(() => {
-  const counts: Partial<Record<QuestionType, number>> = {}
-  const config = { ...store.quizConfig, types: [...PRACTICE_QUESTION_TYPES] }
+  const counts = new Map<string, number>()
+  const config = { ...store.quizConfig, types: [...PRACTICE_QUESTION_TYPES], sourceSections: undefined }
   for (const question of filterQuestionPool(store.enabledQuestions, config, store.reviewStats)) {
-    if (!isVisualOnlyQuestion(question)) counts[question.type] = (counts[question.type] ?? 0) + 1
+    if (isUnfilteredVisual(question)) continue
+    const key = groupBySource.value ? practiceSectionLabel(question) : question.type
+    counts.set(key, (counts.get(key) ?? 0) + 1)
   }
   return counts
 })
-const typeOptions = computed(() => allTypeOptions.flatMap((option) => {
-  const count = typeCounts.value[option.value]
-  return count ? [{ ...option, count }] : []
-}))
-const selectedTypes = computed(() => store.quizConfig.types.filter((type) => typeCounts.value[type]))
+const typeOptions = computed(() => {
+  if (groupBySource.value) {
+    return [...typeCounts.value].map(([label, count]) => ({
+      value: label,
+      label,
+      group: '原文题型',
+      count,
+      keywords: allTypeOptions.find((option) => option.label === label)?.keywords,
+    }))
+  }
+  return allTypeOptions.flatMap((option) => {
+    const count = typeCounts.value.get(option.value)
+    return count ? [{ ...option, count }] : []
+  })
+})
+const selectedTypes = computed(() => {
+  if (!groupBySource.value) return store.quizConfig.types.filter((type) => typeCounts.value.has(type))
+  if (store.quizConfig.sourceSections) return store.quizConfig.sourceSections
+  return [...new Set(store.availableQuizQuestions.filter((question) => !isUnfilteredVisual(question)).map(practiceSectionLabel))]
+})
 const countPresets = computed(() => {
   const max = availableCount.value
   const presets = [10, 20, 50].filter((value) => value < max).map((value) => ({ label: String(value), value }))
@@ -61,9 +86,15 @@ function updateReviewMode(mode: ReviewMode) {
   store.setReviewMode(mode)
 }
 
-function updateTypes(types: QuestionType[]) {
-  const unavailable = store.quizConfig.types.filter((type) => !typeCounts.value[type])
-  store.setQuizTypes([...types, ...unavailable])
+function updateTypes(types: string[]) {
+  if (groupBySource.value) {
+    const unavailable = (store.quizConfig.sourceSections ?? []).filter((section) => !typeCounts.value.has(section))
+    store.setQuizSourceSections([...types, ...unavailable])
+    return
+  }
+  const unavailable = store.quizConfig.types.filter((type) => !typeCounts.value.has(type))
+  const selected = PRACTICE_QUESTION_TYPES.filter((type) => types.includes(type))
+  store.setQuizTypes([...selected, ...unavailable])
 }
 </script>
 

@@ -53,8 +53,8 @@ import { buildQuestionsFromImport, buildQuestionsFromOcrPages } from '../service
 import { importedAssetsToStudyAssets } from '../services/importers/ocrVisuals'
 import { questionFigureFields, questionFigureIds } from '../services/questions/questionFigureFields'
 import { restoreStoredDocxFigures } from '../services/importers/restoreStoredDocxFigures'
-import { restoreStoredDocxSections } from '../services/importers/restoreStoredDocxSections'
-import { applyDocxFigureSnapshot, applyDocxSectionSnapshot } from '../services/db/organizationSnapshot'
+import { restoreStoredDocxQuestions } from '../services/importers/restoreStoredDocxQuestions'
+import { applyDocxChoiceSnapshot, applyDocxFigureSnapshot, applyDocxSectionSnapshot } from '../services/db/organizationSnapshot'
 import { createManualVisualQuestion } from '../services/questions/manualVisualQuestion'
 import { canConfirmQuestionAnswer, canConfirmSuggestedAnswer, hasCompleteChoiceOptions, isPracticeQuestion, needsReadingPassage } from '../services/questions/questionTypes'
 import { isChoiceQuestion } from '../services/questions/visualQuestion'
@@ -477,7 +477,7 @@ export const useReviewStore = defineStore('review', {
         sourceFile: imported.sourceFile,
         ...(sourceAssetId ? { sourceAssetId } : {}),
         ...(isDocx && figureAssets.length ? { docxFigureRecovery: { addedQuestionIds: [] } } : {}),
-        ...(isDocx && questions.some((question) => question.sourceSection) ? { docxSectionsRecovered: true } : {}),
+        ...(isDocx && questions.some((question) => question.sourceSection) ? { docxSectionsRecovered: true, docxChoicesRecovered: true } : {}),
         ...(source?.aiReviewDisabled ? { aiReviewDisabled: true } : {}),
         ...(source?.organize ? { aiOrganization: { status: 'queued' as const, requestId: crypto.randomUUID() } } : {}),
         questions,
@@ -533,6 +533,7 @@ export const useReviewStore = defineStore('review', {
       this.hintUsage = {}
       this.unlockedIndex = 1
       this.loadedStudySetId = ''
+      if (this.currentSet?.id !== studySet.id) delete this.quizConfig.sourceSections
       this.currentSet = cloneStudySet(studySet)
       const activeSet = this.currentSet
       const questions = activeSet.questions.map((question) => restoreLegacyWriting(question, studySet.sourceFile))
@@ -556,11 +557,15 @@ export const useReviewStore = defineStore('review', {
         }
       }
       if (this.currentSet !== activeSet) return
-      if (activeSet.sourceAssetId && !activeSet.docxSectionsRecovered && /\.docx$/i.test(activeSet.sourceFile)) {
-        const saved = await restoreStoredDocxSections(activeSet).catch(() => undefined)
+      if (activeSet.sourceAssetId && /\.docx$/i.test(activeSet.sourceFile) &&
+        (!activeSet.docxSectionsRecovered || !activeSet.docxChoicesRecovered)) {
+        const saved = await restoreStoredDocxQuestions(activeSet).catch(() => undefined)
         if (saved) {
           this.recentSets = this.recentSets.map((set) => set.id === saved.id ? saved : set)
-          if (this.currentSet === activeSet) applyDocxSectionSnapshot(activeSet, saved)
+          if (this.currentSet === activeSet) {
+            applyDocxSectionSnapshot(activeSet, saved)
+            applyDocxChoiceSnapshot(activeSet, saved)
+          }
         }
       }
       if (this.currentSet !== activeSet) return
@@ -1035,6 +1040,12 @@ export const useReviewStore = defineStore('review', {
 
     setQuizTypes(types: QuestionType[]) {
       this.quizConfig.types = types
+      delete this.quizConfig.sourceSections
+      this.clampQuizCount()
+    },
+
+    setQuizSourceSections(sections: string[]) {
+      this.quizConfig.sourceSections = sections
       this.clampQuizCount()
     },
 
@@ -1055,7 +1066,13 @@ export const useReviewStore = defineStore('review', {
       const origin = this.currentSet.origin
       const questions = pool?.filter((question) => isPracticeQuestion(question, origin)) ?? this.enabledQuestions
       const config = pool
-        ? { ...this.quizConfig, count: questions.length, reviewMode: 'mistakes_first' as const, types: [...PRACTICE_QUESTION_TYPES] }
+        ? {
+            ...this.quizConfig,
+            count: questions.length,
+            reviewMode: 'mistakes_first' as const,
+            types: [...PRACTICE_QUESTION_TYPES],
+            sourceSections: undefined,
+          }
         : this.quizConfig
       const quizQuestions = buildQuizSession(questions, config, this.reviewStats)
       if (!quizQuestions.length) return

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ParsedQuestion, QuestionReviewStat, QuizConfig } from '../../types'
-import { buildQuizSession, countReviewQueue, filterQuestionPool } from './session'
+import { buildQuizSession, countReviewQueue, filterQuestionPool, practiceSectionLabel } from './session'
 
 const baseConfig: QuizConfig = {
   count: 3,
@@ -50,6 +50,26 @@ describe('review queue quiz session', () => {
     expect(countReviewQueue(ignoredQuestions, reviewStats)).toBe(1)
   })
 
+  it('filters Word questions by the original section without replacing their quiz type', () => {
+    const items: ParsedQuestion[] = [
+      { ...makeQuestion('choice', 'A'), sourceSection: '选择题' },
+      { ...makeQuestion('blank', '处理机'), type: 'blank', options: [], sourceSection: '填空题' },
+      { ...makeQuestion('short', '定义'), type: 'short', options: [], sourceSection: '简答题' },
+      { ...makeQuestion('calculation', '5'), type: 'calculation', options: [], sourceSection: '应用题' },
+      { ...makeQuestion('analysis', '过程说明'), type: 'short', options: [], sourceSection: '应用题' },
+    ]
+    expect([...new Set(items.map(practiceSectionLabel))]).toEqual(['选择题', '填空题', '简答题', '应用题'])
+
+    const config = { ...baseConfig, sourceSections: ['应用题'] }
+    expect(filterQuestionPool(items, config).map(({ id }) => id)).toEqual(['calculation', 'analysis'])
+    const session = buildQuizSession(items, config).map(({ id, type, sourceType }) => ({ id, type, sourceType }))
+    expect(session).toEqual(expect.arrayContaining([
+      { id: 'calculation', type: 'calculation', sourceType: 'calculation' },
+      { id: 'analysis', type: 'short', sourceType: 'short' },
+    ]))
+    expect(filterQuestionPool(items, { ...baseConfig, types: ['short'] }).map(({ id }) => id)).toEqual(['short', 'analysis'])
+  })
+
   it('keeps visual-only questions in the pool regardless of text type filters', () => {
     const visualQuestion: ParsedQuestion = {
       ...makeQuestion('q5', ''),
@@ -73,6 +93,10 @@ describe('review queue quiz session', () => {
     )
 
     expect(pool.map((question) => question.id)).toContain('q5')
+
+    const grouped = { ...baseConfig, sourceSections: ['图片题'] }
+    expect(filterQuestionPool([...questions, visualQuestion], grouped)).toEqual([visualQuestion])
+    expect(filterQuestionPool([...questions, visualQuestion], { ...grouped, sourceSections: ['选择题'] })).toEqual(questions)
   })
 })
 

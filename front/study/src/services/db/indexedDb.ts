@@ -4,7 +4,7 @@ import { isManualAssessment, summarizeScore } from '../grading/grader'
 import { applyResults, mistakeId } from '../mistakes/mistakeBook'
 import { restoreQuestionType } from '../questions/questionTypes'
 import { restoreLegacyWriting } from '../questions/legacyWriting'
-import { applyDocxFigureSnapshot, applyDocxSectionSnapshot, applyOrganizationExplanations, applyOrganizationSnapshot } from './organizationSnapshot'
+import { applyDocxChoiceSnapshot, applyDocxFigureSnapshot, applyDocxSectionSnapshot, applyOrganizationExplanations, applyOrganizationSnapshot } from './organizationSnapshot'
 
 const DEFERRED_BY_USER = '保留为待复习'
 
@@ -194,6 +194,7 @@ export async function saveStudySet(studySet: StudySet): Promise<void> {
   const next = cloneForDb(studySet)
   if (saved?.docxFigureRecovery && !next.docxFigureRecovery) applyDocxFigureSnapshot(next, saved)
   if (saved?.docxSectionsRecovered && !next.docxSectionsRecovered) applyDocxSectionSnapshot(next, saved)
+  if (saved?.docxChoicesRecovered && !next.docxChoicesRecovered) applyDocxChoiceSnapshot(next, saved)
   if (saved?.aiOrganization) {
     if (saved.aiOrganization.status === 'complete' &&
       (saved.aiOrganization.requestId !== studySet.aiOrganization?.requestId || studySet.aiOrganization?.status !== 'complete')) {
@@ -271,15 +272,16 @@ export async function updateDocxFigureLayout(
   }, assets, true)
 }
 
-export async function updateDocxQuestionSections(
+export async function updateDocxQuestionLayout(
   id: string,
   sourceAssetId: string,
   update: (set: StudySet) => void,
 ): Promise<StudySet | undefined> {
   return updateStudySetWithAssets(id, (set) => {
-    if (set.sourceAssetId !== sourceAssetId || set.docxSectionsRecovered) return false
+    if (set.sourceAssetId !== sourceAssetId || (set.docxSectionsRecovered && set.docxChoicesRecovered)) return false
     update(set)
     set.docxSectionsRecovered = true
+    set.docxChoicesRecovered = true
     return true
   }, [], true)
 }
