@@ -332,7 +332,12 @@ def _run(path: Path, config: dict[str, str], stopped: Event) -> list[dict]:
     return rows
 
 
-async def transcribe(path: Path, *, config: dict[str, str] | None = None) -> list[dict]:
+async def transcribe(
+    path: Path,
+    *,
+    config: dict[str, str] | None = None,
+    segments: list[tuple[float, float]] | None = None,
+) -> list[dict]:
     config = settings() if config is None else config
     async with _lock:
         stopped = Event()

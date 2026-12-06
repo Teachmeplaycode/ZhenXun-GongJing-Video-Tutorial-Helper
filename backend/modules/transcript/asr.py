@@ -138,7 +138,7 @@ def clean(raw: list[dict]) -> list[Segment]:
     return out
 
 
-def _run(path: Path, config: dict[str, str] | None = None, on_progress=None) -> list[Segment]:
+def _run(path: Path, config: dict[str, str] | None = None, on_progress=None, *, use_internal_vad: bool = True) -> list[Segment]:
     if config is None:
         config = settings()
     language = config.get("ASR_LANGUAGE", "zh")
@@ -149,7 +149,7 @@ def _run(path: Path, config: dict[str, str] | None = None, on_progress=None) -> 
         segments, _ = _cpu_model(name, threads).transcribe(
             str(path), language=None if language == "auto" else language,
             initial_prompt=ZH_PROMPT if language == "zh" else None,
-            condition_on_previous_text=False, vad_filter=True, beam_size=beam,
+            condition_on_previous_text=False, vad_filter=use_internal_vad, beam_size=beam,
         )
         raw: list[dict] = []
         for s in segments:
@@ -171,18 +171,51 @@ def _run(path: Path, config: dict[str, str] | None = None, on_progress=None) -> 
     return clean(result.get("segments") or [])
 
 
-async def _local_transcribe(path: Path, config: dict[str, str], backend: str, on_progress=None) -> list[Segment]:
+_BACKEND_MAX_SECONDS = {
+    "qwen-cloud": 180.0,
+    "groq": 180.0,
+    "paraformer": 180.0,
+    "qwen-local": 180.0,
+    "faster-whisper": 60.0,
+    "mlx": 60.0,
+}
+
+
+def _run_segments(path: Path, config: dict[str, str], spans, on_progress=None) -> list[Segment]:
+    from . import vad
+
+    all_segments: list[Segment] = []
+    part_path = path.with_suffix(".vad_part.wav")
+    try:
+        for span in spans:
+            frames = vad.slice_wav_file(path, span.start, span.end, part_path)
+            if frames <= 0:
+                continue
+            part_segs = _run(part_path, config, use_internal_vad=False)
+            for seg in part_segs:
+                all_segments.append(Segment(round(seg.start + span.start, 3), round(seg.end + span.start, 3), seg.text))
+            if on_progress is not None and all_segments:
+                on_progress(list(all_segments))
+    finally:
+        part_path.unlink(missing_ok=True)
+    return all_segments
+
+
+async def _local_transcribe(path: Path, config: dict[str, str], backend: str, on_progress=None, *, spans=None) -> list[Segment]:
     async with _lock:
         if backend == "qwen-local":
             from . import qwen_local
 
-            return clean(await qwen_local.transcribe(path, config=config))
+            seg_tuples = [(s.start, s.end) for s in spans] if spans else None
+            return clean(await qwen_local.transcribe(path, config=config, segments=seg_tuples))
         cfg = {**config, "ASR_BACKEND": backend}
+        if spans:
+            return await asyncio.to_thread(_run_segments, path, cfg, spans, on_progress)
         return await (asyncio.to_thread(_run, path, cfg) if on_progress is None
                       else asyncio.to_thread(_run, path, cfg, on_progress))
 
 
-async def _local_fallback(path: Path, config: dict[str, str], failed_backend: str, on_progress=None) -> list[Segment] | None:
+async def _local_fallback(path: Path, config: dict[str, str], failed_backend: str, on_progress=None, *, spans=None) -> list[Segment] | None:
     from modules import log
     from . import qwen_local, timing
 
@@ -194,22 +227,31 @@ async def _local_fallback(path: Path, config: dict[str, str], failed_backend: st
     else:
         return None
     log.event("asr.fallback", source=failed_backend, backend=backend)
-    result = await _local_transcribe(path, config, backend, on_progress)
+    result = await _local_transcribe(path, config, backend, on_progress, spans=spans)
     timing.note(asr_fallback=backend)
     return result
 
 
 async def transcribe(path: Path, *, on_progress=None) -> list[Segment]:
+    from . import vad
+
     config = settings()
     backend = backend_name(config)
+    max_seconds = _BACKEND_MAX_SECONDS.get(backend, 180.0)
+    vad_result = await asyncio.to_thread(vad.detect_speech, path, config=config, max_seconds=max_seconds)
+    if vad_result.available and not vad_result.spans:
+        return []
+    spans = vad_result.spans if vad_result.available else None
+    seg_tuples = [(s.start, s.end) for s in spans] if spans else None
+
     if backend == "qwen-cloud":
         from . import qwen_asr
 
         try:
-            return clean(await qwen_asr.transcribe(path, config=config))
+            return clean(await qwen_asr.transcribe(path, config=config, segments=seg_tuples))
         except CloudASRError as error:
             try:
-                local_result = await _local_fallback(path, config, backend, on_progress)
+                local_result = await _local_fallback(path, config, backend, on_progress, spans=spans)
             except Exception:
                 raise CloudASRError(f"{error}，本机回退识别也未完成") from None
             if local_result is None:
@@ -218,15 +260,15 @@ async def transcribe(path: Path, *, on_progress=None) -> list[Segment]:
     if backend == "groq":
         from . import groq_asr
 
-        return clean(await groq_asr.transcribe(path, config=config))
+        return clean(await groq_asr.transcribe(path, config=config, segments=seg_tuples))
     if backend == "paraformer":
         from . import paraformer
 
         try:  # a cloud call: no need to queue behind the lock
             return clean(await paraformer.transcribe(path, config=config))
         except Exception:  # noqa: BLE001 — a cloud failure can use an installed local backend
-            local_result = await _local_fallback(path, config, backend, on_progress)
+            local_result = await _local_fallback(path, config, backend, on_progress, spans=spans)
             if local_result is None:
                 raise
             return local_result
-    return await _local_transcribe(path, config, backend, on_progress)
+    return await _local_transcribe(path, config, backend, on_progress, spans=spans)

@@ -70,7 +70,13 @@ async def _recognize(client: httpx.AsyncClient, model: str, language: str, chunk
         raise CloudASRError("Groq 语音转写连接中断或返回无效结果，请重试") from None
 
 
-async def transcribe(path: Path, *, config: dict[str, str], transport: httpx.AsyncBaseTransport | None = None) -> list[dict]:
+async def transcribe(
+    path: Path,
+    *,
+    config: dict[str, str],
+    transport: httpx.AsyncBaseTransport | None = None,
+    segments: list[tuple[float, float]] | None = None,
+) -> list[dict]:
     api_key = key(config)
     if not api_key:
         raise CloudASRError(MISSING_KEY)
@@ -88,4 +94,4 @@ async def transcribe(path: Path, *, config: dict[str, str], transport: httpx.Asy
                 spend.asr(max(10, chunk.duration))
             return result
 
-        return await recognize_wav(path, recognize)
+        return await recognize_wav(path, recognize, segments=segments)

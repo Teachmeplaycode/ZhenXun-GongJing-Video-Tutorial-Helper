@@ -335,7 +335,13 @@ async def _request(client: httpx.AsyncClient, model: str, chunk: Chunk, body: di
     return sorted(segments, key=lambda segment: segment["start"]), invalid_rows
 
 
-async def transcribe(path: Path, *, config: dict[str, str], transport: httpx.AsyncBaseTransport | None = None) -> list[dict]:
+async def transcribe(
+    path: Path,
+    *,
+    config: dict[str, str],
+    transport: httpx.AsyncBaseTransport | None = None,
+    segments: list[tuple[float, float]] | None = None,
+) -> list[dict]:
     api_key = key(config)
     if not api_key:
         raise QwenASRError(MISSING_KEY)
@@ -359,7 +365,7 @@ async def transcribe(path: Path, *, config: dict[str, str], transport: httpx.Asy
             return segments
 
         try:
-            segments = await recognize_wav(path, recognize)
+            segments = await recognize_wav(path, recognize, segments=segments)
         except QwenASRError as exc:
             if exc.http_status is not None:
                 timing.note(qwen_http_status=exc.http_status, qwen_failed_chunk_offset_s=exc.chunk_offset)
