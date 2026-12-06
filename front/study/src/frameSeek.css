@@ -188,7 +188,7 @@
 
 :root[data-frameseek-quiz-settings] #app { visibility: hidden; }
 
-:root[data-frameseek-embedded][data-frameseek-quiz-settings] {
+:root[data-frameseek-embedded] .settings-backdrop {
   --quiz-ink: #191919;
   --quiz-on-ink: #fff;
   --quiz-edge: color-mix(in srgb, var(--quiz-ink) 70%, var(--ink));
@@ -213,13 +213,18 @@
   box-shadow: var(--shadow-lg);
 }
 
-:root[data-frameseek-quiz-settings] .settings-nav button[aria-current='page'] {
+:root[data-frameseek-embedded] .settings-nav button:is([aria-current='page'], :focus-visible) {
   color: var(--quiz-on-ink);
   background: var(--study-active);
   box-shadow: inset 0 0 0 1px var(--quiz-edge);
 }
 
-:root[data-frameseek-quiz-settings] .settings-nav button[aria-current='page'] .nav-dot.ok {
+:root[data-frameseek-embedded] .settings-nav button:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+:root[data-frameseek-embedded] .settings-nav button:is([aria-current='page'], :focus-visible, :hover) .nav-dot.ok {
   background: var(--quiz-on-ink);
 }
 

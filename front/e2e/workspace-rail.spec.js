@@ -50,6 +50,36 @@ test('fixed workspace navigation keeps chat and its contextual sidebar available
   await expect(lesson).toBeVisible()
 })
 
+test('rail navigation uses carbon black with white icons on hover, keyboard focus, and selection', async ({ page }) => {
+  await page.emulateMedia({ colorScheme: 'light' })
+  const rail = await openWorkspace(page)
+  const home = rail.getByRole('button', { name: '首页', exact: true })
+  const chat = rail.getByRole('button', { name: '对话', exact: true })
+  const chatIcon = chat.locator('.workspace-rail__glyph')
+  await expect(home).toHaveAttribute('aria-current', 'page')
+  await expect(chat).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+
+  await chat.hover()
+  await expect(chat).toHaveCSS('background-color', 'rgb(25, 25, 25)')
+  await expect(chatIcon).toHaveCSS('color', 'rgb(255, 255, 255)')
+  await page.mouse.move(120, 24)
+  await expect(chat).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+
+  await home.focus()
+  await page.keyboard.press('Tab')
+  await expect(chat.and(page.locator(':focus-visible'))).toBeFocused()
+  await expect(chat).toHaveCSS('background-color', 'rgb(25, 25, 25)')
+  await expect(chatIcon).toHaveCSS('color', 'rgb(255, 255, 255)')
+
+  await page.keyboard.press('Enter')
+  await expect(chat).toHaveAttribute('aria-current', 'page')
+  await chat.blur()
+  await expect(chat).toHaveCSS('background-color', 'rgb(25, 25, 25)')
+  await expect(chatIcon).toHaveCSS('color', 'rgb(255, 255, 255)')
+  await expect(page.getByRole('heading', { name: '多元函数课' })).toBeVisible()
+  await page.screenshot({ path: test.info().outputPath('workspace-rail-carbon.png'), animations: 'disabled' })
+})
+
 test('chat opens an empty workspace with a way to start when there is no recent session', async ({ page }) => {
   const mock = new MockApi(page)
   await mock.install()

@@ -2,9 +2,9 @@
   --workspace-rail-width: 74px;
   --workspace-rail-bottom: 0px;
   --workspace-rail-surface: var(--bg-canvas);
-  --workspace-rail-ink: var(--text-primary);
   --workspace-rail-muted: var(--text-secondary);
-  --workspace-rail-hover: color-mix(in srgb, var(--workspace-rail-ink) 6%, var(--workspace-rail-surface));
+  --workspace-rail-active: #191919;
+  --workspace-rail-on-active: #fff;
   min-width: 0;
   height: 100%;
   padding-inline-start: var(--workspace-rail-width);
@@ -41,26 +41,20 @@
   color: var(--workspace-rail-muted);
   background: transparent;
   border: 1px solid transparent;
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-lg);
   cursor: pointer;
   transition: color var(--dur-micro) var(--ease-enter), background-color var(--dur-micro) var(--ease-enter);
 }
 
-.workspace-rail__button:hover,
-.workspace-rail__button:focus-visible {
-  color: var(--workspace-rail-ink);
-  background: var(--workspace-rail-hover);
+.workspace-rail__button:is(:hover, :focus-visible, [aria-current='page']) {
+  color: var(--workspace-rail-on-active);
+  background: var(--workspace-rail-active);
+  border-color: color-mix(in srgb, var(--workspace-rail-active) 68%, var(--text-primary));
 }
 
 .workspace-rail__button:focus-visible {
   outline: 2px solid var(--border-focus);
-  outline-offset: -2px;
-}
-
-.workspace-rail__button[aria-current='page'] {
-  color: var(--workspace-rail-ink);
-  background: color-mix(in srgb, var(--accent-active) 19%, var(--workspace-rail-surface));
-  border-color: color-mix(in srgb, var(--accent-active-dim) 43%, transparent);
+  outline-offset: 2px;
 }
 
 .workspace-rail__glyph {

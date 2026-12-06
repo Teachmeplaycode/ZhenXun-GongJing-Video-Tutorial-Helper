@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Check, Cloud, Code2, Cpu, KeyRound, ListChecks, Loader2, MonitorCog, NotebookPen, RefreshCw, X } from 'lucide-vue-next'
+import { Check, Cloud, Code2, Cpu, ExternalLink, KeyRound, ListChecks, Loader2, MonitorCog, NotebookPen, RefreshCw, X } from 'lucide-vue-next'
 import { useReviewStore } from '../stores/review'
 import { aiRequest } from '../services/importers/aiImporter'
 import type { AiSettings, ApiTestResult, JudgeEnvironment, OllamaStatus } from '../types'
 import { buildJudgeEnvironment, fetchJudgeEnvironment } from '../services/judge/codeReview'
 import type { QuizNavStyle } from '../services/db/uiPrefs'
 import type { SettingsTab } from '../stores/reviewState'
-import { formatModelSize, isManagedOllamaUrl, LOCAL_OLLAMA_URL } from '../services/models/localModels'
+import { formatModelSize, isManagedOllamaUrl, LOCAL_OLLAMA_URL, ollamaModelPage, OLLAMA_LIBRARY_URL } from '../services/models/localModels'
 import type { ModelRecommendation, ModelRoleId } from '../services/models/localModels'
 import type { QuizPreferences, QuizSettings } from '../frameSeekBridge'
 import LocalModelSetup from './LocalModelSetup.vue'
@@ -20,6 +20,7 @@ const emit = defineEmits<{
   'settings-saved': []
 }>()
 const store = useReviewStore()
+const embedded = window.parent !== window
 
 type Preset = { id: string; label: string; provider: AiSettings['provider']; baseUrl: string; model?: string }
 const presets: Preset[] = [
@@ -119,6 +120,11 @@ const activePreset = computed(() => presets.find((preset) => preset.baseUrl === 
 const dirty = computed(() => Boolean(apiKey.value.trim()) || JSON.stringify(draft.value) !== JSON.stringify(saved.value))
 const ollama = computed(() => ollamaCheck.value?.url === draft.value?.ollamaUrl ? ollamaCheck.value?.status ?? null : null)
 const installed = computed(() => new Set((ollama.value?.models ?? []).map((model) => model.name)))
+const installedModels = computed(() => (ollama.value?.models ?? []).map((model) => ({
+  ...model,
+  uses: usedBy(model.name),
+  source: embedded ? ollamaModelPage(model.name, modelCatalog.value) : null,
+})))
 const shouldCheckOllama = computed(() => {
   const settings = draft.value
   if (!settings) return false
@@ -437,7 +443,12 @@ onBeforeUnmount(() => {
           <template v-else-if="store.settingsTab === 'ollama'">
             <header class="settings-head">
               <h3>本地 Ollama</h3>
-              <p class="muted">在这里安装环境、下载模型，并把已下载的模型分配给需要的功能。</p>
+              <p v-if="embedded" class="muted">安装或连接 Ollama，查看模型的下载来源。</p>
+              <p v-else class="muted">在这里安装环境、下载模型，并把已下载的模型分配给需要的功能。</p>
+              <a v-if="embedded" :href="OLLAMA_LIBRARY_URL" target="_blank" rel="noopener noreferrer"
+                class="btn-outline btn-sm ollama-source-link ollama-library-link">
+                浏览 Ollama 模型库 <ExternalLink :size="14" aria-hidden="true" />
+              </a>
             </header>
 
             <LocalModelSetup
@@ -449,18 +460,23 @@ onBeforeUnmount(() => {
               @use-local-address="useLocalAddress"
             >
               <template #installed>
-                <section v-if="ollama?.available && ollama.models.length" class="installed-models" aria-labelledby="installed-model-title">
+                <section v-if="ollama?.available && installedModels.length" class="installed-models" aria-labelledby="installed-model-title">
                   <h4 id="installed-model-title">已下载的模型</h4>
                   <ul>
-                    <li v-for="model in ollama.models" :key="model.name" class="installed-model">
+                    <li v-for="model in installedModels" :key="model.name" class="installed-model">
                       <div>
                         <strong><code>{{ model.name }}</code></strong>
                         <p class="muted small">{{ [model.parameterSize, formatModelSize(model.size)].filter(Boolean).join(' · ') }}</p>
-                        <div v-if="usedBy(model.name).length" class="chips">
-                          <span v-for="use in usedBy(model.name)" :key="use" class="chip chip--static">{{ use }}</span>
+                        <div v-if="model.uses.length" class="chips">
+                          <span v-for="use in model.uses" :key="use" class="chip chip--static">{{ use }}</span>
                         </div>
                       </div>
-                      <select :aria-label="`给 ${model.name} 分配用途`" @change="assignModel(model.name, $event)">
+                      <a v-if="embedded" :href="model.source || OLLAMA_LIBRARY_URL" target="_blank" rel="noopener noreferrer"
+                        :aria-label="model.source ? `查看 ${model.name} 的 Ollama 模型页` : `前往 Ollama 模型库查找 ${model.name} 的来源`"
+                        class="btn-outline btn-sm ollama-source-link">
+                        {{ model.source ? '下载来源' : '查找来源' }} <ExternalLink :size="14" aria-hidden="true" />
+                      </a>
+                      <select v-else :aria-label="`给 ${model.name} 分配用途`" @change="assignModel(model.name, $event)">
                         <option value="">分配用途</option>
                         <option v-for="role in rolesFor(model.name)" :key="role.source" :value="role.source">{{ role.label }}</option>
                       </select>
@@ -739,6 +755,24 @@ onBeforeUnmount(() => {
   max-width: 100%;
   font-size: 12px;
 }
+
+.ollama-source-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.ollama-library-link { margin-top: 10px; }
+
+.ollama-source-link:is(:hover, :focus-visible) {
+  color: #fff;
+  background: #191919;
+  border-color: #191919;
+}
+
+.ollama-source-link:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
 
 @media (min-width: 721px) {
   .usage-config {

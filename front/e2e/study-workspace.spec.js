@@ -315,6 +315,69 @@ test('study controls use the same black hover and white icons in the dark theme'
   await page.screenshot({ path: test.info().outputPath('question-settings-dark.png'), animations: 'disabled' })
 })
 
+test('Ollama settings has carbon selection and links to the sources of installed models', async ({ page }) => {
+  await page.emulateMedia({ colorScheme: 'dark' })
+  const mock = new MockApi(page)
+  await mock.install()
+  await captureQuestions(page)
+  await page.route('**/api/study/recall/api/ai/ollama?*', (route) => route.fulfill({ json: {
+    available: true, url: 'http://127.0.0.1:11434', version: '0.20.0', models: [
+      { name: 'qwen3.5:9b', size: 6_000_000_000, parameterSize: '9B', family: 'qwen' },
+      { name: 'alibayram/medgemma:4b', size: 3_000_000_000, parameterSize: '4B', family: 'gemma' },
+      { name: 'private-local:test', size: 1_000_000_000, parameterSize: '1B', family: 'custom' },
+    ],
+  } }))
+  await page.route('**/api/study/recall/api/local-models/status', (route) => route.fulfill({ json: {
+    installed: true, running: true, setupSupported: true, setupHint: '', job: null,
+    machine: { platform: 'macos', arch: 'arm64', memoryBytes: 24 * 1024 ** 3, freeDiskBytes: 60_000_000_000, profile: 'balanced' },
+    recommendations: [{
+      model: 'qwen3.5:9b', label: 'Qwen 3.5', sizeBytes: 6_000_000_000, minMemoryBytes: 8 * 1024 ** 3,
+      roles: ['generator'], recommendedFor: ['generator'], fits: true,
+    }],
+  } }))
+  await page.goto('/')
+  const { study, embed } = await openPractice(page)
+  const dialog = await openQuestionSettings(study, embed)
+  await expect(embed.locator('html')).toHaveAttribute('data-frameseek-theme', 'dark')
+
+  const ollamaChoice = dialog.getByRole('radio', { name: '本地 Ollama', exact: true })
+  const ollamaChoiceCard = dialog.locator('.study-quiz-settings__model', { hasText: '本地 Ollama' })
+  await ollamaChoice.check()
+  await page.mouse.move(0, 0)
+  await expect(ollamaChoiceCard).toHaveCSS('background-color', 'rgb(25, 25, 25)')
+  await expect(ollamaChoiceCard).toHaveCSS('color', 'rgb(255, 255, 255)')
+
+  const settingsNav = dialog.getByRole('navigation', { name: '设置分类' })
+  const cloudTab = settingsNav.getByRole('button', { name: '云端 API', exact: true })
+  const ollamaTab = settingsNav.getByRole('button', { name: '本地 Ollama', exact: true })
+  await cloudTab.focus()
+  await page.keyboard.press('Tab')
+  await expect(ollamaTab).toBeFocused()
+  expect(await ollamaTab.evaluate((button) => button.matches(':focus-visible'))).toBe(true)
+  await expect(ollamaTab).toHaveCSS('background-color', 'rgb(25, 25, 25)')
+  await expect(ollamaTab.locator('svg')).toHaveCSS('color', 'rgb(255, 255, 255)')
+  await page.keyboard.press('Enter')
+  await expect(ollamaTab).toHaveAttribute('aria-current', 'page')
+  await ollamaTab.blur()
+  await expect(ollamaTab).toHaveCSS('background-color', 'rgb(25, 25, 25)')
+  await expect(ollamaTab.locator('svg')).toHaveCSS('color', 'rgb(255, 255, 255)')
+
+  const library = dialog.getByRole('link', { name: '浏览 Ollama 模型库', exact: true })
+  await expect(library).toBeVisible()
+  await expect(library).toHaveAttribute('href', 'https://ollama.com/search')
+  const installed = dialog.getByRole('region', { name: '已下载的模型' })
+  await expect(installed.getByRole('listitem')).toHaveCount(3)
+  await expect(installed.getByRole('combobox')).toHaveCount(0)
+  await expect(installed.getByRole('link', { name: '查看 qwen3.5:9b 的 Ollama 模型页' }))
+    .toHaveAttribute('href', 'https://ollama.com/library/qwen3.5:9b')
+  await expect(installed.getByRole('link', { name: '查看 alibayram/medgemma:4b 的 Ollama 模型页' }))
+    .toHaveAttribute('href', 'https://ollama.com/alibayram/medgemma')
+  await expect(installed.getByRole('link', { name: '前往 Ollama 模型库查找 private-local:test 的来源' }))
+    .toHaveAttribute('href', 'https://ollama.com/search')
+  await installed.scrollIntoViewIfNeeded()
+  await page.screenshot({ path: test.info().outputPath('ollama-model-sources.png'), animations: 'disabled' })
+})
+
 test('a pasted video is parsed and used without leaving the study conversation', async ({ page }) => {
   const mock = new MockApi(page)
   await mock.install()
