@@ -37,6 +37,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from .. import concurrency
 from ..settings import settings
 from . import post_text, xhs_comments
 from .base import CommentPage, ResolveError, ResolvedVideo, Resolver, Stream
@@ -235,14 +236,15 @@ class AlcedoResolver(Resolver):
         binary = find_binary()
         if not binary:
             raise ResolveError("unsupported_platform", "暂不支持这个链接（没有安装 alcedo）")
-        proc = await asyncio.create_subprocess_exec(binary, "--json", url, env=child_env(),
-                                                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-        try:
-            out, err = await asyncio.wait_for(proc.communicate(), TIMEOUT)
-        except asyncio.TimeoutError:
-            proc.kill()
-            await proc.wait()
-            raise ResolveError("timeout", "解析超时，稍后再试", retryable=True) from None
+        async with concurrency.alcedo_slot():
+            proc = await asyncio.create_subprocess_exec(binary, "--json", url, env=child_env(),
+                                                        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            try:
+                out, err = await asyncio.wait_for(proc.communicate(), TIMEOUT)
+            except asyncio.TimeoutError:
+                proc.kill()
+                await proc.wait()
+                raise ResolveError("timeout", "解析超时，稍后再试", retryable=True) from None
         if proc.returncode == 0:
             try:
                 return json.loads(out)

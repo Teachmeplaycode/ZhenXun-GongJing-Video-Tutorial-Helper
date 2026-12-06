@@ -94,16 +94,22 @@ async def run_transcript(job: FrameJob, *, read: ReadAudio = read_audio, transcr
         result = None
         with timing.stage("read"):
             for attempt in range(2):
+                generation = getattr(job, "_generation", 0)
                 for stream in job.video.audio_streams:
                     result = await read(stream, wav, timeout)
                     if result.ok or result.kind != "forbidden":
                         break
                 if result.ok or result.kind != "forbidden" or attempt:
                     break
-                # Every address refused (expired): re-acquire them once.
+                # Every address refused (expired): re-acquire them once via the job's shared refresh lock.
                 try:
-                    fresh = await job.resolver.refresh(job.video)
-                    job.video.audio_streams = fresh.audio_streams
+                    if hasattr(job, "refresh_streams"):
+                        refreshed = await job.refresh_streams(generation)
+                        if not refreshed:
+                            return finish("failed", "音轨地址无法访问")
+                    else:
+                        fresh = await job.resolver.refresh(job.video)
+                        job.video.audio_streams = fresh.audio_streams
                 except ResolveError as exc:
                     return finish("failed", f"音轨地址获取失败：{exc.message}")
         if result is not None and result.ok:

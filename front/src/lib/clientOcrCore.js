@@ -12,6 +12,11 @@ const delay = (ms, signal) => new Promise((resolve, reject) => {
   const timer = setTimeout(() => { signal?.removeEventListener('abort', stop); resolve() }, ms)
   signal?.addEventListener('abort', stop, { once: true })
 })
+const withCrossTabOcrLock = (signal, fn) => {
+  const locks = globalThis.navigator?.locks
+  if (!locks?.request) return fn()
+  return locks.request('zhenxun-client-ocr-worker', signal ? { signal } : {}, () => fn())
+}
 
 export class OcrWorkerPool {
   constructor(factory, { idleMs = 30_000 } = {}) {
@@ -168,7 +173,7 @@ export function createClientOcrManager({ workerFactory, apiBase = '', assetBase,
             const response = await fetcher(frameUrl, { signal: leaseSignal, credentials: 'same-origin' })
             if (!response.ok) { const error = new Error('识别画面读取失败'); error.status = response.status; throw error }
             const buffer = await response.arrayBuffer()
-            const output = await pool.run('detect', { buffer, base: assetBase }, leaseSignal, workerTimeout)
+            const output = await withCrossTabOcrLock(leaseSignal, () => pool.run('detect', { buffer, base: assetBase }, leaseSignal, workerTimeout))
             elapsed += output.elapsed || 0
             results.push({ id: frame.id, lines: output.result })
           }

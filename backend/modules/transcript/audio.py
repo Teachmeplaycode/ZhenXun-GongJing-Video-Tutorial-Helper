@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import asyncio
 import os
+import uuid
 import wave
 from pathlib import Path
 
+from ..concurrency import ffmpeg_threads, scan_slot
 from ..frames import resume
 from ..frames.grabber import GrabResult, classify
 from ..video_source import Stream
@@ -72,8 +74,8 @@ def pad_silence(into: Path, seconds: float) -> None:
 
 async def _ffmpeg(stream: Stream, offset: float, out: Path, timeout: float) -> tuple[int | None, str]:
     """(exit code, stderr) of one read from `offset`; exit code None on timeout."""
-    args = ["ffmpeg", "-nostdin", "-hide_banner", *resume.LOG_ARGS, "-y", *resume.seek_args(stream, offset),
-            "-vn", "-ac", "1", "-ar", str(RATE), "-c:a", "pcm_s16le", str(out)]
+    args = ["ffmpeg", "-nostdin", "-hide_banner", *resume.LOG_ARGS, "-y", "-threads", str(ffmpeg_threads()),
+            *resume.seek_args(stream, offset), "-vn", "-ac", "1", "-ar", str(RATE), "-c:a", "pcm_s16le", str(out)]
     proc = await asyncio.create_subprocess_exec(*args, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
     try:
         _, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
@@ -85,11 +87,13 @@ async def _ffmpeg(stream: Stream, offset: float, out: Path, timeout: float) -> t
 
 
 async def read_audio(stream: Stream, out: Path, timeout: float) -> GrabResult:
-    tmp = out.with_suffix(".part.wav")
-    piece = out.with_suffix(".piece.wav")
+    tag = uuid.uuid4().hex[:8]
+    tmp = out.with_name(f"{out.stem}.{tag}.part.wav")
+    piece = out.with_name(f"{out.stem}.{tag}.piece.wav")
     try:
         try:
-            code, text = await _ffmpeg(stream, 0.0, tmp, timeout)
+            async with scan_slot():
+                code, text = await _ffmpeg(stream, 0.0, tmp, timeout)
         except FileNotFoundError:
             return GrabResult(False, "error", "未安装 ffmpeg")
         if code is None:
@@ -102,7 +106,8 @@ async def read_audio(stream: Stream, out: Path, timeout: float) -> GrabResult:
         for _ in range(resume.MAX_RESUMES):
             if not resume.short(covered, duration):
                 break
-            code, _ = await _ffmpeg(stream, covered, piece, timeout)
+            async with scan_slot():
+                code, _ = await _ffmpeg(stream, covered, piece, timeout)
             got = wav_seconds(piece) if code == 0 and piece.is_file() else 0.0
             if got < 1:
                 jump = await stalls.next(covered)

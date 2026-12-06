@@ -31,6 +31,7 @@ import os
 import re
 import secrets
 import sqlite3
+import threading
 import time
 from collections import defaultdict, deque
 from pathlib import Path
@@ -160,8 +161,12 @@ def provider_keys(provider: str) -> tuple[str, str] | None:
 class Users:
     def __init__(self, path: Path):
         path.parent.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(path, check_same_thread=False)
+        self._lock = threading.RLock()
+        self.db = sqlite3.connect(path, check_same_thread=False, timeout=5.0)
         self.db.row_factory = sqlite3.Row
+        self.db.execute("PRAGMA journal_mode = WAL")
+        self.db.execute("PRAGMA synchronous = NORMAL")
+        self.db.execute("PRAGMA busy_timeout = 5000")
         self.db.executescript(SCHEMA)
         have = {row["name"] for row in self.db.execute("PRAGMA table_info(users)")}
         for column, kind in COLUMNS.items():
@@ -170,20 +175,23 @@ class Users:
 
     def create(self, name: str, password: str = "", plan: str = "", **ids) -> int:
         plan = "owner" if name.lower() in owners() else (plan or "free")
-        with self.db:
+        with self._lock, self.db:
             return self.db.execute(
                 "INSERT INTO users (name, password, created, plan, github_id, google_id) VALUES (?, ?, ?, ?, ?, ?)",
                 (name, hash_password(password) if password else "", time.time(), plan,
                  ids.get("github_id"), ids.get("google_id"))).lastrowid
 
     def find(self, name: str) -> sqlite3.Row | None:
-        return self.db.execute("SELECT * FROM users WHERE name = ?", (name,)).fetchone()
+        with self._lock:
+            return self.db.execute("SELECT * FROM users WHERE name = ?", (name,)).fetchone()
 
     def get(self, user_id: int) -> sqlite3.Row | None:
-        return self.db.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+        with self._lock:
+            return self.db.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
 
     def by_provider(self, provider: str, external_id: str) -> sqlite3.Row | None:
-        return self.db.execute(f"SELECT * FROM users WHERE {provider}_id = ?", (external_id,)).fetchone()
+        with self._lock:
+            return self.db.execute(f"SELECT * FROM users WHERE {provider}_id = ?", (external_id,)).fetchone()
 
     def free_name(self, wanted: str) -> str:
         base = re.sub(r"[^\w一-鿿-]", "", wanted)[:16] or "user"
@@ -198,10 +206,11 @@ class Users:
         return "owner" if row["name"].lower() in owners() else row["plan"]
 
     def logins(self, user_id: int) -> dict[str, str]:
-        return {r["name"]: r["value"] for r in self.db.execute("SELECT name, value FROM platform_logins WHERE user_id = ?", (user_id,))}
+        with self._lock:
+            return {r["name"]: r["value"] for r in self.db.execute("SELECT name, value FROM platform_logins WHERE user_id = ?", (user_id,))}
 
     def keep_logins(self, user_id: int, values: dict[str, str | None]) -> None:
-        with self.db:
+        with self._lock, self.db:
             for name, value in values.items():
                 if value is None:
                     self.db.execute("DELETE FROM platform_logins WHERE user_id = ? AND name = ?", (user_id, name))
@@ -211,14 +220,28 @@ class Users:
                                     (user_id, name, value, time.time()))
 
     def used(self, user_id: int, kind: str) -> int:
-        row = self.db.execute("SELECT count FROM usage WHERE user_id = ? AND day = ? AND kind = ?",
-                              (user_id, today(), kind)).fetchone()
+        with self._lock:
+            row = self.db.execute("SELECT count FROM usage WHERE user_id = ? AND day = ? AND kind = ?",
+                                  (user_id, today(), kind)).fetchone()
         return row[0] if row else 0
 
     def add(self, user_id: int, kind: str) -> None:
-        with self.db:
+        with self._lock, self.db:
             self.db.execute("INSERT INTO usage (user_id, day, kind, count) VALUES (?, ?, ?, 1) "
                             "ON CONFLICT (user_id, day, kind) DO UPDATE SET count = count + 1", (user_id, today(), kind))
+
+    def try_consume(self, user_id: int, kind: str, limit: int | None) -> bool:
+        """Atomically check daily allowance and increment usage under lock."""
+        day = today()
+        with self._lock, self.db:
+            row = self.db.execute("SELECT count FROM usage WHERE user_id = ? AND day = ? AND kind = ?",
+                                  (user_id, day, kind)).fetchone()
+            current = row[0] if row else 0
+            if limit is not None and current >= limit:
+                return False
+            self.db.execute("INSERT INTO usage (user_id, day, kind, count) VALUES (?, ?, ?, 1) "
+                            "ON CONFLICT (user_id, day, kind) DO UPDATE SET count = count + 1", (user_id, day, kind))
+            return True
 
 
 class Limiter:
@@ -326,13 +349,15 @@ class Members:
         if row is None:
             raise HTTPException(401, detail={"code": "login_required", "message": "登录后才能导入视频和提问"})
         quota = self.quota(row)[kind]
-        if quota["limit"] is not None and quota["used"] >= quota["limit"]:
-            raise HTTPException(429, detail={"code": "quota_exceeded",
-                                             "message": f"今天的{KINDS[kind]}次数（{quota['limit']} 次）已用完，明天 0 点（北京时间）恢复"})
         if self.users.plan(row) != "owner":  # the site's daily spend cap; owners can still demo
             spend.check()
         if count:
-            self.users.add(row["id"], kind)
+            if not self.users.try_consume(row["id"], kind, quota["limit"]):
+                raise HTTPException(429, detail={"code": "quota_exceeded",
+                                                 "message": f"今天的{KINDS[kind]}次数（{quota['limit']} 次）已用完，明天 0 点（北京时间）恢复"})
+        elif quota["limit"] is not None and quota["used"] >= quota["limit"]:
+            raise HTTPException(429, detail={"code": "quota_exceeded",
+                                             "message": f"今天的{KINDS[kind]}次数（{quota['limit']} 次）已用完，明天 0 点（北京时间）恢复"})
 
     # ---- password accounts ----------------------------------------------------------------
     def _cookie(self, response, request: Request, name: str, value: str, max_age: int = visitors.MAX_AGE) -> None:

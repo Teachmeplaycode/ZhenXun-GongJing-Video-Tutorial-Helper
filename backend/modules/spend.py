@@ -15,6 +15,7 @@ desktop app spends nothing against a cap.
 """
 from __future__ import annotations
 
+from contextlib import closing
 import math
 import sqlite3
 import threading
@@ -63,7 +64,9 @@ def today() -> str:
 def _db() -> sqlite3.Connection:
     path = _path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    db = sqlite3.connect(path)
+    db = sqlite3.connect(path, timeout=5.0)
+    db.execute("PRAGMA journal_mode = WAL")
+    db.execute("PRAGMA busy_timeout = 5000")
     db.execute("CREATE TABLE IF NOT EXISTS spend (day TEXT, kind TEXT, yuan REAL, units REAL, n INTEGER, PRIMARY KEY (day, kind))")
     return db
 
@@ -72,9 +75,10 @@ def record(kind: str, yuan: float, units: float = 0) -> None:
     """Add a cost (and its units: tokens, seconds) to today's total for `kind`."""
     if not _on() or yuan <= 0:
         return
-    with _lock, _db() as db:
-        db.execute("INSERT INTO spend VALUES (?, ?, ?, ?, 1) ON CONFLICT (day, kind) DO UPDATE SET "
-                   "yuan = yuan + excluded.yuan, units = units + excluded.units, n = n + 1", (today(), kind, yuan, units))
+    with _lock, closing(_db()) as db:
+        with db:
+            db.execute("INSERT INTO spend VALUES (?, ?, ?, ?, 1) ON CONFLICT (day, kind) DO UPDATE SET "
+                       "yuan = yuan + excluded.yuan, units = units + excluded.units, n = n + 1", (today(), kind, yuan, units))
 
 
 def llm(prompt: int | None, cached: int | None, completion: int | None, *, deepseek: bool = True, vision: bool = False) -> None:
@@ -96,7 +100,7 @@ def total(day: str | None = None) -> dict:
     """{yuan, by kind: {yuan, units, calls}} for a day (today by default)."""
     if not _on():
         return {"yuan": 0.0, "kinds": {}}
-    with _lock, _db() as db:
+    with _lock, closing(_db()) as db:
         rows = db.execute("SELECT kind, yuan, units, n FROM spend WHERE day = ?", (day or today(),)).fetchall()
     kinds = {k: {"yuan": round(y, 4), "units": u, "calls": n} for k, y, u, n in rows}
     return {"yuan": round(sum(r[1] for r in rows), 4), "kinds": kinds}

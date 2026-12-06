@@ -50,8 +50,8 @@ def key(config: dict[str, str] | None = None) -> str:
 
 def squeeze(wav: Path, out: Path) -> Path:
     """Mono 16 kHz Opus at 24 kb/s: a 10-minute video is under 2 MB to upload."""
-    subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-i", str(wav), "-ac", "1", "-ar", "16000",
-                    "-c:a", "libopus", "-b:a", "24k", str(out)], check=True, timeout=300)
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-threads", "1", "-i", str(wav), "-ac", "1", "-ar", "16000",
+                    "-c:a", "libopus", "-b:a", "24k", "-threads", "1", str(out)], check=True, timeout=300)
     return out
 
 
@@ -217,8 +217,14 @@ async def transcribe(
         folder = Path(tmp)
         parts = await asyncio.to_thread(pieces, wav, folder)
         timing.note(parts=len(parts))
+        encode_sem = asyncio.Semaphore(2)
+
+        async def _squeeze_one(src: Path) -> Path:
+            async with encode_sem:
+                return await asyncio.to_thread(squeeze, src, folder / f"{src.stem}.opus")
+
         with timing.stage("squeeze"):
-            small = await asyncio.gather(*(asyncio.to_thread(squeeze, p, folder / f"{p.stem}.opus") for _, p in parts))
+            small = await asyncio.gather(*(_squeeze_one(p) for _, p in parts))
         async with httpx.AsyncClient(base_url=base_url, timeout=60,
                                      headers={"Authorization": f"Bearer {api_key}"}) as client, \
                 httpx.AsyncClient(timeout=300) as plain:

@@ -24,7 +24,7 @@ from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request,
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
-from modules import accounts, archive, backup, blender, environment, readiness, clip, compare, compare_check, log, members, playback, recipe, recipe_revise, recipe_script, spend, steps, steps_pipeline, steps_review, stuck, visitors
+from modules import accounts, archive, backup, blender, concurrency, environment, readiness, clip, compare, compare_check, log, members, playback, recipe, recipe_revise, recipe_script, spend, steps, steps_pipeline, steps_review, stuck, visitors
 from modules.blender import check as blender_check
 from modules.chapters.router import ChapterService
 from modules.study.chat_quiz import quiz_path, run_chat_quiz
@@ -199,7 +199,8 @@ async def on_unexpected(request: Request, exc: Exception):
 def prune(force: bool = False) -> None:
     """Unload idle jobs from memory; on startup also delete frame folders no session owns."""
     now = time.time()
-    for job_id in [j for j, job in jobs.items() if now - job.created > JOB_TTL and j not in media_retrying and not busy(job)]:
+    active_bg = steps_building | reviewing | stuck_building | set(getattr(chapter_service, "running", ())) | set(answering_sessions.values())
+    for job_id in [j for j, job in jobs.items() if now - job.created > JOB_TTL and j not in media_retrying and j not in active_bg and not busy(job)]:
         jobs.pop(job_id)
     if force and DATA_DIR.exists():
         saved = store.ids()
@@ -224,7 +225,8 @@ async def sample(job: FrameJob, indexes: list[int] | None = None) -> None:
     """Run sampling and save the frame states to the session, also when cut off."""
     timer = log.Timer()
     try:
-        await job.run(indexes)
+        async with concurrency.account_import_slot(getattr(job, "import_owner", ""), job):
+            await job.run(indexes)
     except Exception as exc:
         log.error("link.frames", exc, job_id=job.id)
         raise
@@ -268,7 +270,8 @@ async def sample_with_shots(job: FrameJob, cap: int = MAX_FRAMES) -> None:
 async def transcribe(job: FrameJob) -> None:
     timer = log.Timer()
     try:
-        await run_transcript(job)
+        async with concurrency.account_import_slot(getattr(job, "import_owner", ""), job):
+            await run_transcript(job)
     except Exception as exc:
         log.error("transcript", exc, job_id=job.id)
         raise
@@ -322,9 +325,11 @@ async def read_screen(job: FrameJob) -> None:
     try:
         mode = sampling.saved(job.video).get("ocr_mode", "server")
         if mode in {"hybrid", "local"}:
-            await run_screentext(job, server_gate=lambda: ocr_recognition_slot(job))
+            async with concurrency.account_import_slot(getattr(job, "import_owner", ""), job):
+                await run_screentext(job, server_gate=lambda: ocr_recognition_slot(job))
         else:
-            # Legacy imports retain their established queue and retry behavior.
+            # Legacy imports retain their established queue and retry behavior;
+            # ocr_recognition_slot already serializes server OCR (OCR_SLOTS=1).
             async with ocr_recognition_slot(job):
                 await run_screentext(job)
     except Exception as exc:
@@ -349,19 +354,20 @@ async def find_cuts(job: FrameJob) -> None:
         return
     timer = log.Timer()
     cutting.add(job.id)
-    cutting_events[job.id] = asyncio.Event()
+    cutting_events.setdefault(job.id, asyncio.Event())
 
     async def refresh():
-        job.video = sampling.preserve(job.video, await job.resolver.refresh(job.video))
+        await job.refresh_streams()
         return job.video.streams
 
     try:
-        if not job.video.streams and job.video.platform != LOCAL:  # restored after a restart: no addresses yet
-            previous_video = job.video
-            _, refreshed_video = await registry.resolve(job.video.canonical_url, job.video.part)
-            job.video = sampling.preserve(previous_video, refreshed_video)
-            job.restored = False
-        record = await cuts.run(job.root, job.video.streams, job.video.duration or 0, refresh=refresh)
+        async with concurrency.account_import_slot(getattr(job, "import_owner", ""), job):
+            if not job.video.streams and job.video.platform != LOCAL:  # restored after a restart: no addresses yet
+                previous_video = job.video
+                _, refreshed_video = await registry.resolve(job.video.canonical_url, job.video.part)
+                job.video = sampling.preserve(previous_video, refreshed_video)
+                job.restored = False
+            record = await cuts.run(job.root, job.video.streams, job.video.duration or 0, refresh=refresh)
     except Exception as exc:
         log.error("cuts", exc, job_id=job.id)
         record = cuts.save(job.root, "failed", message="镜头切换检测失败")
@@ -380,8 +386,9 @@ def start_sampling(job: FrameJob, plan: sampling.Plan) -> Awaitable[None]:
 
 
 def busy(job: FrameJob) -> bool:
-    """Frames, transcript or on-screen text still in progress."""
-    return job.running or job.filling or job.transcript.running or job.screentext.running
+    """Frames, transcript, on-screen text, shot scan or account import queue still in progress."""
+    return (getattr(job, "queued", False) or job.running or job.filling
+            or job.transcript.running or job.screentext.running or getattr(job, "id", None) in cutting)
 
 
 def snapshot(job: FrameJob) -> dict:
@@ -636,9 +643,12 @@ async def create_link_job(body: LinkRequest):
     plan = sampling.plan(body.sampling, video.duration or 0)
     job = FrameJob(job_id, video, resolver, DATA_DIR / job_id, count=plan.frames)
     job.transcript = Transcript()
+    owner = visitors.owner()
+    job.import_owner = owner
+    job.queued = False
     frames_run = start_sampling(job, plan)
     jobs[job_id] = job
-    store.create(job, body.url, body.task, visitors.owner(), parent_id=parent_id, source_order=body.source_order)
+    store.create(job, body.url, body.task, owner, parent_id=parent_id, source_order=body.source_order)
     spawn(frames_run)
     spawn(transcribe(job))
     if plan.ocr_fps:
@@ -752,19 +762,23 @@ async def upload_video(file: UploadFile = File(...), task: str = Form(""), sampl
     plan = sampling.plan(spec, video.duration or 0)
     job = FrameJob(job_id, video, resolver, root, count=plan.frames)
     job.transcript = Transcript()
+    owner = visitors.owner()
+    job.import_owner = owner
+    job.queued = False
     frames_run = start_sampling(job, plan)
     jobs[job_id] = job
-    store.create(job, f"上传：{name}", task, visitors.owner())
+    store.create(job, f"上传：{name}", task, owner)
 
     async def process() -> None:
         try:
-            work = [frames_run, transcribe(job), find_cuts(job)]
-            if plan.ocr_fps:
-                work.append(read_screen(job))
-            # Let the cut scan reserve the job before chapters check for a missing scan.
-            producers = asyncio.gather(*work)
-            chapter_service.start(job)
-            await producers
+            async with concurrency.account_import_slot(owner, job):
+                work = [frames_run, transcribe(job), find_cuts(job)]
+                if plan.ocr_fps:
+                    work.append(read_screen(job))
+                # Let the cut scan reserve the job before chapters check for a missing scan.
+                producers = asyncio.gather(*work)
+                chapter_service.start(job)
+                await producers
         finally:
             if not KEEP_UPLOADS:
                 path.unlink(missing_ok=True)

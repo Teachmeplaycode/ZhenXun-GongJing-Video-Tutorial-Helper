@@ -12,13 +12,16 @@ logged out, Bilibili sends only the top 3 (tested 2026-10-16, and the WBI `reply
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
+import random
 import re
 import time
 import urllib.parse
 import xml.etree.ElementTree as ET
 from datetime import date
+from weakref import WeakKeyDictionary
 
 import httpx
 
@@ -145,6 +148,25 @@ class BilibiliResolver(Resolver):
         self._client: httpx.AsyncClient | None = None
         self._has_buvid = False
         self._wbi: tuple[date, str] | None = None
+        self._session_epoch = 0
+        self._locks: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = WeakKeyDictionary()
+        self._sems: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = WeakKeyDictionary()
+
+    def _session_lock(self) -> asyncio.Lock:
+        loop = asyncio.get_running_loop()
+        lock = self._locks.get(loop)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._locks[loop] = lock
+        return lock
+
+    def _api_sem(self) -> asyncio.Semaphore:
+        loop = asyncio.get_running_loop()
+        sem = self._sems.get(loop)
+        if sem is None:
+            sem = asyncio.Semaphore(2)
+            self._sems[loop] = sem
+        return sem
 
     def matches(self, url: str) -> bool:
         host = (urllib.parse.urlsplit(url).hostname or "").lower()
@@ -169,8 +191,14 @@ class BilibiliResolver(Resolver):
     def _reset_session(self) -> None:
         self._has_buvid = False
         self._wbi = None
+        self._session_epoch += 1
         if self._client is not None:
             self._client.cookies.clear()
+
+    async def _reset_session_once(self, seen_epoch: int) -> None:
+        async with self._session_lock():
+            if self._session_epoch == seen_epoch:
+                self._reset_session()
 
     async def _get(self, url: str, **kwargs) -> httpx.Response:
         try:
@@ -193,29 +221,35 @@ class BilibiliResolver(Resolver):
     async def _ensure_buvid(self) -> None:
         if self._has_buvid:
             return
-        response = await self._get(f"{API}/x/frontend/finger/spi")
-        data = (response.json() or {}).get("data") or {}
-        client = self._http()
-        if data.get("b_3"):
-            client.cookies.set("buvid3", data["b_3"], domain=".bilibili.com")
-        if data.get("b_4"):
-            client.cookies.set("buvid4", data["b_4"], domain=".bilibili.com")
-        client.cookies.set("b_nut", str(int(time.time())), domain=".bilibili.com")
-        self._has_buvid = True
+        async with self._session_lock():
+            if self._has_buvid:
+                return
+            response = await self._get(f"{API}/x/frontend/finger/spi")
+            data = (response.json() or {}).get("data") or {}
+            client = self._http()
+            if data.get("b_3"):
+                client.cookies.set("buvid3", data["b_3"], domain=".bilibili.com")
+            if data.get("b_4"):
+                client.cookies.set("buvid4", data["b_4"], domain=".bilibili.com")
+            client.cookies.set("b_nut", str(int(time.time())), domain=".bilibili.com")
+            self._has_buvid = True
 
     async def _mixin_key(self) -> str:
         today = date.today()
         if self._wbi and self._wbi[0] == today:
             return self._wbi[1]
-        response = await self._get(f"{API}/x/web-interface/nav")
-        # `nav` answers -101 (not logged in) but still carries the WBI keys.
-        img = ((response.json() or {}).get("data") or {}).get("wbi_img") or {}
-        name = lambda u: u.rsplit("/", 1)[-1].split(".")[0]  # noqa: E731
-        if not img.get("img_url") or not img.get("sub_url"):
-            raise ResolveError("upstream", "B 站签名参数获取失败，请稍后重试", retryable=True)
-        key = mixin_key(name(img["img_url"]), name(img["sub_url"]))
-        self._wbi = (today, key)
-        return key
+        async with self._session_lock():
+            if self._wbi and self._wbi[0] == today:
+                return self._wbi[1]
+            response = await self._get(f"{API}/x/web-interface/nav")
+            # `nav` answers -101 (not logged in) but still carries the WBI keys.
+            img = ((response.json() or {}).get("data") or {}).get("wbi_img") or {}
+            name = lambda u: u.rsplit("/", 1)[-1].split(".")[0]  # noqa: E731
+            if not img.get("img_url") or not img.get("sub_url"):
+                raise ResolveError("upstream", "B 站签名参数获取失败，请稍后重试", retryable=True)
+            key = mixin_key(name(img["img_url"]), name(img["sub_url"]))
+            self._wbi = (today, key)
+            return key
 
     async def _api(self, path: str, params: dict, *, signed: bool = True, login: str = "") -> dict:
         """GET, WBI-signed unless `signed=False`; a risk-control answer resets cookies and keys once.
@@ -223,13 +257,15 @@ class BilibiliResolver(Resolver):
         `login`: the user's cookie string, sent along with the session's buvid cookies.
         """
         for attempt in range(2):
-            await self._ensure_buvid()
-            query = sign_wbi(params, await self._mixin_key()) if signed else params
-            headers = {}
-            if login:
-                jar = "; ".join(f"{k}={v}" for k, v in self._http().cookies.items())
-                headers["Cookie"] = f"{jar}; {login}" if jar else login
-            response = await self._get(f"{API}{path}", params=query, headers=headers)
+            async with self._api_sem():
+                await self._ensure_buvid()
+                epoch = self._session_epoch
+                query = sign_wbi(params, await self._mixin_key()) if signed else params
+                headers = {}
+                if login:
+                    jar = "; ".join(f"{k}={v}" for k, v in self._http().cookies.items())
+                    headers["Cookie"] = f"{jar}; {login}" if jar else login
+                response = await self._get(f"{API}{path}", params=query, headers=headers)
             if response.status_code == 412:
                 code = -412
                 payload = {}
@@ -240,7 +276,8 @@ class BilibiliResolver(Resolver):
                     raise ResolveError("upstream", f"B 站返回了无法解析的内容（HTTP {response.status_code}）", retryable=True) from None
                 code = payload.get("code", -1)
             if code in RISK_CODES and attempt == 0:
-                self._reset_session()
+                await self._reset_session_once(epoch)
+                await asyncio.sleep(0.4 + random.uniform(0, 0.3))
                 continue
             if code in RISK_CODES:
                 raise ResolveError("risk_control", "B 站暂时限制了访问，请稍后再试", retryable=True)
