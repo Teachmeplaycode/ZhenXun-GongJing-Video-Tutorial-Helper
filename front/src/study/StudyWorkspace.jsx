@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { apiUrl, createLinkJob, getLinkJob, streamLinkJob } from '../api/client'
-import { IconArrowLeft, IconChevron, IconClose, IconGlobe, IconHistory, IconPlus, IconSend, IconSettings, IconStop, IconUpload } from '../components/Icons'
+import { IconArrowLeft, IconBook, IconChevron, IconClose, IconGlobe, IconHistory, IconLink, IconPlus, IconSend, IconSettings, IconStop, IconUpload } from '../components/Icons'
+import StudyConversationTurn from './StudyConversationTurn'
 import Glyph from '../components/Glyph'
 import { samplingSpec } from '../components/SamplingOptions'
 import { extractLinks, withoutLinks } from '../lib/links'
 import { loadSampling } from '../stages/ImportPanel'
+import { requestedCount, runStudyAgent } from './studyAgent'
 import './study-workspace.css'
 
 const CHANNEL = 'frameseek-study'
@@ -15,7 +17,7 @@ const STUDY_BANK_SOURCE = 'bank'
 const DEFAULT_STUDY_MODEL = 'frameseek'
 const MAX_FILE = 25 * 1024 * 1024
 const FILES = '.txt,.md,.pdf,.docx,.pptx,.jpg,.jpeg,.png,.webp,.bmp'
-const EMPTY_CONTEXT = { sources: [], material: null, topic: '', questions: [], instructions: [] }
+const EMPTY_CONTEXT = { sources: [], material: null, topic: '', bankId: null, history: [] }
 const WORKING = ['pending', 'queued', 'running']
 
 function sourceLabel(source) {
@@ -26,11 +28,6 @@ function sourceSummary(sources) {
   if (!sources.length) return ''
   if (sources.length === 1) return sourceLabel(sources[0])
   return `${sourceLabel(sources[0])} 等 ${sources.length} 段对话`
-}
-
-function questionText(questions) {
-  return questions.map((question) => question.stem || question.prompt || question.text)
-    .filter((stem) => typeof stem === 'string' && stem.trim()).slice(0, 30).map((stem) => stem.slice(0, 600))
 }
 
 function evidencePending(transcript) {
@@ -72,24 +69,6 @@ async function inspectDocument(material, modelSource, signal) {
   return result.kind
 }
 
-async function generateQuestions(body, signal) {
-  const response = await fetch(apiUrl('/api/study/questions'), {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-    signal,
-  })
-  const result = await response.json().catch(() => null)
-  if (!response.ok) {
-    const detail = typeof result?.detail === 'string' ? result.detail : result?.detail?.message
-    throw new Error(detail || (response.status >= 500 ? '生成暂时失败，请重试。' : '请检查资料和题数。'))
-  }
-  if (!Array.isArray(result?.questions) || !result.questions.length) {
-    throw new Error('没有生成可导入的题目，请补充资料后再试。')
-  }
-  return result
-}
-
 export default function StudyWorkspace({ view, sessions = [], conversationId, sourceId, theme, publicDemo, onOpenPractice }) {
   const active = Boolean(LABELS[view])
   const [mounted, setMounted] = useState(active)
@@ -121,6 +100,7 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
   const pending = useRef(new Map())
   const jobs = useRef(new Map())
   const end = useRef(null)
+  const followEnd = useRef(true)
   latest.current = { onOpenPractice }
 
   const settingsOpen = view === 'practice' && Boolean(settings)
@@ -212,7 +192,7 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
         setPracticeFrameOpen(false)
         latest.current.onOpenPractice?.()
       }
-      if (['material-result', 'import-result', 'open-result'].includes(message.type)) {
+      if (['material-result', 'import-result', 'open-result', 'revision-result'].includes(message.type)) {
         const complete = pending.current.get(message.requestId)
         if (complete) complete(message.ok ? null : new Error(message.error || '学习工作台处理失败'), message)
       }
@@ -277,9 +257,12 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
     }
   }, [ready, active, view, post, settings])
 
-  useEffect(() => {
-    if (active && view === 'practice' && !practiceFrameOpen) end.current?.scrollIntoView({ block: 'nearest' })
-  }, [active, view, practiceFrameOpen, progress, turns.length])
+  useLayoutEffect(() => {
+    if (!turns.length) followEnd.current = true
+    if (!followEnd.current || !active || view !== 'practice' || practiceFrameOpen) return
+    const thread = end.current?.closest('.study-chat__thread')
+    if (thread) thread.scrollTop = thread.scrollHeight
+  }, [active, view, practiceFrameOpen, progress, turns, error, unsaved])
 
   const addFile = (incoming) => {
     if (!incoming || busy) return
@@ -292,24 +275,26 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
     input.current?.focus({ preventScroll: true })
   }
 
-  const storeQuiz = async (quiz, turnId, imported, source, signal) => {
+  const storeQuiz = async (quiz, turnId, imported, source, signal, revision = {}) => {
     setProgress('正在保存到题库')
-    const saved = await callFrame('import-quiz', { payload: quiz, persistId: turnId, source }, signal)
+    const saved = await callFrame('import-quiz', { payload: quiz, persistId: turnId, source, previousSetId: revision.previousSetId }, signal)
     const result = {
       id: saved.setId,
       title: quiz.title,
       count: quiz.questions.length,
       picturedCount: saved.picturedCount,
       imported,
+      revised: Boolean(revision.previousSetId),
       warnings: quiz.importWarnings || [],
     }
     setTurns((items) => items.map((turn) => turn.id === turnId
-      ? { ...turn, result }
+      ? { ...turn, result, summary: quiz.revisionSummary, error: null, stopped: false }
       : turn))
     setUnsaved(null)
+    if (revision.context) setContext({ ...revision.context, bankId: !imported ? saved.setId : null })
   }
 
-  const execute = async (work) => {
+  const execute = async (work, turnId) => {
     if (request.current) return
     const controller = new AbortController()
     request.current = controller
@@ -317,7 +302,14 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
     try {
       await work(controller.signal)
     } catch (cause) {
-      setError(cause.name === 'AbortError' ? '已停止。可以继续发送。' : cause.message || '操作失败，请重试。')
+      const stopped = controller.signal.aborted || cause.name === 'AbortError'
+      const message = stopped ? '已停止。可以继续发送。' : cause.message || '操作失败，请重试。'
+      if (turnId) {
+        setTurns((items) => items.map((turn) => turn.id === turnId
+          ? { ...turn, stopped, error: stopped ? null : message,
+            steps: turn.steps?.map((step) => step.status === 'running' ? { ...step, status: stopped ? 'stopped' : 'error' } : step) }
+          : turn))
+      } else setError(message)
     } finally {
       if (request.current === controller) {
         request.current = null
@@ -342,15 +334,16 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
     }
     const label = [file?.name, selectedTitle].filter(Boolean).join(' · ')
     const instruction = withoutLinks(message)
-    const questionCount = Number(instruction.match(/(?:^|[^\d])([1-9]\d?)\s*(?:道|题)/)?.[1] || countNumber)
-    if (questionCount > 30) {
-      setError('单轮最多生成 30 道题。')
+    const questionCount = requestedCount(instruction, countNumber)
+    if (questionCount < 1 || questionCount > 30) {
+      setError('每轮可以生成 1 至 30 道题。')
       return
     }
     void execute(async (signal) => {
       setTurns((items) => [...items, { id: turnId, message: message || (file ? '整理这份资料' : `出 ${questionCount} 道题`), label }])
       setProgress(file ? '正在读取资料' : links.length ? '正在解析视频' : '正在准备出题')
-      const combine = Boolean(links.length || selectedVideos.length || wantsBank)
+      const revising = Boolean(context.bankId && instruction)
+      const combine = Boolean(links.length || selectedVideos.length || wantsBank || revising)
       const read = file ? await callFrame('read-material', { file, combine }, signal, 120_000) : null
       if (read?.inspectionText) {
         setProgress('AI 正在检查文档内容')
@@ -381,13 +374,12 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
         if (!videoSources.some(({ id }) => id === linked.id)) videoSources.push(linked)
       }
       const suppliedSource = Boolean(read || videoSources.length || wantsBank)
-      const inherited = suppliedSource ? EMPTY_CONTEXT : context
+      const inherited = suppliedSource && !revising ? EMPTY_CONTEXT : context
       const next = {
         sources: videoSources.length ? videoSources : inherited.sources,
         material: read?.material || (wantsBank ? material : inherited.material),
         topic: inherited.topic,
-        instructions: [...inherited.instructions, instruction].filter(Boolean).slice(-4),
-        questions: inherited.questions,
+        history: inherited.history,
       }
       const imported = Boolean(read?.quiz && !videoSources.length && !wantsBank)
       if (!next.sources.length && !next.material) {
@@ -395,9 +387,20 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
       } else if (web && instruction) {
         next.topic = instruction.slice(0, 300)
       }
-      const useWeb = Boolean(next.topic) && (web || (!next.sources.length && !next.material))
+      const useWeb = Boolean(next.topic) && (web || (!next.sources.length && !next.material && !inherited.bankId))
       setProgress(useWeb ? '正在查找资料并出题' : '正在根据资料出题')
-      const quiz = imported ? read.quiz : await generateQuestions({
+      const previousBank = inherited.bankId ? (await callFrame('revision-source', { setId: inherited.bankId }, signal)).bank : null
+      const onStep = ({ id, tool, status, text }) => {
+        if (!id || !text) return
+        setTurns((items) => items.map((turn) => {
+          if (turn.id !== turnId) return turn
+          const steps = turn.steps || []
+          const found = steps.find((step) => step.id === id)
+          const updated = { id, tool, status, label: found?.label || text, detail: found && text !== found.label ? text : '' }
+          return { ...turn, steps: found ? steps.map((step) => step.id === id ? updated : step) : [...steps, updated] }
+        }))
+      }
+      const quiz = imported ? read.quiz : await runStudyAgent({
         question_count: questionCount,
         ...(next.sources.length === 1 ? { session_id: next.sources[0].id } : {}),
         ...(next.sources.length > 1 ? { session_ids: next.sources.map(({ id }) => id) } : {}),
@@ -405,18 +408,22 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
         ...(modelSource !== DEFAULT_STUDY_MODEL ? { model_source: modelSource } : {}),
         ...(next.material?.text ? { material: next.material } : {}),
         ...(useWeb ? { topic: next.topic, web: true } : {}),
-        instruction: next.instructions.join('\n').slice(-3000),
-        previous_questions: next.questions,
-      }, signal)
-      setContext({ ...next, questions: questionText(quiz.questions) })
-      if (!imported) setCount(String(questionCount))
+        instruction: instruction.slice(0, 3000),
+        ...(previousBank ? { previous_bank: previousBank, history: inherited.history } : {}),
+      }, onStep, signal)
+      if (!imported) setCount(String(quiz.questions.length))
       setDraft('')
       setFile(null)
       setSourceIds([])
       const source = imported ? file : undefined
-      setUnsaved({ quiz, turnId, imported, source })
-      await storeQuiz(quiz, turnId, imported, source, signal)
-    })
+      const history = [...next.history, { role: 'user', content: message || `出 ${questionCount} 道题` },
+        { role: 'assistant', content: `已整理《${quiz.title}》，共 ${quiz.questions.length} 道题。` }].slice(-8)
+      const retainedMaterial = next.material || (!next.sources.length && quiz.text
+        ? { title: quiz.title.slice(0, 180), text: quiz.text.slice(0, 36_000) } : null)
+      const revision = { previousSetId: inherited.bankId, context: { ...next, material: retainedMaterial, history } }
+      setUnsaved({ quiz, turnId, imported, source, revision })
+      await storeQuiz(quiz, turnId, imported, source, signal, revision)
+    }, turnId)
   }
 
   const openPracticeView = (type, data, status) => {
@@ -464,7 +471,7 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
           }}>
           {view === 'practice' && practiceFrameOpen ? (
             <button className="btn btn--ghost study-workspace__back" type="button" onClick={backToPractice}>
-              <IconArrowLeft size={14} /> 返回练习对话
+              <IconArrowLeft size={20} /> 返回练习对话
             </button>
           ) : null}
           {(!ready || (settingsOpen && !settingsReady)) && showFrame ? <p className="study-workspace__loading" role="status">正在打开学习工作台…</p> : null}
@@ -472,7 +479,7 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
         </dialog>
       ) : null}
       {active && view === 'practice' && !practiceFrameOpen && !publicDemo ? (
-        <div className="study-chat">
+        <div className="study-chat" data-empty={!turns.length || undefined}>
           <header className="study-chat__header">
             <h1><Glyph name="burst" /> 学习练习</h1>
             <div className="study-chat__actions">
@@ -482,7 +489,9 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
               <button type="button" className="btn btn--ghost" disabled={busy} onClick={newChat}><IconPlus size={14} /> 新对话</button>
             </div>
           </header>
-          <div className="study-chat__thread" aria-label="练习对话">
+          <div className="study-chat__thread" aria-label="练习对话" onScroll={({ currentTarget: thread }) => {
+            followEnd.current = thread.scrollHeight - thread.clientHeight - thread.scrollTop < 72
+          }}>
             <div className="study-chat__messages">
               {!turns.length ? (
                 <div className="study-chat__empty">
@@ -499,56 +508,31 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
                   </div>
                 </div>
               ) : null}
-              {turns.map((turn) => (
-                <article className="study-chat__turn" key={turn.id}>
-                  <div className="study-chat__user"><p>{turn.message}</p>{turn.label ? <small>{turn.label}</small> : null}</div>
-                  {turn.documentId ? (
-                    <div className="study-chat__result">
-                      <Glyph name="burst" />
-                      <div>
-                        <strong>{turn.documentStatus === 'complete' ? `已整理 ${turn.documentCount} 道题` :
-                          turn.documentStatus === 'failed' ? '文档检查未完成' : '正在检查和修复题库'}</strong>
-                        <button type="button" className="btn btn--ghost" disabled={busy} onClick={() => openBank(turn.documentId)}>
-                          {turn.documentStatus === 'complete' ? '打开题库' : '查看处理进度'}
-                        </button>
-                      </div>
-                    </div>
-                  ) : null}
-                  {turn.result ? (
-                    <div className="study-chat__result">
-                      <Glyph name="burst" />
-                      <div>
-                        <strong>{turn.result.imported ? '已整理' : '已生成'} {turn.result.count} 道题</strong>
-                        <p>{turn.result.title}{turn.result.picturedCount ? ` · ${turn.result.picturedCount} 道含题图` : ''}</p>
-                        {turn.result.warnings.length ? <small>{turn.result.warnings.join(' ')}</small> : null}
-                        <button type="button" className="btn btn--ghost" disabled={busy} onClick={() => openBank(turn.result.id)}>打开题库</button>
-                      </div>
-                    </div>
-                  ) : null}
-                </article>
+              {turns.map((turn, index) => (
+                <StudyConversationTurn key={turn.id} turn={turn} busy={busy}
+                  progress={index === turns.length - 1 ? progress : ''} onOpenBank={openBank} />
               ))}
-              {progress ? <p className="study-chat__status" role="status">{progress}…</p> : null}
-              {error ? <p className="study-chat__error" role="alert">{error}</p> : null}
+              {error && error !== turns.at(-1)?.error ? <p className="study-chat__error" role="alert">{error}</p> : null}
               {unsaved && !busy ? <button type="button" className="btn btn--ghost"
-                onClick={() => execute((signal) => storeQuiz(unsaved.quiz, unsaved.turnId, unsaved.imported, unsaved.source, signal))}>重试保存</button> : null}
+                onClick={() => execute((signal) => storeQuiz(unsaved.quiz, unsaved.turnId, unsaved.imported, unsaved.source, signal, unsaved.revision), unsaved.turnId)}>重试保存</button> : null}
               <div ref={end} />
             </div>
           </div>
-          <form className="study-chat__composer" onSubmit={submit}
+          <form className="study-chat__composer" onSubmit={(event) => { followEnd.current = true; submit(event) }}
             onDragOver={(event) => event.preventDefault()}
             onDrop={(event) => { event.preventDefault(); addFile(event.dataTransfer.files[0]) }}>
             <input ref={upload} type="file" accept={FILES} hidden
               onChange={(event) => { addFile(event.target.files?.[0]); event.target.value = '' }} />
-            {file ? (
-              <div className="study-chat__attachment"><span>{file.name}</span>
+            {file && !busy ? (
+              <div className="study-chat__attachment"><IconBook size={15} /><span title={file.name}>{file.name}</span>
                 <button type="button" disabled={busy} aria-label="移除资料" onClick={() => setFile(null)}><IconClose size={14} /></button>
               </div>
             ) : null}
-            {selectedTitle || (!file && contextTitle) ? (
-              <div className="study-chat__context">{selectedTitle || contextTitle}</div>
+            {!busy && (selectedTitle || (!file && contextTitle)) ? (
+              <div className="study-chat__context"><IconLink size={15} /><span title={selectedTitle || contextTitle}>{selectedTitle || contextTitle}</span></div>
             ) : null}
-            <textarea ref={input} value={draft} aria-label="练习要求" rows={2}
-              placeholder={turns.length ? '继续调整题数、题型或难度…' : '例如：出 8 道关于归一化的练习题'}
+            <textarea ref={input} value={busy ? '' : draft} aria-label="练习要求" rows={1}
+              placeholder={turns.length ? '想怎么调整这组题？' : '比如，帮我出 8 道进程调度的练习题…'}
               disabled={busy} onChange={(event) => setDraft(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
@@ -557,19 +541,20 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
                 }
               }} />
             <div className="study-chat__tools">
-              <button type="button" className="study-chat__tool" disabled={busy} onClick={() => upload.current?.click()}>
-                <IconPlus size={16} /><span>上传资料</span>
+              <button type="button" className="study-chat__tool" aria-label="上传资料" title="上传资料" disabled={busy} onClick={() => upload.current?.click()}>
+                <IconPlus size={17} /><span>上传资料</span>
               </button>
-              <button type="button" className="study-chat__tool" aria-haspopup="dialog" disabled={busy} onClick={openSettings}>
-                <IconSettings size={15} /> 出题设置 <span className="study-chat__setting-count" aria-hidden="true">{count} 题</span>
+              <button type="button" className="study-chat__tool" aria-label="出题设置" title="出题设置" aria-haspopup="dialog" disabled={busy} onClick={openSettings}>
+                <IconSettings size={16} /><span>出题设置</span><span className="study-chat__setting-count" aria-hidden="true">{count} 题</span>
               </button>
               <button type="button" className="study-chat__tool" aria-pressed={web || searchByTopic} title="仅用输入的主题联网检索"
                 onClick={() => setWeb((value) => !value)} disabled={busy || searchByTopic}><IconGlobe size={15} />联网</button>
               {busy ? (
-                <button type="button" className="btn btn--dark study-chat__send" aria-label="停止" onClick={() => request.current?.abort()}><IconStop size={16} /></button>
+                <button type="button" className="btn btn--dark study-chat__send" aria-label="停止" title="停止"
+                  onClick={(event) => { event.preventDefault(); request.current?.abort() }}><IconStop size={19} /></button>
               ) : (
-                <button type="submit" className="btn btn--dark study-chat__send" aria-label="发送" disabled={!ready || !hasInput || !validCount || Boolean(unsaved)}>
-                  <IconSend size={16} />
+                <button type="submit" className="btn btn--dark study-chat__send" aria-label="发送" title="发送" disabled={!ready || !hasInput || !validCount || Boolean(unsaved)}>
+                  <IconSend size={19} />
                 </button>
               )}
             </div>

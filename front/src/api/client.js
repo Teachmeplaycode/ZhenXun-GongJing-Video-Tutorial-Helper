@@ -159,12 +159,13 @@ export async function readEventStream(response, onEvent, interrupted) {
       })
       if (done) break
       buffer += value
-      let sep
-      while ((sep = buffer.indexOf('\n\n')) >= 0) {
-        const chunk = buffer.slice(0, sep)
-        buffer = buffer.slice(sep + 2)
-        const data = chunk.split('\n').filter((l) => l.startsWith('data:')).map((l) => l.slice(5).trimStart()).join('\n')
-        if (data) onEvent(JSON.parse(data))
+      let separator
+      while ((separator = /\r?\n\r?\n/.exec(buffer))) {
+        const lines = buffer.slice(0, separator.index).split(/\r?\n/)
+        buffer = buffer.slice(separator.index + separator[0].length)
+        const data = lines.filter((l) => l.startsWith('data:')).map((l) => l.slice(5).trimStart()).join('\n')
+        const name = lines.find((line) => line.startsWith('event:'))?.slice(6).trim()
+        if (data) onEvent(JSON.parse(data), name)
       }
     }
   } catch (err) {

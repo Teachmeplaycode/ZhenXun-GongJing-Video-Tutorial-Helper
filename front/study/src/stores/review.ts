@@ -410,7 +410,7 @@ export const useReviewStore = defineStore('review', {
       return { ...imported, text, ocr: { ...ocr, assets: [...assets.values()] } }
     },
 
-    async persistImportedFile(imported: ImportedText, jobId?: string, source?: { file?: File; organize: boolean; aiReviewDisabled?: boolean }): Promise<StudySet> {
+    async persistImportedFile(imported: ImportedText, jobId?: string, source?: { file?: File; organize: boolean; aiReviewDisabled?: boolean }, previousSetId?: string): Promise<StudySet> {
       const id = jobId ? `set_${jobId}` : createId('set')
       const existing = this.recentSets.find((set) => set.id === id)
       if (existing) return existing
@@ -424,6 +424,27 @@ export const useReviewStore = defineStore('review', {
       const isDocx = /\.docx$/i.test(imported.sourceFile)
       const figureAssets = imported.figureAssets ?? []
       const figureIds = new Set(figureAssets.map(({ id }) => id))
+      const assets = importedAssetsToStudyAssets([...(imported.ocr?.assets ?? []), ...figureAssets], id, now)
+      // Each bank owns its image records so deleting an older revision cannot break the new one.
+      if (previousSetId) {
+        const carry = new Set(questions.flatMap(questionFigureIds).filter((ref) => !figureIds.has(ref)))
+        if (carry.size) {
+          const copies = new Map<string, string>()
+          for (const original of await listStudyAssets(previousSetId)) {
+            if (!carry.has(original.id)) continue
+            const copyId = createId('figure')
+            copies.set(original.id, copyId)
+            figureIds.add(copyId)
+            assets.push({ ...original, id: copyId, studySetId: id, createdAt: now })
+          }
+          if (copies.size !== carry.size) throw new Error('上一版题图缺失，请重新打开原题库检查。')
+          for (const question of questions) {
+            for (const field of questionFigureFields) {
+              if (question[field]) question[field] = question[field].map((ref) => copies.get(ref) ?? ref)
+            }
+          }
+        }
+      }
       const pendingFigures = new Set(imported.unassignedFigureAssetIds)
       for (const question of questions) {
         if (source && !source.aiReviewDisabled) validateIntakeQuestion(question)
@@ -465,7 +486,6 @@ export const useReviewStore = defineStore('review', {
         createdAt: now,
         updatedAt: now,
       }
-      const assets = importedAssetsToStudyAssets([...(imported.ocr?.assets ?? []), ...figureAssets], id, now)
       if (source?.file && sourceAssetId) assets.push({
         id: sourceAssetId,
         studySetId: id,

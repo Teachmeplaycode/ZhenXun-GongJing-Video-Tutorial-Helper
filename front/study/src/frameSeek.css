@@ -203,23 +203,6 @@
 
 .memory-panel__header p, .memory-panel__empty p { margin: 0; }
 
-.memory-panel__header label {
-  display: grid;
-  gap: 5px;
-  min-width: 0;
-  color: var(--muted);
-  font-size: 13px;
-}
-
-.memory-panel__header select {
-  width: min(62vw, 220px);
-  padding: 8px 10px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  color: var(--ink);
-  background: var(--soft);
-}
-
 .memory-panel__empty {
   display: grid;
   min-height: 180px;

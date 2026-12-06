@@ -1,12 +1,17 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { BrainCircuit, ChartNoAxesCombined } from 'lucide-vue-next'
+import { BrainCircuit, ChartNoAxesCombined, ListFilter } from 'lucide-vue-next'
 import LineChart from '../components/LineChart.vue'
 import { dayLabel, memoryCurve } from '../services/knowledge/memoryCurve'
+import StudyFilter from '../components/StudyFilter.vue'
 import { useReviewStore } from '../stores/review'
 
 const store = useReviewStore()
 const pointId = ref('')
+const pointOptions = computed(() => [
+  { value: '', label: '全部知识点' },
+  ...store.knowledgePoints.map((point) => ({ value: point.id, label: point.title })),
+])
 const selected = computed(() => store.knowledgePoints.find((point) => point.id === pointId.value))
 const stats = computed(() => selected.value
   ? store.knowledgeStats.filter((stat) => stat.knowledgeId === selected.value?.id)
@@ -35,13 +40,7 @@ const chartLabel = computed(() => selected.value ? `${selected.value.title}的�
           <h2>未来 30 天</h2>
           <p class="muted small">根据已背诵的知识点估算记忆保持率。</p>
         </div>
-        <label>
-          <span>知识点</span>
-          <select v-model="pointId">
-            <option value="">全部知识点</option>
-            <option v-for="point in store.knowledgePoints" :key="point.id" :value="point.id">{{ point.title }}</option>
-          </select>
-        </label>
+        <StudyFilter v-model="pointId" label="知识点" :options="pointOptions"><ListFilter :size="16" aria-hidden="true" /></StudyFilter>
       </div>
       <LineChart v-if="forecast.series.length" :key="`${store.currentSet?.id}:${pointId}`"
         :series="forecast.series" :markers="selected ? forecast.markers : []" :label="chartLabel"

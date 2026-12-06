@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ArrowLeft, ChevronDown, Eye, Lightbulb, Loader2, RotateCcw, Sparkles } from 'lucide-vue-next'
+import { ArrowLeft, ListFilter, Eye, Lightbulb, Loader2, RotateCcw, Sparkles } from 'lucide-vue-next'
+import StudyFilter from '../components/StudyFilter.vue'
 import { useReviewStore } from '../stores/review'
 import { requestAssist } from '../services/assist/answerAssist'
 import { previewIntervals } from '../services/knowledge/recall'
@@ -14,6 +15,7 @@ type Scope = 'due' | 'all'
 const store = useReviewStore()
 const mode = ref<Mode>('cloze')
 const scope = ref<Scope>('due')
+const scopeOptions = [{ value: 'due', label: '到期和没背过的' }, { value: 'all', label: '全部知识点' }] as const
 const queue = ref<string[]>([])
 const index = ref(0)
 const revealed = ref(false)
@@ -155,14 +157,7 @@ onBeforeUnmount(() => {
       <div class="segmented" role="group" aria-label="背诵方式">
         <button v-for="item in modes" :key="item.id" type="button" :class="{ active: mode === item.id }" :aria-pressed="mode === item.id" :title="item.hint" @click="mode = item.id; resetCard()">{{ item.label }}</button>
       </div>
-      <label class="select-pill">
-        <span class="sr-only">背诵范围</span>
-        <select v-model="scope">
-          <option value="due">到期和没背过的</option>
-          <option value="all">全部知识点</option>
-        </select>
-        <ChevronDown :size="14" aria-hidden="true" />
-      </label>
+      <StudyFilter v-model="scope" label="背诵范围" :options="scopeOptions"><ListFilter :size="16" aria-hidden="true" /></StudyFilter>
     </header>
 
     <div v-if="done" class="recall-card recall-card--done card">

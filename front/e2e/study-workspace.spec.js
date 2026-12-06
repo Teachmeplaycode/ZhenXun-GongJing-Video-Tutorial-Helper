@@ -33,10 +33,16 @@ function openPractice(page) {
 
 async function captureQuestions(page, makeDraft = draft) {
   const requests = []
-  await page.route('**/api/study/questions', async (route) => {
+  await page.route('**/api/study/questions/stream', async (route) => {
     const body = route.request().postDataJSON()
     requests.push(body)
-    await route.fulfill({ json: makeDraft(body.question_count) })
+    const events = [
+      ['step', { id: 'read', tool: 'read_sources', status: 'running', text: '读取资料' }],
+      ['step', { id: 'read', tool: 'read_sources', status: 'done', text: '已读取当前资料' }],
+      ['result', makeDraft(body.question_count, body)],
+    ]
+    await route.fulfill({ contentType: 'text/event-stream', body: events.map(([name, data]) =>
+      `event: ${name}\r\ndata: ${JSON.stringify(data)}\r\n\r\n`).join('') })
   })
   await page.route('**/api/study/models', (route) => route.fulfill({ json: { models: [
     { id: 'frameseek', label: '帧寻默认模型', model: 'deepseek-chat', configured: true },
@@ -101,9 +107,11 @@ test('video questions and follow-up instructions run in the same conversation', 
 
   await study.getByLabel('练习要求').fill('难度提高，改成 4 道')
   await study.getByRole('button', { name: '发送' }).click()
-  await expect(study.getByText('已生成 4 道题')).toBeVisible()
-  expect(requests[1]).toMatchObject({ session_id: 'job1', question_count: 4, instruction: '优先考操作顺序\n难度提高，改成 4 道' })
-  expect(requests[1].previous_questions).toHaveLength(3)
+  await expect(study.getByText('已调整题库 · 共 4 道题')).toBeVisible()
+  expect(requests[1]).toMatchObject({ session_id: 'job1', question_count: 4, instruction: '难度提高，改成 4 道',
+    history: [{ role: 'user', content: '优先考操作顺序' }, { role: 'assistant' }] })
+  expect(requests[1].previous_bank.questions).toHaveLength(3)
+  expect(requests[1].previous_bank.questions[0]).toMatchObject({ answer: '选中并对齐物体' })
   const railBackground = await rail.evaluate((node) => getComputedStyle(node).backgroundColor)
   await expect(study).toHaveCSS('background-color', railBackground)
   await page.screenshot({ path: test.info().outputPath('study-conversation.png') })
@@ -111,7 +119,7 @@ test('video questions and follow-up instructions run in the same conversation', 
   await study.getByRole('button', { name: '打开题库' }).last().click()
   await expect(embed.getByRole('textbox', { name: '题干' }).first()).toHaveValue(/先做什么/)
   await study.getByRole('button', { name: '返回练习对话' }).click()
-  await expect(study.getByText('已生成 4 道题')).toBeVisible()
+  await expect(study.getByText('已调整题库 · 共 4 道题')).toBeVisible()
 
   await rail.getByRole('button', { name: '个人知识库' }).click()
   await expect(embed.getByRole('button', { name: '知识图谱', exact: true })).toBeVisible()
@@ -120,6 +128,71 @@ test('video questions and follow-up instructions run in the same conversation', 
   await expect(embed.getByRole('heading', { name: '错题本' })).toBeVisible()
   await rail.getByRole('button', { name: '对话' }).click()
   await expect(page.locator('.composer__input')).toBeVisible()
+})
+
+test('stopping a live study step leaves one stopped turn and saves no draft', async ({ page }) => {
+  await new MockApi(page).install()
+  await page.addInitScript(() => {
+    const original = window.fetch.bind(window)
+    window.fetch = (url, options) => {
+      if (!String(url).endsWith('/api/study/questions/stream')) return original(url, options)
+      return Promise.resolve(new Response(new ReadableStream({
+        start(controller) {
+          const event = { id: 'work', tool: 'read_sources', status: 'running', text: '正在读取练习资料' }
+          controller.enqueue(new TextEncoder().encode('event: step\ndata: ' + JSON.stringify(event) + '\n\n'))
+          options.signal.addEventListener('abort', () => controller.error(options.signal.reason), { once: true })
+        },
+      }), { headers: { 'Content-Type': 'text/event-stream' } }))
+    }
+  })
+  await page.goto('/')
+  const { study } = await openPractice(page)
+  await study.getByLabel('练习要求').fill('出两道进程调度题')
+  await study.getByRole('button', { name: '发送' }).click()
+  await expect(study.getByText('正在读取练习资料', { exact: true })).toBeVisible()
+  await study.getByRole('button', { name: '停止' }).click()
+  await expect(study.getByText('已停止本轮任务')).toBeVisible()
+  await expect(study.getByRole('button', { name: '发送' })).toBeVisible()
+  await expect(study.locator('.study-chat__turn')).toHaveCount(1)
+  await expect(study.getByRole('button', { name: '打开题库' })).toHaveCount(0)
+})
+
+test('a targeted follow-up revises the requested question and carries the untouched picture into its own bank', async ({ page }) => {
+  await new MockApi(page).install()
+  const jpeg = readFileSync(new URL('./fixtures/frame.jpg', import.meta.url)).toString('base64')
+  const requests = await captureQuestions(page, (count, body) => {
+    if (body.previous_bank) {
+      const previous = body.previous_bank
+      return { ...draft(count), title: '修订后', questions: previous.questions.map((q, i) =>
+        i === 1 ? { ...q, stem: '在有约束的情况下如何完成第二步？' } : q) }
+    }
+    const quiz = draft(count)
+    quiz.questions[0].figureAssetIds = ['frame-A']
+    return { ...quiz, title: '初稿', figureAssets: [{ id: 'frame-A', mimeType: 'image/jpeg',
+      dataUrl: 'data:image/jpeg;base64,' + jpeg, width: 160, height: 90 }] }
+  })
+  await page.goto('/')
+  const { study, embed } = await openPractice(page)
+  const prompt = study.getByLabel('练习要求')
+  const send = study.getByRole('button', { name: '发送' })
+  await prompt.fill('出三道操作顺序练习题')
+  await send.click()
+  const banks = study.getByRole('button', { name: '打开题库' })
+  await expect(banks).toHaveCount(1)
+  await prompt.fill('只把第2题改难一点，保留其他题目和配图')
+  await send.click()
+  await expect(banks).toHaveCount(2)
+  expect(requests[1].question_count).toBe(3)
+  expect(requests[1].previous_bank.questions[0].figureAssetIds).toEqual(['frame-A'])
+  expect(JSON.stringify(requests[1])).not.toContain('base64')
+  for (const version of [1, 0]) {
+    await banks.nth(version).click()
+    const editors = embed.locator('.question-editor')
+    await expect(editors).toHaveCount(3)
+    await expect.poll(() => editors.first().getByRole('img', { name: '题图 1' }).evaluate((el) => el.naturalWidth)).toBe(160)
+    await expect(editors.nth(1).getByRole('textbox', { name: '题干' })).toHaveValue(version ? '在有约束的情况下如何完成第二步？' : '第 2 道，先做什么？')
+    await study.getByRole('button', { name: '返回练习对话' }).click()
+  }
 })
 
 test('video question frames stay with the right question through practice and reload', async ({ page }) => {
@@ -167,7 +240,8 @@ test('video question frames stay with the right question through practice and re
   await study.getByLabel('练习要求').fill('根据操作画面出题')
   await study.getByRole('button', { name: '发送' }).click()
   await expect(study.getByText('已生成 2 道题')).toBeVisible()
-  await expect(study.getByText(`${title} · 1 道含题图`, { exact: true })).toBeVisible()
+  await expect(study.getByText(title, { exact: true }).first()).toBeVisible()
+  await expect(study.getByText('1 道含题图', { exact: true })).toBeVisible()
   expect(requests).toHaveLength(1)
   expect(requests[0]).toMatchObject({ session_id: 'job1', question_count: 2, instruction: '根据操作画面出题' })
   await study.locator('.study-chat__result').screenshot({ path: test.info().outputPath('video-question-summary.png'), animations: 'disabled' })
@@ -997,7 +1071,8 @@ test('lecture notes generate questions and a new topic can search the web', asyn
   await expect(study.getByRole('button', { name: '联网' })).toHaveAttribute('aria-pressed', 'true')
   await study.getByRole('button', { name: '发送' }).click()
   await expect(study.getByText('已生成 2 道题')).toBeVisible()
-  expect(requests[1]).toMatchObject({ question_count: 2, topic: '线性方程怎么解？', web: true, previous_questions: [] })
+  expect(requests[1]).toMatchObject({ question_count: 2, topic: '线性方程怎么解？', web: true })
+  expect(requests[1]).not.toHaveProperty('previous_bank')
   expect(requests[1]).not.toHaveProperty('material')
 })
 

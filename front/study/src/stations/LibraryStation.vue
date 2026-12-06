@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import { BookOpen, BrainCircuit, ChartNoAxesCombined, Network, Search, SquarePen, Swords, Trash2, Upload, X } from 'lucide-vue-next'
+import { ArrowDownWideNarrow, BookOpen, BrainCircuit, ChartNoAxesCombined, ListFilter, List, Network, Search, SquarePen, Swords, Trash2, Upload, X } from 'lucide-vue-next'
 import ImportNotices from '../components/ImportNotices.vue'
 import ImportOrganizationStatus from '../components/ImportOrganizationStatus.vue'
 import { isPracticeQuestion } from '../services/questions/questionTypes'
 import { QUESTION_TYPE_LABELS } from '../services/questions/visualQuestion'
+import StudyFilter from '../components/StudyFilter.vue'
 import { useReviewStore } from '../stores/review'
 import { QUESTION_TYPES, type QuestionType, type StudySet } from '../types'
 
@@ -32,7 +33,7 @@ const banks = computed(() => store.recentSets.map((set) => {
   const typeCounts = new Map<QuestionType, number>()
   let enabled = 0
   for (const question of set.questions) {
-    typeCounts.set(question.type, (typeCounts.get(question.type) ?? 0) + 1)
+    if (QUESTION_TYPE_LABELS[question.type]) typeCounts.set(question.type, (typeCounts.get(question.type) ?? 0) + 1)
     if (isPracticeQuestion(question, set.origin)) enabled++
   }
   const tags = [...typeCounts.entries()].sort(([, a], [, b]) => b - a).map(([type]) => type)
@@ -42,6 +43,13 @@ const typeOptions = computed(() => {
   const included = new Set(banks.value.flatMap((bank) => bank.tags))
   return QUESTION_TYPES.filter((kind) => included.has(kind))
 })
+const filters = computed(() => [
+  { value: '' as const, label: '全部题型' },
+  ...typeOptions.value.map((value) => ({ value, label: QUESTION_TYPE_LABELS[value] })),
+])
+const sortOptions = [
+  { value: 'updated', label: '最近更新' }, { value: 'size', label: '题目最多' }, { value: 'title', label: '按名称' },
+] as const
 watch(typeOptions, (options) => {
   if (questionType.value && !options.includes(questionType.value)) questionType.value = ''
 })
@@ -147,26 +155,13 @@ async function submitEdit() {
     <p v-if="openError" class="banner banner--error" role="alert">{{ openError }}</p>
 
     <template v-if="banks.length">
-      <div class="library-filters card">
+      <div role="search" aria-label="题库筛选" class="library-filters">
         <label class="library-search">
           <Search :size="17" aria-hidden="true" />
           <input ref="search" v-model="query" type="search" aria-label="搜索题库" placeholder="搜索题库或来源文件" />
         </label>
-        <label class="library-select">
-          <span class="sr-only">筛选题型</span>
-          <select v-model="questionType">
-            <option value="">全部题型</option>
-            <option v-for="type in typeOptions" :key="type" :value="type">{{ QUESTION_TYPE_LABELS[type] }}</option>
-          </select>
-        </label>
-        <label class="library-select">
-          <span class="sr-only">排序</span>
-          <select v-model="sortBy">
-            <option value="updated">最近更新</option>
-            <option value="size">题目最多</option>
-            <option value="title">按名称</option>
-          </select>
-        </label>
+        <StudyFilter v-model="questionType" label="筛选题型" :options="filters"><ListFilter :size="16" aria-hidden="true" /></StudyFilter>
+        <StudyFilter v-model="sortBy" label="排序" :options="sortOptions"><ArrowDownWideNarrow :size="16" aria-hidden="true" /></StudyFilter>
       </div>
 
       <p v-if="query || questionType" class="library-result-count muted small" aria-live="polite">{{ filtered.length }} 个匹配题库</p>
@@ -194,17 +189,22 @@ async function submitEdit() {
           <ImportNotices :warnings="set.importWarnings" />
           <ImportOrganizationStatus v-if="set.aiOrganization" :organization="set.aiOrganization" :inspected-document="set.inspectedDocument" @retry="store.retryAiOrganization(set.id)" />
 
-          <div class="library-bank__actions">
-            <button v-if="set.questions.length || set.ocr?.pages.length || set.aiOrganization" type="button" class="btn-ghost" :disabled="locked" @click="openBank(set, 'preview')">{{ set.inspectedDocument && set.aiOrganization?.status !== 'complete' ? '查看进度' : '查看题目' }}</button>
-            <button v-if="set.knowledge?.length && (requestPractice || (!set.questions.length && !set.ocr?.pages.length))" type="button" class="btn-ghost" :disabled="locked" @click="openBank(set, 'graph')">
-              <Network v-if="requestPractice" :size="15" aria-hidden="true" /> {{ requestPractice ? '知识图谱' : '打开图谱' }}
+          <div class="library-bank__actions" role="group" :aria-label="set.title + '操作'">
+            <button v-if="set.questions.length || set.ocr?.pages.length || set.aiOrganization" type="button" class="btn-ghost"
+              :disabled="locked" :title="set.inspectedDocument && set.aiOrganization?.status !== 'complete' ? '查看进度' : '查看题目'" @click="openBank(set, 'preview')">
+              <List :size="16" aria-hidden="true" /><small aria-hidden="true">{{ set.inspectedDocument && set.aiOrganization?.status !== 'complete' ? '进度' : '题目' }}</small><span>{{ set.inspectedDocument && set.aiOrganization?.status !== 'complete' ? '查看进度' : '查看题目' }}</span>
             </button>
-            <button v-if="requestPractice && set.knowledge?.length" type="button" class="btn-ghost" :disabled="locked" @click="openBank(set, 'memory')"><ChartNoAxesCombined :size="15" aria-hidden="true" /> 记忆曲线</button>
-            <button v-if="set.knowledge?.length" type="button" class="btn-ghost" :disabled="locked" @click="openBank(set, 'recite')"><BrainCircuit :size="15" aria-hidden="true" /> 背诵</button>
-            <button v-if="set.questions.length" type="button" class="btn-ghost" :disabled="locked || !enabled" @click="openBank(set, 'practice')"><Swords :size="15" aria-hidden="true" /> 练习</button>
-            <span class="library-bank__spacer" aria-hidden="true" />
-            <button type="button" class="icon-btn icon-btn--flat" aria-label="重命名" title="重命名" :disabled="locked" @click="openEdit('rename', set, $event)"><SquarePen :size="16" aria-hidden="true" /></button>
-            <button type="button" class="icon-btn icon-btn--flat library-bank__delete" aria-label="删除题库" title="删除题库" :disabled="locked" @click="openEdit('delete', set, $event)"><Trash2 :size="16" aria-hidden="true" /></button>
+            <button v-if="set.knowledge?.length && (requestPractice || (!set.questions.length && !set.ocr?.pages.length))" type="button" class="btn-ghost"
+              :disabled="locked" :title="requestPractice ? '知识图谱' : '打开图谱'" @click="openBank(set, 'graph')">
+              <Network :size="16" aria-hidden="true" /><small aria-hidden="true">图谱</small><span>{{ requestPractice ? '知识图谱' : '打开图谱' }}</span>
+            </button>
+            <button v-if="requestPractice && set.knowledge?.length" type="button" class="btn-ghost" :disabled="locked" title="记忆曲线" @click="openBank(set, 'memory')"><ChartNoAxesCombined :size="16" aria-hidden="true" /><small aria-hidden="true">曲线</small><span>记忆曲线</span></button>
+            <button v-if="set.knowledge?.length" type="button" class="btn-ghost" :disabled="locked" title="背诵" @click="openBank(set, 'recite')"><BrainCircuit :size="16" aria-hidden="true" /><small aria-hidden="true">背诵</small><span>背诵</span></button>
+            <button v-if="set.questions.length" type="button" class="btn-ghost" :disabled="locked || !enabled" title="练习" @click="openBank(set, 'practice')"><Swords :size="16" aria-hidden="true" /><small aria-hidden="true">练习</small><span>练习</span></button>
+            <div class="library-bank__manage">
+              <button type="button" class="icon-btn icon-btn--flat" aria-label="重命名" title="重命名" :disabled="locked" @click="openEdit('rename', set, $event)"><SquarePen :size="16" aria-hidden="true" /></button>
+              <button type="button" class="icon-btn icon-btn--flat" aria-label="删除题库" title="删除题库" :disabled="locked" @click="openEdit('delete', set, $event)"><Trash2 :size="16" aria-hidden="true" /></button>
+            </div>
           </div>
         </li>
       </ul>
@@ -261,50 +261,44 @@ async function submitEdit() {
 .library-filters {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto auto;
-  gap: 10px;
-  padding: 12px;
+  align-items: center;
+  gap: 4px;
   margin-bottom: 16px;
+  padding: 5px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel-solid);
 }
 
 .library-search {
   display: flex;
+  height: 42px;
   min-width: 0;
   align-items: center;
-  gap: 8px;
-  padding: 0 11px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  background: #fff;
+  gap: 10px;
+  padding-inline: 10px;
+  border-radius: 8px;
   color: var(--muted);
 }
 
-.library-search svg {
-  flex: none;
-}
-
+.library-search svg { flex: none; }
 .library-search input {
-  width: 100%;
+  flex: 1;
+  height: 100%;
   min-width: 0;
-  min-height: 40px;
   padding: 0;
   border: 0;
   background: transparent;
+  color: var(--ink);
+  font: inherit;
+  outline: 0;
   box-shadow: none;
 }
-
-.library-search:focus-within {
-  outline: 2px solid var(--blue);
-  outline-offset: 2px;
-}
-
-.library-search input:focus-visible {
-  outline: none;
-}
-
-.library-select select {
-  width: 100%;
-  min-height: 42px;
-  background: #fff;
+.library-search:focus-within { box-shadow: inset 0 0 0 1.5px var(--ink); }
+.library-filters :deep(.study-filter) { border-color: transparent; background: var(--soft); }
+.library-filters :deep(.study-filter:is(:hover, :focus-visible, [aria-expanded='true'])) {
+  background: var(--study-accent, var(--ink));
+  color: var(--study-accent-ink, var(--paper));
 }
 
 .library-result-count {
@@ -313,7 +307,7 @@ async function submitEdit() {
 
 .library-banks {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 32rem), 1fr));
   gap: 14px;
   padding: 0;
   margin: 0;
@@ -321,6 +315,7 @@ async function submitEdit() {
 }
 
 .library-bank {
+  container: bank / inline-size;
   display: flex;
   min-width: 0;
   flex-direction: column;
@@ -362,6 +357,9 @@ async function submitEdit() {
 
 .library-bank__text p {
   margin-top: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .library-bank__details,
@@ -378,19 +376,51 @@ async function submitEdit() {
 }
 
 .library-bank__actions {
-  gap: 4px;
+  flex-wrap: nowrap;
+  gap: 3px;
   margin-top: auto;
-  padding-top: 8px;
+  padding-top: 10px;
   border-top: 1px solid var(--line);
 }
 
-.library-bank__spacer {
-  flex: 1;
+.library-bank__actions button {
+  min-width: 0;
+  height: 36px;
+  padding: 0 8px;
+  gap: 5px;
+  border-radius: 7px;
 }
+.library-bank__actions > button { flex: 1 1 auto; }
+.library-bank__actions > button small { display: none; }
+.library-bank__actions button svg { flex: none; }
+.library-bank__manage {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  margin-inline-start: auto;
+  padding-inline-start: 5px;
+  border-inline-start: 1px solid var(--line);
+}
+.library-bank__manage .icon-btn { width: 34px; padding: 0; }
 
-.library-bank__delete:not(:disabled):hover {
-  background: var(--alert-wash);
-  color: var(--alert);
+@container bank (max-width: 32rem) {
+  .library-bank__actions button { height: 44px; }
+  .library-bank__actions > button { flex: 1; flex-direction: column; gap: 3px; padding: 3px 2px; }
+  .library-bank__actions > button small { display: block; font-size: 11px; font-weight: 550; line-height: 1.2; }
+  .library-bank__actions > button span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+@container bank (max-width: 17rem) {
+  .library-bank__actions, .library-bank__manage { gap: 0; }
+  .library-bank__manage { padding-inline-start: 2px; }
+  .library-bank__manage .icon-btn { width: 30px; }
 }
 
 .library-page > .banner {
@@ -471,8 +501,7 @@ async function submitEdit() {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .library-search {
-    grid-column: 1 / -1;
-  }
+  .library-search { grid-column: 1 / -1; }
+  .library-filters :deep(.study-filter) { max-width: none; }
 }
 </style>

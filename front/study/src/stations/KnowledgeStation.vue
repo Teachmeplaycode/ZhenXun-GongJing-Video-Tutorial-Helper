@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { BrainCircuit, ChevronDown, ExternalLink, Globe, Loader2, Swords, X } from 'lucide-vue-next'
+import { BrainCircuit, ChevronDown, ExternalLink, Globe, Layers, Loader2, Swords, X } from 'lucide-vue-next'
 import KnowledgeGraph from '../components/KnowledgeGraph.vue'
 import ImportNotices from '../components/ImportNotices.vue'
 import LineChart from '../components/LineChart.vue'
 import { dayLabel, memoryCurve } from '../services/knowledge/memoryCurve'
+import StudyFilter from '../components/StudyFilter.vue'
 import { useReviewStore } from '../stores/review'
 import { MASTERY_LABELS } from '../services/knowledge/mastery'
 import type { MasteryLevel } from '../types'
@@ -18,6 +19,7 @@ const levels: MasteryLevel[] = ['mastered', 'solid', 'learning', 'weak', 'unseen
 
 const metrics = computed(() => store.graphMetrics)
 const chapters = computed(() => [...new Set(store.knowledgePoints.map((point) => point.chapter || '未分章'))])
+const chapterOptions = computed(() => [{ value: '', label: '全部章节' }, ...chapters.value.map((chapter) => ({ value: chapter, label: chapter }))])
 const selected = computed(() => store.knowledgePoints.find((point) => point.id === store.focusKnowledgeId) ?? null)
 const selectedMastery = computed(() => (selected.value ? store.knowledgeMastery.get(selected.value.id) : undefined))
 const selectedStat = computed(() => store.knowledgeStats.find((stat) => stat.knowledgeId === selected.value?.id))
@@ -150,14 +152,7 @@ function select(id: string | null) {
     </aside>
 
     <div class="map-toolbar">
-      <label class="select-pill">
-        <span class="sr-only">按章节筛选</span>
-        <select v-model="chapterFilter">
-          <option value="">全部章节</option>
-          <option v-for="chapter in chapters" :key="chapter" :value="chapter">{{ chapter }}</option>
-        </select>
-        <ChevronDown :size="14" aria-hidden="true" />
-      </label>
+      <StudyFilter v-model="chapterFilter" label="按章节筛选" :options="chapterOptions"><Layers :size="16" aria-hidden="true" /></StudyFilter>
     </div>
 
     <ul class="map-legend" aria-label="图例">

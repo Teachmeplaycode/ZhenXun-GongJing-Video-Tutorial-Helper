@@ -1,4 +1,5 @@
 import { questionFigureIds } from './services/questions/questionFigureFields'
+import { getStoredStudySet } from './services/db/indexedDb'
 import { onMounted, onUnmounted, shallowRef, watch } from 'vue'
 import { importStudyFile } from './services/importers/fileImporter'
 import { attachOcrVisuals } from './services/importers/ocrVisuals'
@@ -209,6 +210,17 @@ export function useFrameSeekBridge(store: ReviewStore) {
         return
       }
       if (!requestId) return
+      if (message.type === 'revision-source') {
+        try {
+          const set = await getStoredStudySet(message.setId)
+          if (!set?.questions.length) throw new Error('上一套题库已移除，请选择资料后重新出题。')
+          send({ type: 'revision-result', requestId, ok: true,
+            bank: { title: set.title, questions: set.questions, knowledge: set.knowledge ?? [] } })
+        } catch (error) {
+          send({ type: 'revision-result', requestId, ok: false, error: error instanceof Error ? error.message : '无法读取上一套题库' })
+        }
+        return
+      }
       if (message.type === 'open-import') {
         store.openStation('import')
         send({ type: 'open-result', requestId, ok: true })
@@ -247,7 +259,7 @@ export function useFrameSeekBridge(store: ReviewStore) {
           ? { file: message.source, organize: false, aiReviewDisabled: !store.aiImportEnabled }
           : undefined
         const set = await store.persistImportedFile(
-          { ...message.payload, text: message.payload.text || '' }, `video_${persistId}`, source,
+          { ...message.payload, text: message.payload.text || '' }, `video_${persistId}`, source, message.previousSetId,
         )
         await store.loadStudySet(set)
         store.goTo(1)

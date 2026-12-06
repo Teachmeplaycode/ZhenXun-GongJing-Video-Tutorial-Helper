@@ -531,3 +531,190 @@ def test_ollama_generation_redacts_upstream_response_and_closes_client(conversat
     assert result.status_code == 422
     assert "Ollama 出题失败" in result.json()["detail"] and "private upstream body" not in result.text
     assert model_calls == ["recall-ollama"] and alternate.closed and not default.calls
+
+
+def stream_events(response):
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    return [(packet.splitlines()[0].removeprefix("event: "), json.loads(packet.splitlines()[1].removeprefix("data: ")))
+            for packet in response.text.strip().split("\n\n") if packet.startswith("event: ")]
+
+
+def sequence(monkeypatch, model, replies):
+    pending = iter(replies)
+    prompts = []
+
+    async def respond(messages, usage, *, max_tokens, **kwargs):
+        prompts.append(messages)
+        usage.reasoning = "PRIVATE-REASONING"
+        value = next(pending)
+        yield json.dumps(value, ensure_ascii=False)
+
+    monkeypatch.setattr(model, "stream", respond)
+    return prompts
+
+
+def test_agent_reads_evidence_observes_checks_and_never_exposes_model_reasoning(setup, monkeypatch):
+    client, model, _ = setup
+    prompts = sequence(monkeypatch, model, [
+        {"tool": "read_evidence", "refs": ["E1"]},
+        {"tool": "write_questions", "focus": "重点检查回代过程"},
+        {"questions": []}, generated(2),
+    ])
+    response = client.post("/api/study/questions/stream", json={
+        "material": {"text": "先消元，再回代并检查等式"}, "question_count": 2,
+    })
+    events = stream_events(response)
+    tools = [data["tool"] for event, data in events if event == "step" and data["status"] == "done"]
+    assert tools == ["read_sources", "plan", "read_evidence", "plan", "write_questions",
+                     "check_questions", "write_questions", "check_questions"]
+    assert "PRIVATE-REASONING" not in response.text
+    assert "先消元，再回代并检查等式" in json.loads(prompts[1][-1]["content"])["观察结果"][0]["E1"]
+    assert "上次校验反馈，请修正" in json.loads(prompts[-1][-1]["content"][0]["text"])["本轮工作单"]
+    assert events[-1][0] == "result" and len(events[-1][1]["questions"]) == 2
+
+
+def test_agent_revises_only_selected_question_and_keeps_graph_and_figures(setup, monkeypatch):
+    client, model, _ = setup
+    original = {"id": "first", "type": "short", "stem": "请观察题图解题。", "answer": "消元",
+                "figureAssetIds": ["old-frame"], "explanationFigureAssetIds": ["old-solution"], "knowledgeIds": ["old-k"]}
+    old2 = {"id": "second", "type": "short", "stem": "第二个练习？", "answer": "回代"}
+    plan = {"tool": "write_questions", "layout": ["keep:1", "revise:2"], "focus": "第二题改难一些"}
+    bad = generated(1)
+    bad["questions"][0]["slot"] = 1
+    changed = generated(1)
+    changed["questions"][0]["slot"] = 2
+    prompts = sequence(monkeypatch, model, [plan, bad, changed])
+    response = client.post("/api/study/questions/stream", json={
+        "question_count": 2, "instruction": "只改第二题", "history": [{"role": "user", "content": "重视回代"}],
+        "previous_bank": {"title": "第一次练习", "questions": [original, old2], "knowledge": [
+            {"id": "old-k", "title": "消元", "summary": "消去未知数", "related": ["graph-neighbor"]},
+            {"id": "graph-neighbor", "title": "回代", "summary": "把数值回代"}]},
+    })
+    events = stream_events(response)
+    kind, result = events[-1]
+    assert kind == "result" and result["questions"][0] == original
+    assert len(result["questions"]) == 2 and result["questions"][1]["id"] != "second"
+    assert result["revisionSummary"] == "已修订第 2 题，沿用 1 道原题。本版共 2 题。"
+    assert not result.get("figureAssets")
+    assert {row["id"] for row in result["knowledge"]} >= {"old-k", "graph-neighbor"}
+    new_prompt = json.loads(prompts[1][-1]["content"][0]["text"])["本轮工作单"]
+    assert new_prompt["题位"][0]["待修订原题"]["stem"] == old2["stem"] and len(new_prompt["题位"]) == 1
+    assert new_prompt["对话历史"][0]["content"] == "重视回代"
+    assert "请逐题核对 slot" in response.text
+
+
+def test_agent_stops_invalid_plan_and_rejects_public_and_denied_access(conversation_setup, monkeypatch):
+    client, model, *rest = conversation_setup
+    prompts = sequence(monkeypatch, model, [{"tool": "bogus"}] * 4)
+    req = {"question_count": 1, "session_id": "session-1"}
+    events = stream_events(client.post("/api/study/questions/stream", json=req))
+    assert len(prompts) == 4 and events[-1][0] == "error" and events[-1][1]["status"] == 422
+    assert not any(event == "result" for event, data in events)
+    rest[3].add("session-1")
+    assert client.post("/api/study/questions/stream", json=req).status_code == 403
+    monkeypatch.setattr(router.visitors, "enabled", lambda: True)
+    assert client.post("/api/study/questions/stream", json=req).status_code == 403
+    assert len(prompts) == 4
+
+
+def test_agent_closing_event_stream_cancels_inflight_work():
+    from modules.study.question_agent import keepalive
+
+    async def check():
+        started, closed = asyncio.Event(), asyncio.Event()
+        async def work():
+            try:
+                yield "first"
+                started.set()
+                await asyncio.Event().wait()
+            finally:
+                closed.set()
+        events = keepalive(work())
+        assert await anext(events) == "first"
+        await asyncio.wait_for(started.wait(), 1)
+        await events.aclose()
+        assert closed.is_set()
+    asyncio.run(check())
+
+
+def test_stream_disconnect_cancels_open_model_call_without_finishing_bank(setup, monkeypatch):
+    client, model, _ = setup
+
+    async def simulate():
+        request = json.dumps({"material": {"text": "线性方程组"}, "question_count": 2}).encode()
+        started, closed = asyncio.Event(), asyncio.Event()
+        packets = []
+        async def slow(*args, **kwargs):
+            try:
+                started.set()
+                await asyncio.Event().wait()
+                yield "never"
+            finally:
+                closed.set()
+
+        monkeypatch.setattr(model, "stream", slow)
+        read = False
+        async def receive():
+            nonlocal read
+            if not read:
+                read = True
+                return {"type": "http.request", "body": request, "more_body": False}
+            await started.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message):
+            packets.append(message)
+        scope = {"type": "http", "http_version": "1.1", "method": "POST", "scheme": "http",
+                 "path": "/api/study/questions/stream", "query_string": b"",
+                 "asgi": {"version": "3.0", "spec_version": "2.3"},
+                 "headers": [(b"content-type", b"application/json")],
+                 "server": ("localhost", 80), "client": ("127.0.0.1", 3000)}
+        await asyncio.wait_for(client.app(scope, receive, send), 2)
+        assert closed.is_set()
+        assert not any(b"event: result" in p.get("body", b"") for p in packets)
+    asyncio.run(simulate())
+
+
+def test_stream_timeout_reports_terminal_error_without_publishing_a_partial_bank(setup, monkeypatch):
+    client, model, _ = setup
+    async def slow(*args, **kwargs):
+        await asyncio.sleep(5)
+        yield "{}"
+    monkeypatch.setattr(model, "stream", slow)
+    monkeypatch.setattr(router, "STUDY_AGENT_TIMEOUT", 0.05)
+    events = stream_events(client.post("/api/study/questions/stream", json={"material": {"text": "方程"}}))
+    assert events[-1][0] == "error" and events[-1][1]["status"] == 504
+    assert not any(kind == "result" for kind, _ in events)
+
+
+def test_explicit_edit_scope_rejects_model_attempt_to_replace_other_questions(setup, monkeypatch):
+    client, model, _ = setup
+    old = [{"id": str(i), "type": "short", "stem": f"原题{i}", "answer": "回代"} for i in range(1, 4)]
+    prompts = sequence(monkeypatch, model, [
+        {"tool": "write_questions", "layout": ["new", "new", "new"]},
+        {"tool": "write_questions", "layout": ["keep:1", "revise:2", "keep:3"]}, generated(1),
+    ])
+    events = stream_events(client.post("/api/study/questions/stream", json={
+        "previous_bank": {"questions": old}, "instruction": "只修改第二题的难度", "question_count": 3,
+    }))
+    assert "只允许修订第 2 题" in prompts[1][-1]["content"]
+    assert events[-1][0] == "result" and events[-1][1]["questions"][::2] == old[::2]
+
+
+def test_agent_merges_shared_graph_nodes_and_video_images_across_batches(setup, monkeypatch):
+    client, model, job = setup
+    cached_frame(job, 0)
+    first, last = generated(6), generated(1)
+    last["questions"][0]["stem"] = "独立的第七题"
+    for item in [*first["questions"], *last["questions"]]:
+        item.update(questionFigureEvidenceIds=["E2"], evidenceId="E2")
+    sequence(monkeypatch, model, [{"tool": "write_questions"}, first, last])
+    events = stream_events(client.post("/api/study/questions/stream", json={
+        "question_count": 7, "session_id": job.id,
+    }))
+    kind, bank = events[-1]
+    assert kind == "result" and len(bank["questions"]) == 7
+    assert len(bank["knowledge"]) == 2 and len(bank["figureAssets"]) == 1
+    assert len({item["figureAssetIds"][0] for item in bank["questions"]}) == 1
+    assert len({item["knowledgeIds"][0] for item in bank["questions"]}) == 1

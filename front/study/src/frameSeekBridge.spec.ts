@@ -75,7 +75,7 @@ it.each([
   const persistId = '9b806e38-90c5-433d-b691-b5f1830376cf'
   send({ type: 'import-quiz', requestId: 'save', persistId, payload: parsed.quiz, source: file })
   expect(await result('save')).toMatchObject({ type: 'import-result', ok: true, setId: 'saved-bank' })
-  expect(persist).toHaveBeenCalledWith(parsed.quiz, `video_${persistId}`, { file, organize: false, aiReviewDisabled: true })
+  expect(persist).toHaveBeenCalledWith(parsed.quiz, `video_${persistId}`, { file, organize: false, aiReviewDisabled: true }, undefined)
   send({ type: 'open-set', requestId: 'open', setId: 'saved-bank' })
   expect(await result('open')).toMatchObject({ type: 'open-result', ok: true })
 })

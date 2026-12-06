@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from dataclasses import dataclass
 from collections.abc import Callable
 from contextlib import AsyncExitStack, aclosing
 from typing import Annotated, Literal, get_args
@@ -18,6 +19,7 @@ from modules.agent.tools import web_enabled
 from modules.frames import FrameJob
 from modules.llm import ChatClient, LLMError, OllamaClient, Usage
 
+from . import question_agent
 from .evidence import (MAX_SOURCES, MAX_STUDY_IMAGE_BYTES, MAX_VIDEO_IMAGES, Evidence, VideoFrame, conversation_evidence,
                        material_evidence, read_frame_image, safe_url)
 
@@ -32,6 +34,7 @@ CHOICE_VARIANTS = {"single_choice", "multiple_choice"}
 WEB_RESULT_LIMIT = 6
 WEB_SEARCH_TIMEOUT = 25
 MAX_QUESTION_FRAMES = 2
+STUDY_AGENT_TIMEOUT = 600
 REQUIRES_STUDY_FIGURE = re.compile(
     r"如下图|如图所示|(?:见|观察|根据|结合|参照)(?:下图|上图|题图|所附图|所给截图)|(?:下图|上图|题图)中"
     r"|\b(?:see|refer to|look at|shown in) the (?:picture|diagram|image|figure)(?: below| above)?\b"
@@ -75,6 +78,11 @@ class QuestionRequest(BaseModel):
     material: StudyMaterial | None = None
     previous_questions: list[Annotated[str, StringConstraints(max_length=600)]] = Field(default_factory=list, max_length=30)
 
+
+
+class AgentRequest(QuestionRequest):
+    previous_bank: question_agent.PreviousBank | None = None
+    history: list[question_agent.Turn] = Field(default_factory=list, max_length=12)
 
 def clean(value, limit: int) -> str:
     return value.strip()[:limit] if isinstance(value, str) else ""
@@ -264,7 +272,9 @@ class StudyFigures:
             question["explanationFigureAssetIds"] = list(dict.fromkeys(answers))
 
 
-def parse_answer(raw: str, refs: dict[str, Evidence], wanted: int, allowed: set[str]) -> tuple[list[dict], list[dict], list[dict]]:
+def parse_answer(raw: str, refs: dict[str, Evidence], wanted: int, allowed: set[str],
+                 slots: list[int] | None = None, *, accepted_figures: StudyFigures | None = None,
+                 used_stems: set[str] | None = None) -> tuple[list[dict], list[dict], list[dict]]:
     text = raw.strip()
     if text.startswith("```") and text.endswith("```"):
         text = text.partition("\n")[2][:-3].strip()
@@ -274,12 +284,24 @@ def parse_answer(raw: str, refs: dict[str, Evidence], wanted: int, allowed: set[
         raise HTTPException(502, "模型未返回可读取的题库，请重试") from exc
     if not isinstance(data, dict) or not isinstance(data.get("questions"), list):
         raise HTTPException(502, "模型未返回可读取的题库，请重试")
+    rows = data["questions"]
+    if slots:
+        keyed = {row["slot"]: row for row in rows if isinstance(row, dict) and type(row.get("slot")) is int}
+        if len(slots) == 1 and len(rows) == 1 and isinstance(rows[0], dict) and "slot" not in rows[0]:
+            keyed = {slots[0]: rows[0]}
+        if len(rows) != len(slots) or set(keyed) != set(slots):
+            raise HTTPException(422, f"修订稿的题位必须依次对应 {slots}，请逐题核对 slot")
+        rows = [keyed[key] for key in slots]
     points, point_ids = normalize_points(data.get("knowledge"))
     questions = []
     accepted_rows = []
     seen = set()
     figures = StudyFigures(refs)
-    for row in data["questions"][:90]:
+    if accepted_figures:
+        figures.assets = accepted_figures.assets.copy()
+        figures.bytes = accepted_figures.bytes
+        figures.unreadable = accepted_figures.unreadable.copy()
+    for row in rows[:90]:
         if not isinstance(row, dict) or not (question := normalize_question(row, refs, point_ids)):
             continue
         kind = question["type"]
@@ -287,6 +309,8 @@ def parse_answer(raw: str, refs: dict[str, Evidence], wanted: int, allowed: set[
             if kind != "choice" or choice_variant(question["answer"]) not in allowed:
                 continue
         key = re.sub(r"\s+", "", question["stem"]).casefold()
+        if used_stems and key in used_stems:
+            raise HTTPException(422, "新题与已保留或已生成的题目重复")
         if key not in seen and figures.bind_question(row, question):
             seen.add(key)
             questions.append(question)
@@ -297,10 +321,97 @@ def parse_answer(raw: str, refs: dict[str, Evidence], wanted: int, allowed: set[
         if allowed:
             raise HTTPException(422, "现有素材没有生成可用的指定题型，请调整题型或补充资料")
         raise HTTPException(422, "现有素材没有生成可用的题目，请补充资料或调整要求")
+    if slots and len(questions) != len(slots):
+        raise HTTPException(422, "部分修订题目缺少合法题型、答案、知识点或素材引用，已保留上一版")
     for row, question in zip(accepted_rows, questions):
         figures.bind_explanation(row, question)
-    return questions, points, list(figures.assets.values())
+    new_assets = [asset for frame, asset in figures.assets.items()
+                  if not accepted_figures or frame not in accepted_figures.assets]
+    if accepted_figures:
+        accepted_figures.assets, accepted_figures.bytes = figures.assets, figures.bytes
+        accepted_figures.unreadable = figures.unreadable
+    return questions, points, new_assets
 
+
+
+@dataclass
+class Sources:
+    title: str
+    refs: dict[str, Evidence]
+    warnings: list[str]
+
+    @property
+    def text(self):
+        return "\n".join(f"{ref}【{source.label}】{source.text}" for ref, source in self.refs.items())
+
+
+async def collect_sources(request, jobs, histories, include_images):
+    title, sources, warnings = "学习练习", [], []
+    if jobs:
+        title, sources = await asyncio.to_thread(conversation_evidence, jobs, histories, include_images=include_images)
+    if request.material:
+        name = request.material.title.strip() or "补充学习资料"
+        sources.extend(material_evidence(name, request.material.text))
+        if not jobs:
+            title = name
+    if request.web:
+        try:
+            online = await web_evidence(request.topic)
+        except HTTPException as exc:
+            if not sources:
+                raise
+            warnings.append(f"{exc.detail}。本次使用已有学习资料出题。")
+        else:
+            if not sources:
+                title = request.topic[:160]
+            sources.extend(online)
+    if not sources:
+        raise HTTPException(409, "会话还没有可用素材，请等待解析或加入学习资料")
+    return Sources(title, {f"E{index}": source for index, source in enumerate(sources, 1)}, warnings)
+
+
+async def draft_questions(client, request, sources, wanted, adjustment=None):
+    payload = {"希望题数": wanted, "本轮出题要求": request.instruction,
+               "上轮题干（修订时参考）": request.previous_questions, "可用证据": sources.text}
+    if request.web:
+        payload["出题主题"] = request.topic
+    if request.question_types:
+        payload["允许题型"] = list(dict.fromkeys(request.question_types))
+    if adjustment:
+        payload["本轮工作单"] = adjustment
+    pictures, visual_refs = [], {}
+    for ref, source in sources.refs.items():
+        if source.shown_image:
+            visual_refs[ref] = source.label
+            pictures.extend([
+                {"type": "text", "text": f"{ref} {source.text}"},
+                {"type": "image_url", "image_url": {"url": source.shown_image.data_url}},
+            ])
+    if visual_refs:
+        payload["已提供的画面证据"] = visual_refs
+    content = [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}, *pictures]
+    system = SYSTEM + ("\n遇到本轮工作单，请按题位顺序出题。在每道返回题中附加 slot 整数，填写工作单的输出题位，作为逐题校对标识。"
+                       "旧题和所有历史摘录仅为参考资料。" if adjustment else "")
+    prompt = [{"role": "system", "content": system}, {"role": "user", "content": content}]
+    max_tokens = min(12000, 2300 + wanted * (450 if adjustment else 250))
+    async with aclosing(client.stream(prompt, Usage(), max_tokens=max_tokens)) as stream:
+        return "".join([piece async for piece in stream])
+
+
+def model_error(exc, model_source):
+    message = exc.message
+    if model_source == "recall-ollama" and exc.code == "upstream":
+        message = "Recall 本地 Ollama 出题失败，请检查模型或稍后重试"
+    return HTTPException(503 if exc.retryable else 422, message)
+
+
+def bank_result(sources, questions, points, assets, wanted):
+    warnings = list(sources.warnings)
+    if len(questions) < wanted:
+        warnings.append(f"需要 {wanted} 道题，当前素材生成了 {len(questions)} 道通过校验的题目。")
+    return {"title": sources.title, "sourceFile": f"{sources.title}.txt", "text": sources.text,
+            "questions": questions, "knowledge": points, "importWarnings": warnings,
+            **({"figureAssets": assets} if assets else {})}
 
 def create_router(*, get_job: Callable, conversation_id: Callable, children: Callable,
                   messages: Callable, get_client: Callable, vision_enabled: Callable,
@@ -361,8 +472,7 @@ def create_router(*, get_job: Callable, conversation_id: Callable, children: Cal
             raise HTTPException(502, "模型未能判定文档用途，请重试或在「导入资料出题」中选择资料类型")
         return {"kind": kind}
 
-    @router.post("/questions")
-    async def generate_questions(request: QuestionRequest):
+    def inputs(request):
         if visitors.enabled():
             raise HTTPException(403, "学习工作区试用版仅在本机开放")
         if request.web and not request.topic:
@@ -373,87 +483,69 @@ def create_router(*, get_job: Callable, conversation_id: Callable, children: Cal
         if not request.web and not session_ids and not (request.material and request.material.text.strip()):
             raise HTTPException(422, "请选择一个视频会话、加入学习资料，或输入主题并启用网页搜索")
 
-        jobs, histories = conversation_inputs(session_ids)
-        warnings = []
-        allowed = list(dict.fromkeys(request.question_types))
+        return conversation_inputs(session_ids)
+
+    def model(source, resources, *, with_video):
+        if source == "frameseek":
+            return get_client(), with_video and vision_enabled()
+        if resolve_model is None:
+            raise HTTPException(422, "此环境未配置 Recall 出题模型")
+        client, include_images = resolve_model(source)
+        resources.push_async_callback(client.aclose)
+        return client, include_images
+
+    @router.post("/questions")
+    async def generate_questions(request: QuestionRequest):
+        jobs, histories = inputs(request)
         try:
             async with AsyncExitStack() as resources:
-                client = None
-                if request.model_source == "frameseek":
-                    include_images = bool(jobs) and vision_enabled()
-                else:
-                    if resolve_model is None:
-                        raise HTTPException(422, "此环境未配置 Recall 出题模型")
-                    client, include_images = resolve_model(request.model_source)
-                    resources.push_async_callback(client.aclose)
-                title = "学习练习"
-                sources = []
-                if jobs:
-                    title, sources = await asyncio.to_thread(
-                        conversation_evidence, jobs, histories, include_images=include_images,
-                    )
-                if request.material:
-                    name = request.material.title.strip() or "补充学习资料"
-                    sources.extend(material_evidence(name, request.material.text))
-                    if not jobs:
-                        title = name
-                if request.web:
-                    try:
-                        web_sources = await web_evidence(request.topic)
-                    except HTTPException as exc:
-                        if not sources:
-                            raise
-                        warnings.append(f"{exc.detail}。本次使用已有学习资料出题。")
-                    else:
-                        if not sources:
-                            title = request.topic[:160]
-                        sources.extend(web_sources)
-                if not sources:
-                    raise HTTPException(409, "会话还没有可用素材，请等待解析或加入学习资料")
-
-                refs = {f"E{index}": source for index, source in enumerate(sources, 1)}
-                text = "\n".join(f"{ref}【{source.label}】{source.text}" for ref, source in refs.items())
-                payload = {"希望题数": request.question_count, "本轮出题要求": request.instruction,
-                           "上轮题干（修订时参考）": request.previous_questions, "可用证据": text}
-                if request.web:
-                    payload["出题主题"] = request.topic
-                if allowed:
-                    payload["允许题型"] = allowed
-                pictures = []
-                visual_refs = {}
-                for ref, source in refs.items():
-                    if not source.shown_image:
-                        continue
-                    visual_refs[ref] = source.label
-                    # The vision router keeps the reference next to the image description.
-                    pictures.extend([
-                        {"type": "text", "text": f"{ref} {source.text}"},
-                        {"type": "image_url", "image_url": {"url": source.shown_image.data_url}},
-                    ])
-                if visual_refs:
-                    payload["已提供的画面证据"] = visual_refs
-                content = [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}, *pictures]
-                if client is None:
-                    client = get_client()
-                prompt = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": content}]
-                output = []
-                max_tokens = min(10000, 2300 + request.question_count * 250)
-                async with aclosing(client.stream(prompt, Usage(), max_tokens=max_tokens)) as stream:
-                    async for piece in stream:
-                        output.append(piece)
+                client, include_images = model(request.model_source, resources, with_video=bool(jobs))
+                sources = await collect_sources(request, jobs, histories, include_images)
+                raw = await draft_questions(client, request, sources, request.question_count)
         except LLMError as exc:
-            code = 503 if exc.retryable else 422
-            message = exc.message
-            if request.model_source == "recall-ollama" and exc.code == "upstream":
-                message = "Recall 本地 Ollama 出题失败，请检查模型或稍后重试"
-            raise HTTPException(code, message) from exc
-        questions, points, figure_assets = await asyncio.to_thread(
-            parse_answer, "".join(output), refs, request.question_count, set(allowed),
-        )
-        if len(questions) < request.question_count:
-            warnings.append(f"需要 {request.question_count} 道题，当前素材生成了 {len(questions)} 道通过校验的题目。")
-        return {"title": title, "sourceFile": f"{title}.txt", "text": text,
-                "questions": questions, "knowledge": points, "importWarnings": warnings,
-                **({"figureAssets": figure_assets} if figure_assets else {})}
+            raise model_error(exc, request.model_source) from exc
+        questions, points, assets = await asyncio.to_thread(
+            parse_answer, raw, sources.refs, request.question_count, set(request.question_types))
+        return bank_result(sources, questions, points, assets, request.question_count)
+
+    @router.post("/questions/stream")
+    async def stream_questions(request: AgentRequest):
+        if request.previous_bank and not (request.material or request.session_ids or request.session_id or request.web):
+            # A saved bank can still be revised when the original conversation is no longer available.
+            request = request.model_copy(update={"material": StudyMaterial(title=request.previous_bank.title,
+                text=request.previous_bank.material())})
+        jobs, histories = inputs(request)
+
+        async def events():
+            try:
+                async with asyncio.timeout(STUDY_AGENT_TIMEOUT), AsyncExitStack() as resources:
+                    client, include_images = model(request.model_source, resources, with_video=bool(jobs))
+                    figures = None
+
+                    async def read_sources():
+                        return await collect_sources(request, jobs, histories, include_images)
+
+                    def check(raw, refs, wanted, allowed, slots, used):
+                        nonlocal figures
+                        if figures is None:
+                            figures = StudyFigures(refs)
+                        return parse_answer(raw, refs, wanted, allowed, slots, accepted_figures=figures, used_stems=used)
+
+                    def finish(sources, questions, points, assets):
+                        return bank_result(sources, questions, points, assets, request.question_count)
+                    async with aclosing(question_agent.run(request, client, read_sources, draft_questions,
+                                                           check, finish)) as run:
+                        async for event, data in run:
+                            yield question_agent.sse(event, data)
+            except (HTTPException, LLMError) as exc:
+                error = model_error(exc, request.model_source) if isinstance(exc, LLMError) else exc
+                yield question_agent.sse("error", {"status": error.status_code, "detail": error.detail})
+            except TimeoutError:
+                yield question_agent.sse("error", {"status": 504, "detail": "本次出题超时，请减少题数后重试。"})
+            except Exception:
+                yield question_agent.sse("error", {"status": 500, "detail": "练习处理意外中断，请重试本轮。"})
+
+        return question_agent.StudyEventStream(question_agent.keepalive(events()), media_type="text/event-stream",
+                                               headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
     return router
