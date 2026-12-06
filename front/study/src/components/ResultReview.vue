@@ -204,13 +204,13 @@ function isExpectedOption(label: string): boolean {
       <QuestionFigures :asset-ids="result.question.explanationFigureAssetIds" :asset-urls="figureUrls" label="解析图" />
     </section>
     <section v-if="props.showAnswer && readingEvidence" class="answer-explanation"><strong>原文依据</strong><p lang="en">{{ readingEvidence }}</p></section>
-    <section v-if="props.showAnswer && languageReview" class="answer-explanation language-review" aria-label="AI 点评">
+    <section v-if="languageReview && (props.showAnswer || mathType)" class="answer-explanation language-review" aria-label="AI 点评">
       <div class="language-review__heading">
         <strong>AI 点评</strong>
         <span v-if="languageReview.model" class="muted small">{{ languageReview.model }}</span>
       </div>
       <p><MathText :text="languageReview.summary" :infer="Boolean(mathType)" /></p>
-      <div v-if="alternateReference" class="language-review__alternate">
+      <div v-if="props.showAnswer && alternateReference" class="language-review__alternate">
         <strong>{{ alternateLabel }}</strong>
         <p><MathText :text="alternateReference" :infer="Boolean(mathType)" /></p>
       </div>
@@ -219,14 +219,14 @@ function isExpectedOption(label: string): boolean {
           <dl v-if="issue.original || issue.suggestion">
             <template v-if="issue.original">
               <dt>{{ type === 'translation' ? '原译' : '原答' }}</dt>
-              <dd>{{ issue.original }}</dd>
+              <dd><MathText :text="issue.original" :infer="Boolean(mathType)" /></dd>
             </template>
             <template v-if="issue.suggestion">
               <dt>建议</dt>
-              <dd>{{ issue.suggestion }}</dd>
+              <dd><MathText :text="issue.suggestion" :infer="Boolean(mathType)" /></dd>
             </template>
           </dl>
-          <p v-if="issue.reason" class="muted">{{ issue.reason }}</p>
+          <p v-if="issue.reason" class="muted"><MathText :text="issue.reason" :infer="Boolean(mathType)" /></p>
         </li>
       </ol>
     </section>

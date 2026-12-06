@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, ref } from 'vue'
 import { ImagePlus, X } from 'lucide-vue-next'
 import type { MathQuestionType, MathResponse } from '../types'
 import { readMathPhoto } from '../services/questions/mathPhoto'
 import { isMathImage, mathResponse } from '../services/questions/mathResponse'
 import DrawingPad from './DrawingPad.vue'
-import MathEntry from './MathEntry.vue'
+
+const MathEntry = defineAsyncComponent(() => import('./MathEntry.vue'))
 
 const props = defineProps<{
   type?: MathQuestionType
@@ -37,7 +38,7 @@ const uploadLabel = computed(() => {
   return isDrawing.value ? '上传作图图片' : '上传手写图片'
 })
 
-function update(slot: 0 | 1 | 2, value: string) {
+function update(slot: 1 | 2, value: string) {
   if (props.disabled) return
   const next: MathResponse = [...response.value]
   next[slot] = value
@@ -76,11 +77,8 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="math-answer-fields">
-    <MathEntry v-if="type === 'calculation'" label="最终结果" :model-value="response[0]"
-      :disabled="disabled" :maxlength="2000" @update:model-value="update(0, $event)" />
-    <MathEntry v-if="type === 'calculation' || type === 'proof'" :label="notesLabel" multiline
-      :model-value="response[1]" :disabled="disabled" :rows="type === 'proof' ? 8 : 5"
-      :maxlength="type === 'calculation' ? 9500 : 12000" @update:model-value="update(1, $event)" />
+    <MathEntry v-if="type === 'calculation' || type === 'proof'" :label="notesLabel"
+      :model-value="response[1]" :disabled="disabled" :maxlength="12000" @update:model-value="update(1, $event)" />
     <label v-else-if="!isDrawing" class="field">
       <span>{{ notesLabel }}</span>
       <textarea :value="response[1]" rows="5" maxlength="12000" :disabled="disabled" spellcheck="false"

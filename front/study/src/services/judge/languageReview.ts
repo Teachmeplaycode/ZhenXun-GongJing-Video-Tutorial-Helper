@@ -55,8 +55,8 @@ export async function requestLanguageReview(result: GradedQuestion, assetUrl?: s
   let image: string | undefined
   let problemImage: string | undefined
   if (isMathQuestionType(type) || visualOnly) {
-    const [finalResult, working, attachment] = mathResponse(userAnswer, isMathQuestionType(type) ? type : 'proof')
-    answer = [finalResult.trim() && `结果：${finalResult.trim()}`, working.trim()].filter(Boolean).join('\n')
+    const [, working, attachment] = mathResponse(userAnswer, isMathQuestionType(type) ? type : 'proof')
+    answer = working
     image = isMathImage(attachment) ? attachment : undefined
   }
   if (question.visual && question.visual.source !== 'synthetic_text') {

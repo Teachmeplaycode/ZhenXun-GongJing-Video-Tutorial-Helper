@@ -670,13 +670,14 @@ describe('review store language grading', () => {
     vi.mocked(judgeRequest).mockResolvedValue(review)
     store.currentSet = set
     store.startQuiz()
-    store.setAnswer('washer', [result, steps, ''])
+    const working = steps + '\n' + result
+    store.setAnswer('washer', ['', working, ''])
     await store.submitQuiz()
     const payload = JSON.parse(String(vi.mocked(judgeRequest).mock.calls[0]?.[1]?.body))
-    expect(payload).toMatchObject({ type: 'calculation', answer: `结果：${result}\n${steps}`, reference: result })
+    expect(payload).toMatchObject({ type: 'calculation', answer: working, reference: result })
     expect(payload.image).toBeUndefined()
     expect(saveAttempt).toHaveBeenCalledWith(expect.objectContaining({
-      answers: [{ questionId: 'washer', value: [result, steps, ''] }],
+      answers: [{ questionId: 'washer', value: ['', working, ''] }],
     }))
   })
 
@@ -710,7 +711,7 @@ describe('review store language grading', () => {
     expect(vi.mocked(judgeRequest).mock.calls.map(([url]) => url)).toEqual(Array(3).fill('/api/language/review'))
     const requests = vi.mocked(judgeRequest).mock.calls.map(([, options]) => JSON.parse(String(options?.body)))
     expect(requests).toEqual(expect.arrayContaining([
-      expect.objectContaining({ type: 'calculation', answer: '结果：42', image: photo, reference: '42', rubric: '检查乘法步骤' }),
+      expect.objectContaining({ type: 'calculation', answer: '42', image: photo, reference: '42', rubric: '检查乘法步骤' }),
       expect.objectContaining({ type: 'drawing', answer: '', image: drawing }),
       { type: 'proof', stem: '证明奇数的平方为奇数', answer: proof, reference: '' },
     ]))

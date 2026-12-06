@@ -2,6 +2,7 @@ import { openDB, type DBSchema, type IDBPDatabase } from 'idb'
 import type { QuizDraft } from '../../types'
 import { readLocal, removeLocal, writeLocal } from '../db/browserStorage'
 import { restorePracticeTypes, restoreQuestionType } from '../questions/questionTypes'
+import { isMathQuestionType, mathResponse } from '../questions/mathResponse'
 
 const DRAFT_KEY = 'review.quiz-draft'
 const ACTIVE_DRAFT = 'active'
@@ -28,9 +29,15 @@ function queue<T>(operation: () => Promise<T>): Promise<T> {
 
 function validate(value: QuizDraft | null | undefined): QuizDraft | null {
   if (!value || !Array.isArray(value.questions) || !value.questions.length || !value.answers || !Array.isArray(value.config?.types)) return null
+  const questions = value.questions.map(restoreQuestionType)
+  const answers = { ...value.answers }
+  for (const { id, type } of questions) {
+    if (answers[id] !== undefined && isMathQuestionType(type)) answers[id] = mathResponse(answers[id], type)
+  }
   return {
     ...value,
-    questions: value.questions.map(restoreQuestionType),
+    questions,
+    answers,
     config: { ...value.config, types: restorePracticeTypes(value.config.types) },
   }
 }

@@ -97,6 +97,26 @@ describe('ResultReview', () => {
     expect(wrapper.get('.result-option.expected').text()).toContain('B')
     expect(wrapper.find('.language-review__alternate').exists()).toBe(false)
   })
+
+  it('shows one calculation process from an older submission and its earned points with the key hidden', () => {
+    const base = makeChoiceResult()
+    const result: GradedQuestion = {
+      ...base, question: { ...base.question, type: 'calculation', options: [], answer: '正确结果' },
+      userAnswer: ['25', '先计算 $5^2$。', 'data:image/png;base64,AAAA'],
+      score: 0.65, status: 'partial', expectedAnswer: '正确结果',
+      languageReview: { score: 65, summary: '列式正确，末步符号错误。', referenceAnswer: '标准过程', model: 'mock', issues: [] },
+    }
+    const wrapper = mount(ResultReview, { props: { result, index: 0, showAnswer: false } })
+    const work = wrapper.get('.math-answer-view')
+    expect(work.findAll('dt').map((item) => item.text())).toEqual(['计算过程'])
+    expect(work.text()).toContain('25')
+    expect(work.find('msup').exists()).toBe(true)
+    expect(work.find('img').attributes('src')).toBe('data:image/png;base64,AAAA')
+    expect(wrapper.text()).toContain('AI 评分 · 65 分')
+    expect(wrapper.text()).toContain('列式正确，末步符号错误。')
+    expect(wrapper.text()).not.toContain('标准过程')
+    expect(wrapper.text()).not.toContain('正确结果')
+  })
 })
 
 function makeChoiceResult(): GradedQuestion {

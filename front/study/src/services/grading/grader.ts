@@ -20,7 +20,7 @@ const REVIEW_STATUS: Record<CodeReview['verdict'], GradeStatus> = { correct: 'co
 export function gradeQuestion(question: QuizQuestion, userAnswer: string | string[], submission?: CodeSubmission, review?: CodeReview): GradedQuestion {
   if (isMathQuestionType(question.type)) {
     return { question, userAnswer, expectedAnswer: question.answer, score: 0, status: 'review',
-      detail: hasMathAnswer(question.type, userAnswer) ? '等待视觉模型判题' : '未提交作答' }
+      detail: hasMathAnswer(question.type, userAnswer) ? '等待 AI 判题' : '未提交作答' }
   }
 
   if (isVisualOnlyQuestion(question)) {

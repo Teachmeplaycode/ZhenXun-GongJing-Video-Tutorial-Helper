@@ -1530,7 +1530,7 @@ test('a pasted video is parsed and used without leaving the study conversation',
 })
 
 for (const [layout, width] of [['desktop', 1440], ['mobile', 390]]) {
-  test(`calculation formulas can be entered, restored and reviewed on ${layout}`, async ({ page }) => {
+  test(`inline calculation steps can be edited, restored and reviewed on ${layout}`, async ({ page }) => {
     await page.setViewportSize({ width, height: layout === 'desktop' ? 960 : 844 })
     const mock = new MockApi(page)
     await mock.install()
@@ -1561,70 +1561,127 @@ for (const [layout, width] of [['desktop', 1440], ['mobile', 390]]) {
 
     const quiz = embed.locator('.quiz-page')
     await expect(quiz.getByRole('heading', { level: 2 }).locator('.katex').first()).toBeVisible()
-    const resultBox = quiz.getByRole('group', { name: '最终结果', exact: true })
-    const notesBox = quiz.getByRole('group', { name: '计算过程', exact: true })
-    const resultInput = resultBox.getByRole('textbox', { name: '最终结果', exact: true })
-    const notesInput = notesBox.getByRole('textbox', { name: '计算过程', exact: true })
-
-    await resultInput.fill(String.raw`4\pi/5`)
-    await expect(resultBox.locator('.katex').first()).toBeVisible()
-    await resultInput.press('ControlOrMeta+a')
-    await resultBox.getByRole('button', { name: '最终结果插入公式' }).click()
-    await resultBox.getByRole('button', { name: '分数', exact: true }).click()
-    const top = resultBox.getByRole('textbox', { name: '分子', exact: true })
-    await top.fill(String.raw`4\pi`)
-    await top.press('Tab')
-    const bottom = resultBox.getByRole('textbox', { name: '分母', exact: true })
-    await expect(bottom).toBeFocused()
-    await bottom.fill('5')
-    if (layout === 'mobile') {
-      await resultBox.getByRole('region', { name: '最终结果公式编辑器' }).evaluate((el) => el.scrollIntoView({ block: 'center' }))
-    }
-    await page.screenshot({ path: test.info().outputPath(`math-${layout}-formula-editor.png`), animations: 'disabled' })
-    await resultBox.getByRole('button', { name: '插入到答案', exact: true }).click()
-    await expect(resultInput).toHaveValue(formula)
-    await resultInput.press('ControlOrMeta+z')
-    await expect(resultInput).toHaveValue(String.raw`4\pi/5`)
-    await resultInput.press('ControlOrMeta+Shift+z')
-    await expect(resultInput).toHaveValue(formula)
-    await expect(resultBox.locator('math mfrac')).toHaveCount(1)
-
-    const prefix = '由垫片法，外半径为 1，内半径为 x²。\n所以 '
-    await notesInput.fill(prefix)
-    await notesInput.press('End')
-    await notesBox.getByRole('button', { name: '计算过程插入公式' }).click()
-    await notesBox.getByRole('button', { name: '定积分', exact: true }).click()
-    await notesBox.getByRole('textbox', { name: '下限', exact: true }).fill('0')
-    await notesBox.getByRole('textbox', { name: '上限', exact: true }).fill('1')
-    await notesBox.getByRole('textbox', { name: '被积函数', exact: true }).fill(String.raw`\pi(1-x^4)`)
-    await notesBox.getByRole('textbox', { name: '积分变量', exact: true }).fill('x')
-    await notesBox.getByRole('button', { name: '插入到答案', exact: true }).click()
-    const working = await notesInput.inputValue()
-    expect(working.startsWith(prefix)).toBe(true)
-    expect(working).toContain(String.raw`\int_`)
-    expect(working).toContain(String.raw`\pi(1-x^4)`)
-    await expect(notesBox.locator('.katex').last()).toBeVisible()
+    const editor = quiz.getByRole('textbox', { name: '计算过程', exact: true })
+    const toolbar = quiz.getByRole('group', { name: '公式工具' })
+    const fractionButton = toolbar.getByRole('button', { name: '插入分数', exact: true })
+    const touch = test.info().project.use.hasTouch
+    const insertFraction = () => touch ? fractionButton.tap() : fractionButton.click()
+    const fields = editor.locator('math-field')
+    const field = fields.first()
+    const fieldLatex = (locator) => locator.evaluate((element) => element.getValue('latex'))
+    const latex = () => fieldLatex(field)
+    await expect(quiz.getByRole('textbox', { name: '最终结果', exact: true })).toHaveCount(0)
     await expect(quiz.getByRole('button', { name: '上传手写图片', exact: true })).toBeVisible()
-    for (const control of [resultInput, notesInput]) {
-      expect(await control.evaluate((el) => {
-        const form = el.getBoundingClientRect()
-        return form.left >= 0 && form.right <= el.ownerDocument.documentElement.clientWidth
-      })).toBe(true)
-    }
+
+    // A first-time click must insert and focus a fraction before the answer area has ever had focus.
+    await insertFraction()
+    await expect(field).toBeVisible()
+    await page.keyboard.type('1')
+    await page.keyboard.press('Tab')
+    await page.keyboard.type('2')
+    await page.keyboard.press('Escape')
+    await expect.poll(latex).toMatch(/\\frac\{?1\}?\{?2\}?/)
+    await editor.press('ControlOrMeta+a')
+    await page.keyboard.press('Backspace')
+    await expect(field).toHaveCount(0)
+    await editor.press('ControlOrMeta+z')
+    await expect.poll(latex).toMatch(/\\frac\{?1\}?\{?2\}?/)
+    await editor.press('ControlOrMeta+Shift+z')
+    await expect(field).toHaveCount(0)
+
+    await page.keyboard.insertText('左4π右')
+    await page.keyboard.press('ArrowLeft')
+    await page.keyboard.press('Shift+ArrowLeft')
+    await page.keyboard.press('Shift+ArrowLeft')
+    await insertFraction()
+    await page.keyboard.type('5')
+    await page.keyboard.press('Escape')
+    await expect.poll(latex).toMatch(/\\frac\{4(?:\\pi\s*|π)\}\{?5\}?/)
+    expect(await editor.locator('p').evaluate((p) => [...p.childNodes]
+      .filter((node) => node.nodeType === Node.TEXT_NODE).map((node) => node.textContent))).toEqual(['左', '右'])
+    await editor.press('ControlOrMeta+a')
+    await page.keyboard.press('Backspace')
+    await expect(field).toHaveCount(0)
+
+    const firstLine = '由垫片法，外半径为 1，内半径为 x²。'
+    const secondLine = '所以旋转体体积为'
+    const unit = '（立方单位）'
+    await editor.click()
+    await page.keyboard.insertText(firstLine)
+    await page.keyboard.press('Enter')
+    await page.keyboard.insertText(secondLine + '。')
+    // A collapsed caret in the middle of existing prose must also survive the toolbar click.
+    await page.keyboard.press('ArrowLeft')
+    await insertFraction()
+    await expect(field).toBeVisible()
+    await page.keyboard.type('4')
+    const piButton = toolbar.getByRole('button', { name: '插入圆周率', exact: true })
+    if (touch) await piButton.tap()
+    else await piButton.click()
+    await expect(fields).toHaveCount(1)
+    await page.keyboard.press('Tab')
+    await page.keyboard.type('6')
+    await expect.poll(latex).toMatch(/\\frac\{4(?:\\pi\s*|π)\}\{?6\}?/)
+    await page.screenshot({ path: test.info().outputPath(`math-${layout}-formula-editor.png`), animations: 'disabled' })
+    if (touch) await quiz.getByRole('button', { name: '返回正文' }).tap()
+    else await page.keyboard.press('Escape')
+    await page.keyboard.insertText(unit)
+    await expect(editor).toContainText(secondLine)
+    await expect(editor).toContainText(unit + '。')
+
+    // MathLive routes pointer events through its own layer over the typeset glyph.
+    const denominator = field.getByText('6', { exact: true }).last()
+    await field.scrollIntoViewIfNeeded()
+    const digit = await denominator.boundingBox()
+    expect(digit).toBeTruthy()
+    await page.mouse.dblclick(digit.x + digit.width / 2, digit.y + digit.height / 2)
+    await page.keyboard.type('5')
+    await page.keyboard.press('Escape')
+    const fractionLatex = await latex()
+    expect(fractionLatex).toMatch(/\\frac\{4(?:\\pi\s*|π)\}\{?5\}?/)
+    const line = editor.locator('p').last()
+    const box = await line.boundingBox()
+    const endOfLine = { position: { x: Math.floor(box.width) - 2, y: Math.floor(box.height) - 2 } }
+    if (touch) await line.tap(endOfLine)
+    else await line.click(endOfLine)
+    await page.keyboard.press('Enter')
+    const check = '核对积分：π 乘以'
+    await page.keyboard.insertText(check)
+    const integralButton = toolbar.getByRole('button', { name: '插入定积分', exact: true })
+    if (touch) await integralButton.tap()
+    else await integralButton.click()
+    const integral = fields.nth(1)
+    await expect(integral).toBeVisible()
+    await page.keyboard.type('0')
+    await page.keyboard.press('Tab')
+    await page.keyboard.type('1')
+    await page.keyboard.press('Tab')
+    await page.keyboard.type('1-x^4')
+    await page.keyboard.press('Escape')
+    await page.keyboard.insertText('。')
+    const integralLatex = await fieldLatex(integral)
+    expect(integralLatex).toMatch(/\\int_\{?0\}?\^\{?1\}?/)
+    expect(integralLatex).toMatch(/1-x\^\{?4\}?/)
+    expect(await editor.evaluate((el) => {
+      const rect = el.getBoundingClientRect()
+      return rect.left >= 0 && rect.right <= el.ownerDocument.documentElement.clientWidth
+    })).toBe(true)
     await quiz.locator('.quiz-stage').screenshot({ path: test.info().outputPath(`math-${layout}-answer.png`), animations: 'disabled' })
 
     await page.reload()
     await rail.getByRole('button', { name: '个人知识库' }).click()
     await embed.getByRole('navigation', { name: '工作区' }).getByRole('button', { name: '练习', exact: true }).click()
-    await expect(resultInput).toHaveValue(formula)
-    await expect(notesInput).toHaveValue(working)
-    await expect(resultBox.locator('math mfrac')).toHaveCount(1)
+    await expect(editor).toContainText(firstLine)
+    await expect(editor).toContainText(unit + '。')
+    await expect.poll(latex).toBe(fractionLatex)
+    await expect.poll(() => fieldLatex(integral)).toBe(integralLatex)
     await quiz.getByRole('button', { name: '交卷', exact: true }).click()
 
     const review = embed.locator('.result-review')
     await expect(review.locator('.math-answer-view dd').first().locator('math mfrac')).toHaveCount(1)
     await expect(review.locator('.math-answer-view dd').last()).toContainText('由垫片法')
     await expect(review.locator('.math-answer-view dd').last().locator('.katex').last()).toBeVisible()
+    await expect(review.locator('.math-answer-view math mo').filter({ hasText: '∫' })).toHaveCount(1)
     await expect(review.locator('.compare-grid > section').last().locator('math mfrac')).toHaveCount(1)
     // The accessible MathML can be correct even when application CSS moves both numbers below the fraction bar.
     for (const fraction of await review.locator('.compare-grid .katex-html .mfrac').all()) {
@@ -1641,7 +1698,7 @@ for (const [layout, width] of [['desktop', 1440], ['mobile', 390]]) {
     }
     await expect(review.locator('.answer-explanation .katex').last()).toBeVisible()
     expect(graded).toHaveLength(1)
-    expect(graded[0].answer).toBe(`结果：${formula}\n${working}`)
+    expect(graded[0].answer).toBe(`${firstLine}\n${secondLine}\\(${fractionLatex}\\)${unit}。\n${check}\\(${integralLatex}\\)。`)
     await review.screenshot({ path: test.info().outputPath(`math-${layout}-review.png`), animations: 'disabled' })
   })
 }

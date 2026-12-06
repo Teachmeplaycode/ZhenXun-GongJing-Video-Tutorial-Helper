@@ -18,7 +18,6 @@ from .settings_store import default_store, role_model_settings
 from .writing_language import WRITING_LANGUAGE_NAMES, WritingLanguage, dominant_prose_language, required_writing_language
 
 router = APIRouter(prefix="/api/language")
-VISUAL_TYPES = {"calculation", "drawing", "proof"}
 IMAGE_FORMATS = {"data:image/png;base64": "PNG", "data:image/jpeg;base64": "JPEG", "data:image/webp;base64": "WEBP"}
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
 MAX_IMAGE_PIXELS = 20_000_000
@@ -41,9 +40,9 @@ RUBRIC_BY_TYPE = {
     "reading": "答案符合原文与问题 60、关键信息和依据 30、表达清晰 10。根据 passage 或题干里的原文判断，接受等价表述。题目未要求引用时，能够用原文支撑即可。",
     "short": "先从题面确定各个得分点，再核对事实、概念和推理。准确完成的得分点给满分，方向正确但缺关键信息或论证时给部分分。接受意思一致的不同表述。",
     "code": "根据题意和已提供的测试结果检查算法、实现、边界情况与复杂度。反馈指出实际问题并给出改法。只引用提供的运行结果，未运行时不要声称执行过程序。",
-    "calculation": "列式与方法 35、关键步骤和运算 45、最终结果与单位或精度 20。步骤正确时给相应过程分，后续受同一笔误影响时避免重复扣分。接受等价表达、不同正确算法和符合要求的近似值。题目只要求结果时按结果评分。",
+    "calculation": "从整份计算过程识别列式、推导和结论，结论可以写在任一步。按题中评分要点给分；未指定时列式与方法 35、关键步骤和运算 45、结果与单位或精度 20。未算完或算错结论也按已经完成的步骤给分，同一笔误避免重复扣分。接受等价表达、不同正确算法和符合要求的近似值。题目只要求结果时按结果评分。summary 点明已得分的步骤及主要失分处。",
     "drawing": "结构或几何关系 55、标注与数量信息 30、要素完整度 15。核对点线和相对位置、坐标标度、角度、箭头、连接、分支及标签等要求。题目要求按比例时才评价比例。允许约束下的等价画法，图上看不到的细节不能算已完成。",
-    "proof": "正确使用已知条件和定义 25、推理链与关键步骤 55、结论与所需范围 20。接受不同有效证法。指出循环论证、缺失论据、逆命题混用或遗漏情况，依已完成的论证给部分分。",
+    "proof": "结合整段证明按题中评分要点评价。未指定时正确使用已知条件和定义 25、推理链与关键步骤 55、结论与所需范围 20。接受不同有效证法。指出循环论证、缺失论据、逆命题混用或遗漏情况，依已完成的论证给部分分。summary 点明成立的推理及缺失的关键环节。",
 }
 
 VISUAL_CONTEXT = """按标签区分题干原图与学生作答图。直接看图核对文字、笔迹、符号、位置和图形关系，把图片和文字结合起来判分。"""
@@ -182,8 +181,7 @@ def parse_language_review(raw: str, answer: str, *, has_answer_image: bool = Fal
     return {"score": round(score), "summary": summary.strip()[:600], "referenceAnswer": reference.strip()[:8000], "issues": issues}
 
 
-def vision_reviewer_settings() -> tuple[dict, str]:
-    settings = default_store().get(secret=True)
+def vision_reviewer_settings(settings: dict) -> tuple[dict, str]:
     if settings.get("visionReviewer") == "ollama":
         return role_model_settings(settings, "visionReviewer", "visionReviewApiModel", "visionReviewModel")
     if not settings["apiKey"]:
@@ -192,6 +190,16 @@ def vision_reviewer_settings() -> tuple[dict, str]:
     if not model:
         raise HTTPException(400, "请在设置里为当前云端 API 选择支持图像输入的视觉判分模型")
     return {**settings, "generator": "api", "model": model}, model
+
+
+async def language_reviewer_settings(question_type: str, has_image: bool) -> tuple[dict, str]:
+    if has_image or question_type in {"calculation", "proof"}:
+        settings = default_store().get(secret=True)
+        # Preserve explicit math-grader choices on existing installations. A
+        # typed proof or calculation also works with just the text grader.
+        if has_image or settings["visionReviewer"] == "ollama" or settings["visionReviewApiModel"]:
+            return vision_reviewer_settings(settings)
+    return await reviewer_settings()
 
 
 async def check_local_vision_model(client: httpx.AsyncClient, url: str, model: str):
@@ -243,13 +251,13 @@ def writing_review_policy(data: LanguageReviewInput) -> tuple[Optional[WritingLa
 
 @router.post("/review")
 async def review_language(data: LanguageReviewInput):
-    visual = data.type in VISUAL_TYPES or bool(data.image or data.problemImage)
+    visual = bool(data.image or data.problemImage)
     if data.type == "drawing" and not data.image:
         raise HTTPException(422, "请在画板上作答或上传作答图片")
     student_text = "\n".join(data.submittedBlanks) if data.submittedBlanks else data.answer
     if not student_text.strip() and not data.image:
         raise HTTPException(422, "请输入作答或上传作答图片" if visual else "请输入作答")
-    settings, model = vision_reviewer_settings() if visual else await reviewer_settings()
+    settings, model = await language_reviewer_settings(data.type, visual)
     local = settings["generator"] == "ollama"
     writing_language, writing_policy = writing_review_policy(data)
     try:
@@ -264,8 +272,6 @@ async def review_language(data: LanguageReviewInput):
                     "先按各项评分依据分别核对，score 填各项实际得分之和。"
                     "按 JSON 格式返回全部字段。可判时 cannotGrade 为 false。无法判分时 cannotGrade 为 true，其余字段可填零或留空。"
                 )
-                if data.type == "calculation":
-                    instruction += "最终结果出错时，已经正确完成的计算过程仍得相应步骤分。"
             result = await ai_import.chat_json(client, settings, review_prompt(data, visual, writing_policy), review_parts(data),
                                                instruction,
                                                lambda raw: parse_language_review(

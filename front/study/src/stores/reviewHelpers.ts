@@ -1,5 +1,5 @@
 import type { OcrBox, OcrPage, ParsedQuestion, QuestionOption, StudySet } from '../types'
-import { hasMathAnswer, isMathImage, isMathQuestionType, mathResponse } from '../services/questions/mathResponse'
+import { hasMathAnswer, isMathQuestionType } from '../services/questions/mathResponse'
 import { isVisualOnlyQuestion } from '../services/questions/visualQuestion'
 
 export function clampBox(box: OcrBox): OcrBox {
@@ -34,10 +34,7 @@ export function hasAnswer(value: string | string[] | undefined): boolean {
 
 export function hasQuestionAnswer(question: Pick<ParsedQuestion, 'type' | 'visual'>, value: string | string[] | undefined): boolean {
   if (isMathQuestionType(question.type)) return hasMathAnswer(question.type, value)
-  if (isVisualOnlyQuestion(question)) {
-    const [result, working, image] = mathResponse(value)
-    return Boolean(result.trim() || working.trim() || isMathImage(image))
-  }
+  if (isVisualOnlyQuestion(question)) return hasMathAnswer('proof', value)
   return hasAnswer(value)
 }
 
