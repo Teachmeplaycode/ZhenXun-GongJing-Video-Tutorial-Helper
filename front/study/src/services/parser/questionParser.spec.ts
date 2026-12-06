@@ -184,6 +184,50 @@ B．第二项
     })
   })
 
+  it('preserves a detached choice key after a bare answer label and leaves the next genuinely blank key alone', () => {
+    const questions = parseQuestions(`一．选择题
+1．请选择第一道题的选项。
+A．甲
+B．乙
+答：
+
+B
+2．请选择第二道题的选项。
+A．甲
+B．乙
+答：
+3．请选择第三道题的选项。
+A．甲
+B．乙
+答：A`)
+    expect(questions.map(({ answer, answerSource }) => [answer, answerSource])).toEqual([
+      ['B', 'source'], ['', 'missing'], ['A', 'source'],
+    ])
+  })
+
+  it('accepts scored numeric answer rows matching all application prompts and leaves ordinary subprompts intact', () => {
+    const questions = parseQuestions(`四．应用题
+6、页号多少位？（3分）最多多少页？（3分）6000在第几页？（2分）页内偏移是多少？（2分）
+(1) 6（3分）
+(2) 64 (3分)
+(3) 5（2分）、 880(2分)
+7、给定以下输入，说明结果。
+(1) 6（3分）
+(2) 64（3分）
+8、做两步计算。
+(1) 求和？（3分）
+(2) 求差？（2分）`)
+    expect(questions[0]).toMatchObject({
+      sourceSection: '应用题', type: 'calculation', answerSource: 'source',
+      answer: '(1) 6（3分）\n(2) 64 (3分)\n(3) 5（2分）、 880(2分)',
+    })
+    expect(questions[0].stem).not.toContain('(1) 6')
+    expect(questions[1]).toMatchObject({ sourceSection: '应用题', answer: '' })
+    expect(questions[1].stem).toContain('(1) 6')
+    expect(questions[2]).toMatchObject({ sourceSection: '应用题', answer: '' })
+    expect(questions[2].stem).toContain('(1) 求和？')
+  })
+
   it('parses true false questions', () => {
     const questions = parseQuestions(`
 1.开发软件就是编写程序。（  ）

@@ -67,7 +67,7 @@ export function parseAnnotatedQuestions(text: string): ParsedQuestion[] {
   let sourceSection: string | undefined
   let passage: string[] = []
   let number = 0
-  let answered = false
+  let answerState: 'none' | 'bare' | 'present' = 'none'
 
   for (const line of text.split('\n')) {
     const section = annotatedQuestionSection(line)
@@ -78,7 +78,7 @@ export function parseAnnotatedQuestions(text: string): ParsedQuestion[] {
       sourceSection = section?.label
       passage = []
       number = 0
-      answered = false
+      answerState = 'none'
       continue
     }
     const sharedPassage = hint === 'reading' || hint === 'passage_cloze'
@@ -86,7 +86,7 @@ export function parseAnnotatedQuestions(text: string): ParsedQuestion[] {
       if (current) blocks.push(current)
       current = undefined
       passage = [line]
-      answered = false
+      answerState = 'none'
       continue
     }
     if (!line.trim()) {
@@ -95,10 +95,10 @@ export function parseAnnotatedQuestions(text: string): ParsedQuestion[] {
       continue
     }
     const numberedMatch = line.match(numberedMarker)
-    const isAnswer = annotatedAnswerMarker.test(line)
+    const answerMarker = line.match(annotatedAnswerMarker)
     const numbered = Boolean(numberedMatch) || /^\s*编程题[一二三四五六七八九十\d]+/.test(line)
     if (sharedPassage && !current && !numbered) {
-      if (isAnswer && passage.length) {
+      if (answerMarker && passage.length) {
         current = { lines: passage, hint, sourceSection, passage: '', number: ++number }
         passage = []
       } else {
@@ -106,16 +106,20 @@ export function parseAnnotatedQuestions(text: string): ParsedQuestion[] {
         continue
       }
     }
-    const nextUnnumbered = answered && ['choice', 'blank', 'true_false'].includes(hint ?? '') && !isAnswer
+    const detachedChoiceKey = hint === 'choice' && answerState === 'bare'
+      && /^(?:[A-H](?:[\s、,，]*[A-H])*|[（(][1-8][）)](?:[\s、,，]*[（(][1-8][）)])*)$/i.test(line.trim())
+    const nextUnnumbered = answerState !== 'none' && ['choice', 'blank', 'true_false'].includes(hint ?? '')
+      && !answerMarker && !detachedChoiceKey
     if (numbered || nextUnnumbered || (!current && hint)) {
       if (current) blocks.push(current)
       number = numberedMatch ? Number(numberedMatch[1]) : number + 1
       current = { lines: [], hint, sourceSection, passage: passage.join('\n').trim(), number }
-      answered = false
+      answerState = 'none'
     }
     if (!current) continue
     current.lines.push(line)
-    if (isAnswer) answered = true
+    if (answerMarker) answerState = answerMarker[1].trim() ? 'present' : 'bare'
+    else if (detachedChoiceKey) answerState = 'present'
   }
   if (current) blocks.push(current)
   return blocks.filter((block) => isReadingWritingQuestionType(block.hint) || isSpecializedType(block.hint)
@@ -144,13 +148,38 @@ function hasNumberedChoiceOptions(block: Block): boolean {
   return hasCompleteChoiceOptions(parseOptions(block.lines.slice(1)))
 }
 
+const numericGrade = String.raw`[（(]\s*(\d+(?:\.\d+)?)\s*分\s*[）)]`
+const gradedNumber = String.raw`[+-]?\d+(?:\.\d+)?\s*` + numericGrade
+const gradedNumberedLine = new RegExp(String.raw`^\s*[（(](\d+)[）)]\s*` + gradedNumber
+  + `(?:\\s*[、,，;；]\\s*${gradedNumber})*\\s*$`)
+
+/** Detect a scored numeric answer list only when it matches all scored parts of the prompt. */
+function implicitNumericAnswerIndex(block: Block): number {
+  if (block.sourceSection !== '应用题') return -1
+  const numberedAnswers = block.lines.map((line, index) => ({ line: line.trim(), index }))
+    .filter(({ line }) => line)
+  const first = numberedAnswers.findIndex(({ line }) => gradedNumberedLine.exec(line)?.[1] === '1')
+  if (first <= 0) return -1
+  const answers = numberedAnswers.slice(first)
+  if (answers.length < 2 || answers.some(({ line }, index) => Number(gradedNumberedLine.exec(line)?.[1]) !== index + 1)) {
+    return -1
+  }
+  const prompt = numberedAnswers.slice(0, first).map(({ line }) => line).join('\n')
+  const questionMarks = [...prompt.matchAll(new RegExp(`[？?]\\s*${numericGrade}`, 'g'))].map((match) => match[1])
+  const answerMarks = answers.flatMap(({ line }) => [...line.matchAll(new RegExp(numericGrade, 'g'))].map((match) => match[1]))
+  return questionMarks.length === answerMarks.length && questionMarks.every((mark, index) => mark === answerMarks[index])
+    ? answers[0].index : -1
+}
+
 function parseBlock(block: Block, index: number): ParsedQuestion {
   const markerIndex = block.lines.findIndex((line) => annotatedAnswerMarker.test(line))
-  const inferredType = specializedPromptType(block.lines[0] ?? '')
+  const implicitAnswerIndex = markerIndex < 0 ? implicitNumericAnswerIndex(block) : -1
+  const inferredType = implicitAnswerIndex >= 0 ? 'calculation' : specializedPromptType(block.lines[0] ?? '')
   const typeHint = block.sourceSection === '应用题' ? inferredType ?? 'short' : block.hint
   const analysisIndex = isSpecializedType(typeHint ?? inferredType)
     ? block.lines.findIndex((line) => specializedAnalysisMarker.test(line)) : -1
-  const stemEnd = Math.min(markerIndex < 0 ? block.lines.length : markerIndex, analysisIndex < 0 ? block.lines.length : analysisIndex)
+  const answerIndex = markerIndex >= 0 ? markerIndex : implicitAnswerIndex
+  const stemEnd = Math.min(answerIndex < 0 ? block.lines.length : answerIndex, analysisIndex < 0 ? block.lines.length : analysisIndex)
   const before = block.lines.slice(0, stemEnd).filter((line) => line.trim())
   const firstLine = before.shift() ?? ''
   const first = (firstLine.match(numberedMarker)?.[2] ?? firstLine).trim()
@@ -158,7 +187,9 @@ function parseBlock(block: Block, index: number): ParsedQuestion {
   const numericOptions = typeHint === 'choice' && !letteredOptions.length ? parseNumericOptions(before) : []
   const detectedOptions = numericOptions.length ? numericOptions : letteredOptions
   const answerTail = block.lines.slice(markerIndex + 1, analysisIndex > markerIndex ? analysisIndex : undefined)
-  const rawAnswer = markerIndex < 0 ? '' : [block.lines[markerIndex].match(annotatedAnswerMarker)?.[1] ?? '', ...answerTail].join('\n').trim()
+  const rawAnswer = implicitAnswerIndex >= 0
+    ? block.lines.slice(implicitAnswerIndex).filter((line) => line.trim()).map((line) => line.trim()).join('\n')
+    : markerIndex < 0 ? '' : [block.lines[markerIndex].match(annotatedAnswerMarker)?.[1] ?? '', ...answerTail].join('\n').trim()
   const type = typeHint ?? (detectedOptions.length >= 2 ? 'choice' : /^[√×]/.test(rawAnswer) ? 'true_false' : /_{2,}/.test(first) ? 'blank' : inferredType ?? 'short')
   const options = ['choice', 'reading', 'passage_cloze'].includes(type) ? detectedOptions : []
   const choice = type === 'choice' || ((type === 'reading' || type === 'passage_cloze') && options.length >= 2)

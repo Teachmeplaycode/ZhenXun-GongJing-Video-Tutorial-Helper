@@ -317,7 +317,11 @@ export const useReviewStore = defineStore('review', {
               if (multiFile) imported = await this.collectOcrImport(imported, signal)
               signal.throwIfAborted()
               set = await this.persistImportedFile(imported, item.jobId,
-                settings.mode === 'questions' ? { file, organize: false, aiReviewDisabled: true } : undefined)
+                {
+                  ...(settings.mode === 'questions' ? { file } : {}),
+                  organize: false,
+                  aiReviewDisabled: true,
+                })
             }
             item.studySetId = set.id
             item.importWarnings = set.importWarnings
@@ -443,7 +447,7 @@ export const useReviewStore = defineStore('review', {
       return { ...imported, text, ocr: { ...ocr, assets: [...assets.values()] } }
     },
 
-    async persistImportedFile(imported: ImportedText, jobId?: string, source?: { file: File; organize: boolean; aiReviewDisabled?: boolean }): Promise<StudySet> {
+    async persistImportedFile(imported: ImportedText, jobId?: string, source?: { file?: File; organize: boolean; aiReviewDisabled?: boolean }): Promise<StudySet> {
       const id = jobId ? `set_${jobId}` : createId('set')
       const existing = this.recentSets.find((set) => set.id === id)
       if (existing) return existing
@@ -453,7 +457,7 @@ export const useReviewStore = defineStore('review', {
         throw new Error('没有识别到题目，请检查文件内容或使用 AI 整理')
       }
       const now = Date.now()
-      const sourceAssetId = source ? `${id}_source` : undefined
+      const sourceAssetId = source?.file ? `${id}_source` : undefined
       const isDocx = /\.docx$/i.test(imported.sourceFile)
       const figureAssets = imported.figureAssets ?? []
       const figureIds = new Set(figureAssets.map(({ id }) => id))
@@ -499,7 +503,7 @@ export const useReviewStore = defineStore('review', {
         updatedAt: now,
       }
       const assets = importedAssetsToStudyAssets([...(imported.ocr?.assets ?? []), ...figureAssets], id, now)
-      if (source && sourceAssetId) assets.push({
+      if (source?.file && sourceAssetId) assets.push({
         id: sourceAssetId,
         studySetId: id,
         mimeType: source.file.type || 'application/octet-stream',
