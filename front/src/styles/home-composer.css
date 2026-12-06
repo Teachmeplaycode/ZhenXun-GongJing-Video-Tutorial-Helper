@@ -389,9 +389,9 @@
   background: var(--bg-surface);
   box-shadow: var(--home-composer-depth-shadow, 0 22px 58px -36px color-mix(in srgb, var(--text-primary) 48%, transparent));
 }
-.app--idle .home-composer__box:focus-within {
-  border-color: var(--border-focus);
-  box-shadow: var(--home-composer-depth-shadow, none);
+.app--idle .import-slide.home-composer__box:focus-within {
+  border-color: var(--home-panel-rule);
+  box-shadow: var(--home-composer-depth-shadow, 0 22px 58px -36px color-mix(in srgb, var(--text-primary) 48%, transparent));
 }
 .home-composer__header {
   display: grid;
