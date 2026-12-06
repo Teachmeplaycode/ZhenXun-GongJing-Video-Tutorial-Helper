@@ -321,17 +321,23 @@ export default function NoteEditor({ jobId }) {
           <span className="mono-sm nb-bar__save" data-state={saveState} role="status">{savedLabel}</span>
         </div>
         <div className="nb-bar__tools">
-          <button type="button" className="btn btn--ghost" onClick={addText}>添加文字</button>
-          <button type="button" className="btn btn--ghost" onClick={relayout} title="按页面顺序重新排列标题、小节和图片">整理布局</button>
+          <div className="nb-bar__group" role="group" aria-label="画布编辑">
+            <button type="button" className="btn btn--ghost" onClick={addText}>添加文字</button>
+            <button type="button" className="btn btn--ghost" onClick={relayout} title="按页面顺序重新排列标题、小节和图片">整理布局</button>
+          </div>
+          <span className="nb-bar__divider" aria-hidden="true" />
           <span className="nb-zoom">
             <button type="button" className="icon-btn" onClick={() => zoomCenter(1 / 1.2)} aria-label="缩小">−</button>
             <button type="button" className="nb-zoom__value mono-sm" onClick={fit} title="适应宽度，回到顶部（⌘/Ctrl + 0）">{Math.round(v.zoom * 100)}%</button>
             <button type="button" className="icon-btn" onClick={() => zoomCenter(1.2)} aria-label="放大">+</button>
           </span>
-          <button type="button" className="btn btn--ghost" onClick={print}>打印 / PDF</button>
-          <button type="button" className="btn btn--ghost" onClick={(event) => previewExport('page', event.currentTarget)}>预览</button>
-          <button type="button" className="btn btn--ghost" onClick={(event) => previewExport('image', event.currentTarget)}>存为长图</button>
-          <button type="button" className="btn btn--dark" onClick={exportMarkdown}>导出 Markdown</button>
+          <span className="nb-bar__divider" aria-hidden="true" />
+          <div className="nb-bar__group" role="group" aria-label="导出与预览">
+            <button type="button" className="btn btn--ghost" onClick={(event) => previewExport('page', event.currentTarget)}>预览</button>
+            <button type="button" className="btn btn--ghost" onClick={(event) => previewExport('image', event.currentTarget)}>存为长图</button>
+            <button type="button" className="btn btn--ghost" onClick={print}>打印 / PDF</button>
+            <button type="button" className="btn btn--dark" onClick={exportMarkdown}>导出 Markdown</button>
+          </div>
         </div>
       </header>
 

@@ -127,17 +127,28 @@ export default function NotesTab({ video, messages = [], conversation, stepsToNo
   const failure = generation?.status === 'failed' ? generation.message || '笔记生成失败，可重试。' : ''
   return <div className="notes-tab">
     {note ? <div className="notes-tab__done">
-      <span className="notes-tab__label">当前笔记</span>
-      <h3 className="notes-tab__title">{note.title}</h3>
+      <div className="notes-tab__head">
+        <span className="notes-tab__label">当前笔记</span>
+        <h3 className="notes-tab__title">{note.title}</h3>
+      </div>
       {note.summary ? <p className="body-sm notes-tab__summary"><MathText text={note.summary} /></p> : null}
-      <p className="caption muted">{note.sections.length} 节 · {note.sections.reduce((n, s) => n + (s.figures?.length || 0), 0)} 张配图 · 思维导图 {note.mindmap?.children?.length || 0} 个分支</p>
-      <ol className="notes-tab__sections">{note.sections.slice(0, 8).map((s) => <li key={s.id}>{s.title}</li>)}{note.sections.length > 8 ? <li className="muted">…还有 {note.sections.length - 8} 节</li> : null}</ol>
+      <div className="notes-tab__stats" aria-label="笔记统计">
+        <span className="notes-stat"><strong>{note.sections.length}</strong> 节</span>
+        <span className="notes-stat"><strong>{note.sections.reduce((n, s) => n + (s.figures?.length || 0), 0)}</strong> 张配图</span>
+        <span className="notes-stat">导图 <strong>{note.mindmap?.children?.length || 0}</strong> 分支</span>
+      </div>
+      <div className="notes-tab__toc">
+        <ol className="notes-tab__sections">{note.sections.slice(0, 8).map((s) => <li key={s.id}>{s.title}</li>)}</ol>
+        {note.sections.length > 8 ? <p className="notes-tab__more muted">其余 {note.sections.length - 8} 节可在编辑器中查看</p> : null}
+      </div>
       <div className="notes-tab__actions">
-        <button type="button" className="btn btn--dark" onClick={openEditor}>打开笔记编辑器</button>
-        <button type="button" className="btn btn--ghost" onClick={(event) => openPreview('current', event.currentTarget)}>预览导出</button>
-        <button type="button" className="btn btn--ghost"
-          onClick={(event) => setImagePreview({ src: notesImageUrl(jobId), entranceOrigin: captureWindowOrigin(event.currentTarget) })}>存为长图</button>
-        <a className="btn btn--ghost" href={notesExportUrl(jobId)} download>导出 Markdown（含图）</a>
+        <button type="button" className="btn btn--dark notes-tab__primary" onClick={openEditor}>打开笔记编辑器</button>
+        <div className="notes-tab__exports">
+          <button type="button" className="btn btn--ghost" onClick={(event) => openPreview('current', event.currentTarget)}>预览导出</button>
+          <button type="button" className="btn btn--ghost"
+            onClick={(event) => setImagePreview({ src: notesImageUrl(jobId), entranceOrigin: captureWindowOrigin(event.currentTarget) })}>存为长图</button>
+          <a className="btn btn--ghost notes-tab__md-link" href={notesExportUrl(jobId)} download>导出 Markdown（含图）</a>
+        </div>
       </div>
     </div> : !running ? <div className="bench__idle">
       <IconBook size={28} /><h3>生成笔记</h3>
