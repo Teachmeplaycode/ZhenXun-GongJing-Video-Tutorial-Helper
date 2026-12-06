@@ -50,10 +50,19 @@ def _segments(data: object, chunk: Chunk) -> list[dict]:
     return sorted(result, key=lambda row: row["start"])
 
 
-async def _recognize(client: httpx.AsyncClient, model: str, language: str, chunk: Chunk) -> list[dict]:
+async def _recognize(
+    client: httpx.AsyncClient,
+    model: str,
+    language: str,
+    chunk: Chunk,
+    *,
+    context_terms: list[str] | None = None,
+) -> list[dict]:
     data = {"model": model, "response_format": "verbose_json", "timestamp_granularities[]": "segment"}
     if language and language != "auto":
         data["language"] = language
+    if context_terms:
+        data["prompt"] = "、".join(context_terms)[:200]
     try:
         async with asyncio.timeout(180):
             response = await client.post(ENDPOINT, data=data, files={"file": ("audio.wav", chunk.wav, "audio/wav")})
@@ -76,6 +85,7 @@ async def transcribe(
     config: dict[str, str],
     transport: httpx.AsyncBaseTransport | None = None,
     segments: list[tuple[float, float]] | None = None,
+    context_terms: list[str] | None = None,
 ) -> list[dict]:
     api_key = key(config)
     if not api_key:
@@ -87,7 +97,7 @@ async def transcribe(
     async with httpx.AsyncClient(base_url=BASE_URL, timeout=120, transport=transport,
                                  headers={"Authorization": f"Bearer {api_key}"}) as client:
         async def recognize(chunk: Chunk) -> list[dict]:
-            result = await _recognize(client, model, language, chunk)
+            result = await _recognize(client, model, language, chunk, context_terms=context_terms)
             # Groq bills at least 10 seconds per request, in USD. Only use a deliberately
             # configured CNY rate in FrameSeek's public ledger.
             if config.get("ASR_PRICE_PER_HOUR", "").strip():

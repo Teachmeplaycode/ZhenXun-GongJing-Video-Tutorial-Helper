@@ -136,7 +136,7 @@ def grounded_frame(frames: list[VisualFrame], timestamp: float) -> VisualFrame |
 
 
 def messages(title: str, lines: list[str], duration: float = 0, after: float = 0, kind: str = "",
-             *, frames: list[VisualFrame] | None = None) -> list[dict]:
+             *, frames: list[VisualFrame] | None = None, context_terms=None) -> list[dict]:
     if frames:
         span = f"视频全长 {_clock(duration)}。" if duration else ""
         time_rule = "时间照抄关键帧标注的精确秒数（可以有小数）。"
@@ -148,7 +148,12 @@ def messages(title: str, lines: list[str], duration: float = 0, after: float = 0
         time_rule = "时间写成 mm:ss，照抄材料里讲到或演示这一步的那一行的时间。"
         evidence_rule = "只依据给出的语音和画面文字，不要编造视频里没有的内容。"
         content = f"视频标题：{title}\n语音（说）和画面文字（屏），按时间：\n" + "\n".join(lines)
-    return [{"role": "system", "content": PROMPT.format(span=span, time_rule=time_rule, evidence_rule=evidence_rule)},
+    system = PROMPT.format(span=span, time_rule=time_rule, evidence_rule=evidence_rule)
+    if context_terms is not None and hasattr(context_terms, "prompt_block"):
+        block = context_terms.prompt_block()
+        if block:
+            system = f"{system}\n\n{block}\n控件名优先采用以上术语表中的准确写法。"
+    return [{"role": "system", "content": system},
             {"role": "user", "content": content}]
 
 
@@ -218,7 +223,7 @@ async def _rest(job, complete: Completer, after: float, duration: float, kind: s
     if not lines:
         return []
     try:
-        output = await complete(messages(job.video.title, lines, duration, after, kind))
+        output = await complete(messages(job.video.title, lines, duration, after, kind, context_terms=getattr(job, "context_terms", None)))
     except Exception:  # noqa: BLE001
         return []
     return [s for s in parse(output, duration) if s["time"] > after]
@@ -268,7 +273,7 @@ async def build(job, complete: Completer, sharp: Sharp | None = None, recognize=
             return save(job.root, {"status": "empty", "steps": [], "message": message})
         material["frames"] = available_frames
     duration = job.video.duration or 0
-    output = await complete(messages(job.video.title, lines, duration, frames=frames))
+    output = await complete(messages(job.video.title, lines, duration, frames=frames, context_terms=getattr(job, "context_terms", None)))
     steps, kind = parse(output, duration, ground_in_frames=bool(frames)), kind_of(output)
     if not steps and output.strip() not in ("无", ""):
         from modules import log  # a reply in a shape parse doesn't know: keep its start to see why

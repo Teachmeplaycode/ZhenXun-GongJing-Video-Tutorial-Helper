@@ -107,11 +107,14 @@ async def _upload(client: httpx.AsyncClient, path: Path, model: str) -> str:
     return f"oss://{object_key}"
 
 
-async def _transcribe(client: httpx.AsyncClient, url: str, model: str) -> dict:
+async def _transcribe(client: httpx.AsyncClient, url: str, model: str, *, vocabulary_id: str = "") -> dict:
+    parameters: dict = {"language_hints": ["zh", "en"]}
+    if vocabulary_id:
+        parameters["vocabulary_id"] = vocabulary_id
     r = await client.post("/api/v1/services/audio/asr/transcription",
                           headers={"X-DashScope-Async": "enable", "X-DashScope-OssResourceResolve": "enable"},
                           json={"model": model, "input": {"file_urls": [url]},
-                                "parameters": {"language_hints": ["zh", "en"]}})
+                                "parameters": parameters})
     if r.status_code != 200:
         raise ParaformerError(f"识别任务提交失败（HTTP {r.status_code}）：{r.text[:200]}")
     task = r.json()["output"]["task_id"]
@@ -193,7 +196,12 @@ def pieces(wav: Path, folder: Path) -> list[tuple[float, Path]]:
     return out
 
 
-async def transcribe(wav: Path, *, config: dict[str, str] | None = None) -> list[dict]:
+async def transcribe(
+    wav: Path,
+    *,
+    config: dict[str, str] | None = None,
+    context_terms: list[str] | None = None,
+) -> list[dict]:
     """[{start, end, text}] for the audio in `wav`, seconds; raises ParaformerError.
     Long audio is cut at quiet moments and the parts recognized at the same time."""
     if config is None:
@@ -203,6 +211,8 @@ async def transcribe(wav: Path, *, config: dict[str, str] | None = None) -> list
         raise ParaformerError("没有配置 DASHSCOPE_API_KEY")
     base_url = config.get("DASHSCOPE_BASE", "https://dashscope.aliyuncs.com")
     model = config.get("PARAFORMER_MODEL", MODEL)
+    # Only attach DashScope vocabulary_id when explicitly configured; otherwise skip silently.
+    vocabulary_id = config.get("PARAFORMER_VOCABULARY_ID", "").strip() if context_terms else ""
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
         parts = await asyncio.to_thread(pieces, wav, folder)
@@ -217,7 +227,10 @@ async def transcribe(wav: Path, *, config: dict[str, str] | None = None) -> list
                 with timing.stage("upload"):
                     urls = await asyncio.gather(*(_upload(client, f, model) for f in small))
                 with timing.stage("recognize"):
-                    results = await asyncio.gather(*(_transcribe(client, u, model) for u in urls))
+                    if vocabulary_id:
+                        results = await asyncio.gather(*(_transcribe(client, u, model, vocabulary_id=vocabulary_id) for u in urls))
+                    else:
+                        results = await asyncio.gather(*(_transcribe(client, u, model) for u in urls))
             finally:
                 _PLAIN_HTTP.reset(token)
     out = []

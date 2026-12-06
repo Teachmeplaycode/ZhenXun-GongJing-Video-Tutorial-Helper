@@ -12,6 +12,7 @@ from pathlib import Path
 
 from modules.frames import FrameJob, sampling
 from modules.frames.job import Slot
+from modules.context_terms import ContextTerms
 from modules.screentext import DISABLED_MESSAGE, ScreenText
 from modules.transcript import Transcript
 from modules.video_source import Part, ResolvedVideo, Resolver
@@ -29,6 +30,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   slots TEXT NOT NULL,            -- [{index, time, status, reason}]
   transcript TEXT,                -- Transcript.as_dict(): {status, message, segments: [{start, end, text}]}
   screentext TEXT,                -- ScreenText.as_dict(): {status, message, segments: [{start, end, text, pos}]}
+  context_terms TEXT,             -- ContextTerms.as_dict(): {software, terms, shortcuts, applied_events}
   owner TEXT NOT NULL DEFAULT '', -- the visitor who made it in the public demo (modules/visitors); '' locally
   parent_id TEXT REFERENCES sessions(id) ON DELETE CASCADE,
   source_order INTEGER NOT NULL DEFAULT 0
@@ -70,6 +72,8 @@ class SessionStore:
             self.db.execute("ALTER TABLE sessions ADD COLUMN transcript TEXT")
         if "screentext" not in columns:  # ... and before on-screen text
             self.db.execute("ALTER TABLE sessions ADD COLUMN screentext TEXT")
+        if "context_terms" not in columns:  # ... and before tutorial context terms
+            self.db.execute("ALTER TABLE sessions ADD COLUMN context_terms TEXT")
         if "owner" not in columns:  # ... and before the public demo kept visitors apart
             self.db.execute("ALTER TABLE sessions ADD COLUMN owner TEXT NOT NULL DEFAULT ''")
         if "parent_id" not in columns:
@@ -116,6 +120,14 @@ class SessionStore:
         with self.db:
             self.db.execute("UPDATE sessions SET screentext = ? WHERE id = ?",
                             (json.dumps(job.screentext.as_dict(), ensure_ascii=False), job.id))
+
+    def save_context_terms(self, job: FrameJob) -> None:
+        ctx = getattr(job, "context_terms", None)
+        if ctx is None:
+            return
+        with self.db:
+            self.db.execute("UPDATE sessions SET context_terms = ? WHERE id = ?",
+                            (json.dumps(ctx.as_dict(), ensure_ascii=False), job.id))
 
     def exists(self, session_id: str) -> bool:
         return self.db.execute("SELECT 1 FROM sessions WHERE id = ?", (session_id,)).fetchone() is not None
@@ -187,6 +199,8 @@ class SessionStore:
         job.restored = True
         job.transcript = Transcript.from_dict(json.loads(row["transcript"]) if row["transcript"] else None)
         job.screentext = ScreenText.from_dict(json.loads(row["screentext"]) if row["screentext"] else None)
+        raw_ctx = row["context_terms"] if "context_terms" in row.keys() else None
+        job.context_terms = ContextTerms.from_dict(json.loads(raw_ctx) if raw_ctx else None)
         if sampling.saved(video).get("ocr_fps") == 0 and not job.screentext.segments:
             job.screentext = ScreenText("disabled", DISABLED_MESSAGE)
         return job

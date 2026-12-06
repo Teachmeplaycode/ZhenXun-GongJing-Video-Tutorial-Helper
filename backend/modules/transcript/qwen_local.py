@@ -302,13 +302,15 @@ def _segments(text: str, aligned, offset: float, duration: float) -> list[dict]:
     return out
 
 
-def _run(path: Path, config: dict[str, str], stopped: Event) -> list[dict]:
+def _run(path: Path, config: dict[str, str], stopped: Event, *, context_terms: list[str] | None = None) -> list[dict]:
     found = _configuration(config)
     if not found:
         raise LocalASRError("本地千问需要已安装的识别引擎及 ASR、ForcedAligner 两份本地模型")
     raw_language = config.get("ASR_LANGUAGE", "zh").strip()
     language = None if raw_language.lower() in ("", "auto") else LANGUAGE_CODES.get(raw_language.lower(), raw_language)
-    context = config.get("QWEN_LOCAL_CONTEXT", "").strip()
+    base_context = config.get("QWEN_LOCAL_CONTEXT", "").strip()
+    terms_text = "、".join(t for t in (context_terms or []) if t)
+    context = " ".join(part for part in (base_context, terms_text) if part)
     threads = settings_int("ASR_CPU_THREADS", 4, minimum=1, config=config)
     recognize = None
     rows, parts = [], 0
@@ -337,11 +339,12 @@ async def transcribe(
     *,
     config: dict[str, str] | None = None,
     segments: list[tuple[float, float]] | None = None,
+    context_terms: list[str] | None = None,
 ) -> list[dict]:
     config = settings() if config is None else config
     async with _lock:
         stopped = Event()
-        worker = asyncio.create_task(asyncio.to_thread(_run, path, config, stopped))
+        worker = asyncio.create_task(asyncio.to_thread(_run, path, config, stopped, context_terms=context_terms))
         try:
             return await asyncio.shield(worker)
         except asyncio.CancelledError:

@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import re
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 
@@ -37,9 +37,16 @@ class Segment:
     start: float
     end: float
     text: str
+    original_text: str | None = None
+    corrections: list[dict] = field(default_factory=list)
 
     def as_dict(self) -> dict:
-        return {"start": round(self.start, 2), "end": round(self.end, 2), "text": self.text}
+        out: dict = {"start": round(self.start, 2), "end": round(self.end, 2), "text": self.text}
+        if self.original_text is not None:
+            out["original_text"] = self.original_text
+        if self.corrections:
+            out["corrections"] = list(self.corrections)
+        return out
 
 
 def backend_name(config: dict[str, str] | None = None) -> str:
@@ -120,12 +127,57 @@ def _cpu_model(name: str, threads: int):
                         cpu_threads=threads, num_workers=1)
 
 
-def clean(raw: list[dict]) -> list[Segment]:
+_WHISPER_PROMPT_MAX_CHARS = 160
+_TERM_PROMPT_PREFIX = "术语："
+
+
+def build_whisper_prompt(language: str, context_terms: list[str] | None = None) -> str | None:
+    """Build a bounded Whisper initial_prompt with optional tutorial terms."""
+    base = ZH_PROMPT if language == "zh" else ""
+    if not context_terms:
+        return base or None
+    terms_part = ""
+    budget = _WHISPER_PROMPT_MAX_CHARS - len(base) - len(_TERM_PROMPT_PREFIX) - 2
+    if budget > 0:
+        kept: list[str] = []
+        used = 0
+        for term in context_terms:
+            t = (term or "").strip()
+            if not t:
+                continue
+            cost = len(t) + (1 if kept else 0)
+            if used + cost > budget:
+                break
+            kept.append(t)
+            used += cost
+        if kept:
+            terms_part = _TERM_PROMPT_PREFIX + "、".join(kept) + "。"
+    combined = f"{base}{terms_part}" if base else terms_part
+    return combined or None
+
+
+def _echoed_injected_terms(text: str, injected_terms: list[str] | None) -> bool:
+    """Detect when ASR echoes the injected term list back instead of actual speech."""
+    if not injected_terms:
+        return False
+    stripped = text.strip()
+    if _TERM_PROMPT_PREFIX in stripped:
+        return True
+    # Normalize punctuation/spaces and check if the entire segment consists only of injected terms.
+    tokens = [tok for tok in re.split(r"[\s,，、。;；:：]+", stripped) if tok]
+    if len(tokens) < 2:
+        return False
+    injected_lower = {t.strip().lower() for t in injected_terms if t and t.strip()}
+    matched = sum(1 for tok in tokens if tok.lower() in injected_lower)
+    return matched == len(tokens)
+
+
+def clean(raw: list[dict], *, injected_terms: list[str] | None = None) -> list[Segment]:
     """Drop likely non-speech and hallucinated segments; merge immediate repeats."""
     out: list[Segment] = []
     for s in raw:
         text = (s.get("text") or "").strip()
-        if not text or hallucinated(text):
+        if not text or hallucinated(text) or _echoed_injected_terms(text, injected_terms):
             continue
         if s.get("no_speech_prob", 0) > 0.6 and s.get("avg_logprob", 0) < -1.0:
             continue
@@ -138,17 +190,25 @@ def clean(raw: list[dict]) -> list[Segment]:
     return out
 
 
-def _run(path: Path, config: dict[str, str] | None = None, on_progress=None, *, use_internal_vad: bool = True) -> list[Segment]:
+def _run(
+    path: Path,
+    config: dict[str, str] | None = None,
+    on_progress=None,
+    *,
+    use_internal_vad: bool = True,
+    context_terms: list[str] | None = None,
+) -> list[Segment]:
     if config is None:
         config = settings()
     language = config.get("ASR_LANGUAGE", "zh")
     name = model_name(config)
+    prompt = build_whisper_prompt(language, context_terms)
     if backend_name(config) in ("faster-whisper", "paraformer"):  # paraformer here: its local fallback
         threads = settings_int("ASR_CPU_THREADS", 4, minimum=1, config=config)
         beam = settings_int("ASR_BEAM_SIZE", 2, minimum=1, config=config)
         segments, _ = _cpu_model(name, threads).transcribe(
             str(path), language=None if language == "auto" else language,
-            initial_prompt=ZH_PROMPT if language == "zh" else None,
+            initial_prompt=prompt,
             condition_on_previous_text=False, vad_filter=use_internal_vad, beam_size=beam,
         )
         raw: list[dict] = []
@@ -157,18 +217,18 @@ def _run(path: Path, config: dict[str, str] | None = None, on_progress=None, *, 
                         "no_speech_prob": s.no_speech_prob, "avg_logprob": s.avg_logprob,
                         "compression_ratio": s.compression_ratio})
             if on_progress is not None and len(raw) % 15 == 0:
-                on_progress(clean(raw))
-        return clean(raw)
+                on_progress(clean(raw, injected_terms=context_terms))
+        return clean(raw, injected_terms=context_terms)
 
     import mlx_whisper
 
     result = mlx_whisper.transcribe(
         str(path), path_or_hf_repo=name,
         language=None if language == "auto" else language,
-        initial_prompt=ZH_PROMPT if language == "zh" else None,
+        initial_prompt=prompt,
         condition_on_previous_text=False,  # keeps one bad segment from derailing the rest
     )
-    return clean(result.get("segments") or [])
+    return clean(result.get("segments") or [], injected_terms=context_terms)
 
 
 _BACKEND_MAX_SECONDS = {
@@ -181,7 +241,7 @@ _BACKEND_MAX_SECONDS = {
 }
 
 
-def _run_segments(path: Path, config: dict[str, str], spans, on_progress=None) -> list[Segment]:
+def _run_segments(path: Path, config: dict[str, str], spans, on_progress=None, *, context_terms: list[str] | None = None) -> list[Segment]:
     from . import vad
 
     all_segments: list[Segment] = []
@@ -191,7 +251,8 @@ def _run_segments(path: Path, config: dict[str, str], spans, on_progress=None) -
             frames = vad.slice_wav_file(path, span.start, span.end, part_path)
             if frames <= 0:
                 continue
-            part_segs = _run(part_path, config, use_internal_vad=False)
+            part_segs = (_run(part_path, config, use_internal_vad=False, context_terms=context_terms)
+                         if context_terms else _run(part_path, config, use_internal_vad=False))
             for seg in part_segs:
                 all_segments.append(Segment(round(seg.start + span.start, 3), round(seg.end + span.start, 3), seg.text))
             if on_progress is not None and all_segments:
@@ -201,21 +262,47 @@ def _run_segments(path: Path, config: dict[str, str], spans, on_progress=None) -
     return all_segments
 
 
-async def _local_transcribe(path: Path, config: dict[str, str], backend: str, on_progress=None, *, spans=None) -> list[Segment]:
+async def _local_transcribe(
+    path: Path,
+    config: dict[str, str],
+    backend: str,
+    on_progress=None,
+    *,
+    spans=None,
+    context_terms: list[str] | None = None,
+) -> list[Segment]:
     async with _lock:
         if backend == "qwen-local":
             from . import qwen_local
 
             seg_tuples = [(s.start, s.end) for s in spans] if spans else None
-            return clean(await qwen_local.transcribe(path, config=config, segments=seg_tuples))
+            kwargs = {}
+            if seg_tuples is not None:
+                kwargs["segments"] = seg_tuples
+            if context_terms:
+                kwargs["context_terms"] = context_terms
+            return clean(await qwen_local.transcribe(path, config=config, **kwargs), injected_terms=context_terms)
         cfg = {**config, "ASR_BACKEND": backend}
         if spans:
+            if context_terms:
+                return await asyncio.to_thread(_run_segments, path, cfg, spans, on_progress, context_terms=context_terms)
             return await asyncio.to_thread(_run_segments, path, cfg, spans, on_progress)
+        if context_terms:
+            return await (asyncio.to_thread(_run, path, cfg, context_terms=context_terms) if on_progress is None
+                          else asyncio.to_thread(_run, path, cfg, on_progress, context_terms=context_terms))
         return await (asyncio.to_thread(_run, path, cfg) if on_progress is None
                       else asyncio.to_thread(_run, path, cfg, on_progress))
 
 
-async def _local_fallback(path: Path, config: dict[str, str], failed_backend: str, on_progress=None, *, spans=None) -> list[Segment] | None:
+async def _local_fallback(
+    path: Path,
+    config: dict[str, str],
+    failed_backend: str,
+    on_progress=None,
+    *,
+    spans=None,
+    context_terms: list[str] | None = None,
+) -> list[Segment] | None:
     from modules import log
     from . import qwen_local, timing
 
@@ -227,12 +314,12 @@ async def _local_fallback(path: Path, config: dict[str, str], failed_backend: st
     else:
         return None
     log.event("asr.fallback", source=failed_backend, backend=backend)
-    result = await _local_transcribe(path, config, backend, on_progress, spans=spans)
+    result = await _local_transcribe(path, config, backend, on_progress, spans=spans, context_terms=context_terms)
     timing.note(asr_fallback=backend)
     return result
 
 
-async def transcribe(path: Path, *, on_progress=None) -> list[Segment]:
+async def transcribe(path: Path, *, on_progress=None, context_terms: list[str] | None = None) -> list[Segment]:
     from . import vad
 
     config = settings()
@@ -248,10 +335,15 @@ async def transcribe(path: Path, *, on_progress=None) -> list[Segment]:
         from . import qwen_asr
 
         try:
-            return clean(await qwen_asr.transcribe(path, config=config, segments=seg_tuples))
+            kwargs: dict = {"config": config}
+            if seg_tuples is not None:
+                kwargs["segments"] = seg_tuples
+            if context_terms:
+                kwargs["context_terms"] = context_terms
+            return clean(await qwen_asr.transcribe(path, **kwargs), injected_terms=context_terms)
         except CloudASRError as error:
             try:
-                local_result = await _local_fallback(path, config, backend, on_progress, spans=spans)
+                local_result = await _local_fallback(path, config, backend, on_progress, spans=spans, context_terms=context_terms)
             except Exception:
                 raise CloudASRError(f"{error}，本机回退识别也未完成") from None
             if local_result is None:
@@ -260,15 +352,23 @@ async def transcribe(path: Path, *, on_progress=None) -> list[Segment]:
     if backend == "groq":
         from . import groq_asr
 
-        return clean(await groq_asr.transcribe(path, config=config, segments=seg_tuples))
+        kwargs = {"config": config}
+        if seg_tuples is not None:
+            kwargs["segments"] = seg_tuples
+        if context_terms:
+            kwargs["context_terms"] = context_terms
+        return clean(await groq_asr.transcribe(path, **kwargs), injected_terms=context_terms)
     if backend == "paraformer":
         from . import paraformer
 
         try:  # a cloud call: no need to queue behind the lock
-            return clean(await paraformer.transcribe(path, config=config))
+            kwargs = {"config": config}
+            if context_terms:
+                kwargs["context_terms"] = context_terms
+            return clean(await paraformer.transcribe(path, **kwargs), injected_terms=context_terms)
         except Exception:  # noqa: BLE001 — a cloud failure can use an installed local backend
-            local_result = await _local_fallback(path, config, backend, on_progress, spans=spans)
+            local_result = await _local_fallback(path, config, backend, on_progress, spans=spans, context_terms=context_terms)
             if local_result is None:
                 raise
             return local_result
-    return await _local_transcribe(path, config, backend, on_progress, spans=spans)
+    return await _local_transcribe(path, config, backend, on_progress, spans=spans, context_terms=context_terms)

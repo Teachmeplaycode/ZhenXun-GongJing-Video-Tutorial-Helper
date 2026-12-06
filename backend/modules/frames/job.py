@@ -134,6 +134,7 @@ class FrameJob:
         self.audience: dict = {}  # comments and danmaku read for this video, kept while the job is in memory
         self.transcript = None  # modules.transcript.Transcript, attached by the app
         self.screentext = None  # modules.screentext.ScreenText, attached by the app
+        self.context_terms = None  # modules.context_terms.ContextTerms, attached by the app
         self.created = time.time()
 
     # ---- events -------------------------------------------------------------------------

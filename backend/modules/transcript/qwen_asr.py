@@ -250,11 +250,20 @@ def _record_usage(model: str, usage: dict, duration: float) -> None:
     spend.record("asr", yuan, seconds if reported_seconds else duration)
 
 
-async def _recognize(client: httpx.AsyncClient, model: str, language: str, chunk: Chunk) -> tuple[list[dict], int]:
+async def _recognize(
+    client: httpx.AsyncClient,
+    model: str,
+    language: str,
+    chunk: Chunk,
+    *,
+    context_terms: list[str] | None = None,
+) -> tuple[list[dict], int]:
     encoded = (await asyncio.to_thread(base64.b64encode, chunk.wav)).decode("ascii")
-    parameters = {"format": "wav", "sample_rate": str(RATE)}
+    parameters: dict = {"format": "wav", "sample_rate": str(RATE)}
     if language and language != "auto":
         parameters["language_hints"] = [language]
+    if context_terms:
+        parameters["asr_options"] = {"corpus": {"text": "、".join(context_terms)}}
     body = {
         "model": model, "parameters": parameters,
         "input": {"messages": [{"role": "user", "content": [
@@ -341,6 +350,7 @@ async def transcribe(
     config: dict[str, str],
     transport: httpx.AsyncBaseTransport | None = None,
     segments: list[tuple[float, float]] | None = None,
+    context_terms: list[str] | None = None,
 ) -> list[dict]:
     api_key = key(config)
     if not api_key:
@@ -360,7 +370,7 @@ async def transcribe(
             if chunk.wav.count(b"\0", -pcm_bytes) == pcm_bytes:
                 silent_chunks += 1
                 return []
-            segments, dropped = await _recognize(client, model, language, chunk)
+            segments, dropped = await _recognize(client, model, language, chunk, context_terms=context_terms)
             invalid_rows += dropped
             return segments
 

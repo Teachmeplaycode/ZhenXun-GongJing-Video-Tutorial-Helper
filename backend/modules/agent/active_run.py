@@ -746,8 +746,11 @@ async def run_active_agent(
         *attachments,
         {"type": "text", "text": f"用户问题：{question}\n\n现在开始从 00:00 顺序观看视频，并维护 POHUR 状态。"},
     ]
+    ctx_terms = getattr(job, "context_terms", None)
+    ctx_block = ctx_terms.prompt_block() if ctx_terms is not None and hasattr(ctx_terms, "prompt_block") else ""
+    system_prompt = f"{ONLINE_SYSTEM_PROMPT}\n\n{ctx_block}" if ctx_block else ONLINE_SYSTEM_PROMPT
     online_messages: list[dict] = [
-        {"role": "system", "content": ONLINE_SYSTEM_PROMPT},
+        {"role": "system", "content": system_prompt},
         *past,
         {"role": "user", "content": user_opening},
     ]
