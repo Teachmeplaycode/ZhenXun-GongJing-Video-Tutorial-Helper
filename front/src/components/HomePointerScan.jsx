@@ -2,22 +2,27 @@ import React, { useLayoutEffect, useRef } from 'react'
 import gsap from 'gsap'
 
 const SCAN_MEDIA = '(hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference)'
-const POOL = 9
+const POOL = 4
 const GRID = 4
 const LOCK_MS = 260
-const OUT_MS = 200
-const TAGS = ['按钮', '菜单', '面板', '图层', '工具栏', '步骤', '字幕', '时间轴', '光标']
-const HEX = '0123456789ABCDEF'
-const LINK_GAP = 8
+const OUT_MS = 240
+const TAGS = ['按钮', '菜单', '面板', '图层', '工具栏', '步骤', '字幕', '时间轴', '关键帧']
 
 const { random } = gsap.utils
 const snap = (value) => Math.round(value / GRID) * GRID
 const pick = (list) => list[Math.floor(Math.random() * list.length)]
-const hex = () => pick(HEX) + pick(HEX)
-const score = () => (0.5 + Math.random() * 0.49).toFixed(2)
+const score = () => (0.72 + Math.random() * 0.26).toFixed(2)
 
-// Detection boxes pop up at random spots around the pointer, lock on, read out a label and vanish.
-// Each box stays tethered to the pointer by a leader line while it is on screen.
+function overlaps(a, b, pad = 0) {
+  return (
+    a.left < b.left + b.width + pad
+    && a.left + a.width + pad > b.left
+    && a.top < b.top + b.height + pad
+    && a.top + a.height + pad > b.top
+  )
+}
+
+// Calm optical viewfinder frames pop up in clear areas around the pointer, sweep cleanly, and fade out.
 export default function HomePointerScan({ active }) {
   const layerRef = useRef(null)
 
@@ -34,10 +39,8 @@ export default function HomePointerScan({ active }) {
         timers.add(id)
         return id
       }
-      const links = layer.querySelectorAll('.home-scan__link')
-      const boxes = Array.from(layer.querySelectorAll('.home-scan__box'), (node, index) => ({
+      const boxes = Array.from(layer.querySelectorAll('.home-scan__box'), (node) => ({
         node,
-        link: links[index],
         rect: { left: 0, top: 0, width: 0, height: 0 },
         id: node.querySelector('.home-scan__id'),
         tag: node.querySelector('.home-scan__tag'),
@@ -46,103 +49,81 @@ export default function HomePointerScan({ active }) {
       const pointer = { x: 0, y: 0, movedAt: 0 }
       let present = false
       let spawnTimer = 0
-      let frame = 0
-
-      // Run from the pointer to the nearest point on each box's edge.
-      const draw = () => {
-        frame = 0
-        let any = false
-        for (const box of boxes) {
-          if (!box.busy) continue
-          any = true
-          const { left, top, width, height } = box.rect
-          const tx = gsap.utils.clamp(left, left + width, pointer.x)
-          const ty = gsap.utils.clamp(top, top + height, pointer.y)
-          const dx = tx - pointer.x
-          const dy = ty - pointer.y
-          const length = Math.hypot(dx, dy)
-          if (length < LINK_GAP * 2) {
-            box.link.style.visibility = 'hidden'
-            continue
-          }
-          box.link.style.visibility = ''
-          box.link.setAttribute('x1', pointer.x + dx / length * LINK_GAP)
-          box.link.setAttribute('y1', pointer.y + dy / length * LINK_GAP)
-          box.link.setAttribute('x2', tx)
-          box.link.setAttribute('y2', ty)
-        }
-        if (any || present) frame = window.requestAnimationFrame(draw)
-      }
-      const wake = () => {
-        if (!frame) frame = window.requestAnimationFrame(draw)
-      }
 
       const setPhase = (box, phase) => {
-        // Restart the CSS animation for the new phase.
-        for (const node of [box.node, box.link]) {
-          node.dataset.phase = ''
-          void node.getBoundingClientRect()
-          node.dataset.phase = phase
+        box.node.dataset.phase = ''
+        void box.node.getBoundingClientRect()
+        box.node.dataset.phase = phase
+      }
+
+      const composerObstacle = (bounds) => {
+        const el = document.querySelector('.home-composer__box')
+        if (!el) return null
+        const r = el.getBoundingClientRect()
+        if (!r.width || !r.height) return null
+        return {
+          left: r.left - bounds.left,
+          top: r.top - bounds.top,
+          width: r.width,
+          height: r.height,
         }
       }
 
-      const scramble = (box, final, ticks) => {
-        if (!ticks) {
-          box.id.textContent = final
-          return
+      const findClearRect = (bounds, width, height, lockOn) => {
+        const obstacle = composerObstacle(bounds)
+        for (let attempt = 0; attempt < 8; attempt += 1) {
+          let cx
+          let cy
+          if (lockOn && attempt < 2) {
+            cx = pointer.x + random(-8, 8)
+            cy = pointer.y + random(-8, 8)
+          } else {
+            const angle = random(0, Math.PI * 2)
+            const reach = random(56, 220)
+            cx = pointer.x + Math.cos(angle) * reach
+            cy = pointer.y + Math.sin(angle) * reach * 0.72
+          }
+          const left = snap(gsap.utils.clamp(10, Math.max(10, bounds.width - width - 10), cx - width / 2))
+          const top = snap(gsap.utils.clamp(24, Math.max(24, bounds.height - height - 10), cy - height / 2))
+          const candidate = { left, top, width, height }
+          if (obstacle && overlaps(candidate, obstacle, 12)) continue
+          if (boxes.some((other) => other.busy && overlaps(candidate, other.rect, 20))) continue
+          return candidate
         }
-        box.id.textContent = final.startsWith('#')
-          ? `#${hex()}`
-          : `0.${pick(HEX.slice(0, 10))}${pick(HEX.slice(0, 10))}`
-        later(() => box.busy && scramble(box, final, ticks - 1), 42)
+        return null
       }
 
       const spawn = () => {
         const box = boxes.find((item) => !item.busy)
         if (!box) return
         const bounds = layer.getBoundingClientRect()
-        // At most one box locks onto the pointer at a time.
-        const lockOn = Math.random() < 0.22 && !boxes.some((item) => item.busy && item.node.dataset.variant === 'lock')
-        let width
-        let height
-        let cx
-        let cy
-        if (lockOn) {
-          // Frame whatever sits under the pointer.
-          width = random(44, 84)
-          height = width * random(0.62, 1)
-          cx = pointer.x + random(-6, 6)
-          cy = pointer.y + random(-6, 6)
-        } else {
-          width = random([18, 28, 40, 56, 72, 96, 120, 148])
-          height = width * random([0.36, 0.56, 0.75, 1, 1.25])
-          const angle = random(0, Math.PI * 2)
-          const reach = 36 + Math.pow(Math.random(), 0.7) * 210
-          cx = pointer.x + Math.cos(angle) * reach
-          cy = pointer.y + Math.sin(angle) * reach * 0.72
-        }
-        width = Math.max(16, snap(width))
-        height = Math.max(12, snap(height))
-        const left = snap(gsap.utils.clamp(8, bounds.width - width - 8, cx - width / 2))
-        const top = snap(gsap.utils.clamp(22, bounds.height - height - 8, cy - height / 2))
-        Object.assign(box.node.style, { left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px` })
-        box.rect = { left, top, width, height }
+        if (!bounds.width || !bounds.height) return
 
-        const variant = lockOn ? 'lock' : random(['plain', 'plain', 'outline', 'outline', 'hatch'])
+        const lockOn = Math.random() < 0.25 && !boxes.some((item) => item.busy && item.node.dataset.variant === 'lock')
+        const width = snap(lockOn ? random(56, 88) : random([52, 68, 84, 104, 124]))
+        const height = snap(lockOn ? width * random(0.62, 0.88) : width * random([0.52, 0.66, 0.78, 0.92]))
+        const candidate = findClearRect(bounds, width, height, lockOn)
+        if (!candidate) return
+
+        Object.assign(box.node.style, {
+          left: `${candidate.left}px`,
+          top: `${candidate.top}px`,
+          width: `${candidate.width}px`,
+          height: `${candidate.height}px`,
+        })
+        box.rect = candidate
+
+        const variant = lockOn ? 'lock' : random(['plain', 'outline', 'scan'])
         box.node.dataset.variant = variant
-        box.link.dataset.variant = variant
-        box.node.classList.toggle('home-scan__box--tiny', width < 40)
-        const words = lockOn || Math.random() < 0.4
-        box.tag.textContent = words ? pick(TAGS) : ''
+        box.tag.textContent = lockOn || Math.random() < 0.6 ? pick(TAGS) : ''
+        box.id.textContent = score()
         box.busy = true
-        wake()
 
         setPhase(box, 'lock')
-        scramble(box, lockOn ? score() : Math.random() < 0.5 ? `#${hex()}` : score(), 6 + Math.floor(Math.random() * 4))
-        const hold = lockOn ? random(900, 1500) : random(380, 1200)
+        const hold = lockOn ? random(1000, 1600) : random(800, 1400)
         later(() => {
           if (!box.busy) return
-          setPhase(box, Math.random() < 0.3 ? 'glitch' : 'hold')
+          setPhase(box, 'hold')
         }, LOCK_MS)
         later(() => release(box), LOCK_MS + hold)
       }
@@ -152,7 +133,6 @@ export default function HomePointerScan({ active }) {
         setPhase(box, 'out')
         later(() => {
           box.node.dataset.phase = ''
-          box.link.dataset.phase = ''
           box.busy = false
         }, OUT_MS)
       }
@@ -161,7 +141,7 @@ export default function HomePointerScan({ active }) {
         if (!present) return
         spawn()
         const moving = performance.now() - pointer.movedAt < 400
-        spawnTimer = later(loop, moving ? random(70, 220) : random(220, 560))
+        spawnTimer = later(loop, moving ? random(220, 420) : random(580, 1050))
       }
 
       const stop = () => {
@@ -177,7 +157,6 @@ export default function HomePointerScan({ active }) {
         pointer.x = clientX - bounds.left
         pointer.y = clientY - bounds.top
         pointer.movedAt = performance.now()
-        wake()
         if (present) return
         present = true
         loop()
@@ -208,8 +187,7 @@ export default function HomePointerScan({ active }) {
       return () => {
         present = false
         timers.forEach((id) => window.clearTimeout(id))
-        window.cancelAnimationFrame(frame)
-        boxes.forEach((box) => { box.busy = false; box.node.dataset.phase = ''; box.link.dataset.phase = '' })
+        boxes.forEach((box) => { box.busy = false; box.node.dataset.phase = '' })
         viewport.removeEventListener('pointerenter', follow)
         viewport.removeEventListener('pointerleave', stop)
         window.removeEventListener('pointermove', follow, true)
@@ -223,11 +201,9 @@ export default function HomePointerScan({ active }) {
 
   return (
     <div className="home-scan-layer" aria-hidden="true" data-exit ref={layerRef}>
-      <svg className="home-scan__links">
-        {Array.from({ length: POOL }, (_, index) => <line className="home-scan__link" key={index} />)}
-      </svg>
       {Array.from({ length: POOL }, (_, index) => (
         <div className="home-scan__box" key={index}>
+          <span className="home-scan__beam" />
           <span className="home-scan__label"><span className="home-scan__tag" /><span className="home-scan__id" /></span>
         </div>
       ))}
