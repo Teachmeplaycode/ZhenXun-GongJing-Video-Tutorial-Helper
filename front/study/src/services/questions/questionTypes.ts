@@ -46,6 +46,12 @@ export function canConfirmQuestionAnswer(question: ParsedQuestion): boolean {
   return Boolean(question.answer.trim())
 }
 
+export function canConfirmSuggestedAnswer(question: ParsedQuestion): boolean {
+  const answer = question.suggestedAnswer
+  return Boolean(question.answerNeedsReview && answer && !question.answer.trim() && isChoiceQuestion(question)
+    && canConfirmQuestionAnswer({ ...question, answer }))
+}
+
 // Keep banks and in-progress rounds created with the early grouped type usable.
 export function restoreQuestionType<T extends ParsedQuestion>(question: T): T {
   if (String(question.type) !== 'english') return question

@@ -96,6 +96,8 @@ export type ParsedQuestion = {
   reference?: QuestionReference
   answerSource?: 'source' | 'ai' | 'missing'
   answerNeedsReview?: boolean
+  suggestedAnswer?: string
+  answerRepairNote?: string
   sourceLabel?: string
   blankAnswers?: string[][]
   programming?: ProgrammingQuestion

@@ -93,6 +93,43 @@ describe('review store recent study sets', () => {
     expect(store.enabledQuestions.map(({ id }) => id)).toEqual(['q_1', 'q_2'])
   })
 
+  it('waits for manual confirmation of an AI suggestion and preserves a typed override', async () => {
+    const store = useReviewStore()
+    const studySet = makeStudySet()
+    const questionable = {
+      ...studySet.questions[0],
+      id: 'q_2',
+      options: [{ label: 'A', text: '甲' }, { label: 'B', text: '乙' }],
+      answer: '',
+      answerSource: 'missing' as const,
+      answerNeedsReview: true,
+      suggestedAnswer: 'B',
+      answerRepairNote: '原文与选项乙一致。',
+    }
+    studySet.questions.push(questionable, { ...questionable, id: 'q_3' })
+    await store.loadStudySet(studySet)
+
+    store.startQuiz()
+    expect(store.quizQuestions.map(({ id }) => id)).toEqual(['q_1'])
+    expect(store.currentSet?.questions[1].answer).toBe('')
+
+    store.confirmQuestionAnswer('q_2', true)
+    expect(store.currentSet?.questions[1]).toMatchObject({ answer: 'B', answerSource: 'ai' })
+    expect(store.currentSet?.questions[1]).not.toHaveProperty('suggestedAnswer')
+    expect(store.currentSet?.questions[1]).not.toHaveProperty('answerRepairNote')
+
+    store.updateQuestion('q_3', { answer: 'A' })
+    store.confirmQuestionAnswer('q_3', true)
+    expect(store.currentSet?.questions[2]).toMatchObject({ answer: 'A', answerNeedsReview: true })
+    expect(store.enabledQuestions.map(({ id }) => id)).toEqual(['q_1', 'q_2'])
+
+    store.confirmQuestionAnswer('q_3')
+    expect(store.currentSet?.questions[2]).toMatchObject({ answer: 'A' })
+    expect(store.currentSet?.questions[2]).not.toHaveProperty('answerSource')
+    expect(store.currentSet?.questions[2]).not.toHaveProperty('suggestedAnswer')
+    expect(store.enabledQuestions.map(({ id }) => id)).toEqual(['q_1', 'q_2', 'q_3'])
+  })
+
   it('does not turn a manually disabled question on when confirming its answer', async () => {
     const store = useReviewStore()
     const studySet = makeStudySet()

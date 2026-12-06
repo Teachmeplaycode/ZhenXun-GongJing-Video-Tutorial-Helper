@@ -59,8 +59,9 @@ def test_newly_generated_choice_still_rejects_a_conflicting_answer():
         normalize_batch(serialize([choice(1, "D")]), generated=True)
 
 
-def test_recall_docx_import_keeps_69_questions_when_one_answer_conflicts(tmp_path):
-    source = "选择题库"
+@pytest.mark.parametrize("repair_outcome", ["suggested", "invalid", "upstream_error", "not_needed"])
+def test_recall_docx_import_rechecks_only_conflicting_answers(tmp_path, repair_outcome):
+    source = "选择题库。第 68 题原文参考答案为 B。"
     docx = io.BytesIO()
     with zipfile.ZipFile(docx, "w") as archive:
         archive.writestr("word/document.xml", (
@@ -69,15 +70,31 @@ def test_recall_docx_import_keeps_69_questions_when_one_answer_conflicts(tmp_pat
         ))
 
     upstream_calls = []
-    originals = [choice(number, "D" if number == 68 else "B") for number in range(1, 70)]
+    has_conflict = repair_outcome != "not_needed"
+    originals = [choice(number, "D" if has_conflict and number == 68 else "B") for number in range(1, 70)]
+    repair_note = "原文参考答案为 B，且对应题目的选项 B。"
 
     def upstream(request):
         upstream_calls.append(request)
         assert request.url.path == "/v1/chat/completions"
-        messages = json.loads(request.content)["messages"]
-        assert messages[1]["content"][0] == {"type": "text", "text": source}
+        parts = json.loads(request.content)["messages"][1]["content"]
+        assert parts[0] == {"type": "text", "text": source}
+        if len(upstream_calls) == 1:
+            content = serialize(originals)
+        else:
+            assert has_conflict
+            [target] = json.loads(parts[-2]["text"])
+            original = originals[67]
+            assert target["stem"] == original["stem"]
+            assert target["sourceLabel"] == original["sourceLabel"]
+            assert target["options"] == original["options"]
+            if repair_outcome == "upstream_error":
+                return httpx.Response(502, json={"error": {"message": "模拟服务故障"}})
+            content = json.dumps({"repairs": [{
+                "id": target["id"], "answer": "B" if repair_outcome == "suggested" else "D", "note": repair_note,
+            }]}, ensure_ascii=False)
         return httpx.Response(200, json={
-            "choices": [{"finish_reason": "stop", "message": {"content": serialize(originals)}}],
+            "choices": [{"finish_reason": "stop", "message": {"content": content}}],
         })
 
     service = AiImportService(tmp_path / "ai.sqlite", transport=httpx.MockTransport(upstream))
@@ -111,9 +128,24 @@ def test_recall_docx_import_keeps_69_questions_when_one_answer_conflicts(tmp_pat
     questions = job["result"]["questions"]
     assert [row["stem"] for row in questions] == [row["stem"] for row in originals]
     assert [row["sourceLabel"] for row in questions] == [row["sourceLabel"] for row in originals]
-    assert [row["answer"] for row in questions] == ["B"] * 67 + ["", "B"]
-    assert [row["sourceLabel"] for row in questions if row.get("answerNeedsReview")] == ["选择题 68"]
-    [warning] = job["result"]["importWarnings"]
-    assert warning.startswith("1 道题的答案与选项不匹配")
-    assert "核对题目" in warning
-    assert len(upstream_calls) == 1
+    assert [row["options"] for row in questions] == [row["options"] for row in originals]
+    assert [row["answer"] for row in questions] == ["B"] * 67 + ["" if has_conflict else "B", "B"]
+    assert [row["answerSource"] for row in questions] == ["source"] * 67 + [
+        "missing" if has_conflict else "source", "source",
+    ]
+    assert [row["sourceLabel"] for row in questions if row.get("answerNeedsReview")] == (
+        ["选择题 68"] if has_conflict else []
+    )
+    expectations = [("选择题 68", "B")] if repair_outcome == "suggested" else []
+    assert [(row["sourceLabel"], row["suggestedAnswer"]) for row in questions if row.get("suggestedAnswer")] == expectations
+    if has_conflict:
+        conflict = questions[67]
+        assert conflict["answerSource"] == "missing"
+        if repair_outcome == "suggested":
+            assert conflict["answerRepairNote"] == repair_note
+        [warning] = job["result"]["importWarnings"]
+        assert warning.startswith("1 道题的答案与选项不匹配")
+        assert "核对题目" in warning
+    else:
+        assert not job["result"].get("importWarnings")
+    assert len(upstream_calls) == (2 if has_conflict else 1)

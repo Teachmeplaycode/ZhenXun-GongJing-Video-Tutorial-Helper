@@ -207,11 +207,11 @@ test('direct Recall material import submits the chosen per-point count and quest
   expect(requests).toHaveLength(0)
 })
 
-test('Recall keeps a question with an invalid imported key out of practice until confirmed', async ({ page }) => {
+test('Recall keeps conflicting keys out of practice until suggested or manual answers are confirmed', async ({ page }) => {
   const mock = new MockApi(page)
   await mock.install()
   await captureQuestions(page)
-  const stems = ['第一题：哪一项是进程状态？', '第二题：哪一项是内存管理策略？', '第三题：哪一项是调度算法？']
+  const stems = ['第一题：哪一项是进程状态？', '第二题：哪一项是内存管理策略？', '第三题：哪一项是调度算法？', '第四题：哪一项是文件系统？']
   const questions = stems.map((stem, index) => ({
     id: `import-${index + 1}`, type: 'choice', stem, raw: stem, enabled: true,
     options: [{ label: 'A', text: '选项甲' }, { label: 'B', text: '选项乙' }],
@@ -219,7 +219,12 @@ test('Recall keeps a question with an invalid imported key out of practice until
   }))
   Object.assign(questions[1], {
     answer: '', answerSource: 'missing', answerNeedsReview: true,
+    suggestedAnswer: 'B', answerRepairNote: '原文参考答案标明 B',
     warnings: ['答案与选项不匹配：整理结果为「D」，请对照原文确认标准答案'],
+  })
+  Object.assign(questions[3], {
+    answer: '', answerSource: 'missing', answerNeedsReview: true,
+    warnings: ['答案与选项不匹配：整理结果为「E」，请对照原文确认标准答案'],
   })
   const sourceFile = '待核对答案的题库.txt'
   const job = {
@@ -240,31 +245,43 @@ test('Recall keeps a question with an invalid imported key out of practice until
   })
 
   const stemInputs = embed.getByRole('textbox', { name: '题干' })
-  await expect(stemInputs).toHaveCount(3)
+  await expect(stemInputs).toHaveCount(4)
   expect(await stemInputs.evaluateAll((inputs) => inputs.map((input) => input.value))).toEqual(stems)
-  await expect(embed.getByText(/3 题 · 启用 2/)).toBeVisible()
+  await expect(embed.getByText(/4 题 · 启用 2/)).toBeVisible()
   await embed.getByRole('button', { name: '保存并练习' }).click()
   await expect(embed.getByRole('slider', { name: '题量' })).toHaveAttribute('max', '2')
   await embed.getByRole('button', { name: '核对题目', exact: true }).click()
 
-  await embed.getByRole('button', { name: '待确认 1' }).click()
-  await expect(stemInputs).toHaveCount(1)
+  await embed.getByRole('button', { name: '待确认 2' }).click()
+  await expect(stemInputs).toHaveCount(2)
   await expect(stemInputs.first()).toHaveValue(stems[1])
-  await expect(embed.getByText(/答案与选项不匹配.*D/)).toBeVisible()
+  const suggested = embed.locator('.question-editor').filter({ hasText: /答案与选项不匹配.*D/ })
+  await expect(suggested.getByText(/AI 建议答案[：:]\s*B/)).toBeVisible()
+  await expect(suggested.getByText('原文参考答案标明 B')).toBeVisible()
   await page.screenshot({ path: test.info().outputPath('recall-answer-conflict.png'), animations: 'disabled' })
-  const answer = embed.getByRole('textbox', { name: '标准答案' })
-  const confirm = embed.getByRole('button', { name: '确认答案', exact: true })
-  await expect(answer).toHaveValue('')
-  await answer.fill('D')
-  await expect(confirm).toBeDisabled()
-  await answer.fill('B')
-  await expect(confirm).toBeEnabled()
-  await expect(embed.getByText(/3 题 · 启用 2/)).toBeVisible()
-  await confirm.click()
+  const suggestedAnswer = suggested.getByRole('textbox', { name: '标准答案' })
+  const confirmSuggestion = suggested.getByRole('button', { name: '确认 AI 建议', exact: true })
+  await expect(suggestedAnswer).toHaveValue('')
+  await suggestedAnswer.fill('D')
+  await expect(suggested.getByRole('button', { name: '确认答案', exact: true })).toBeDisabled()
+  await suggestedAnswer.fill('')
+  await expect(embed.getByText(/4 题 · 启用 2/)).toBeVisible()
+  await confirmSuggestion.click()
+  await expect(embed.getByRole('button', { name: '待确认 1' })).toBeVisible()
+  await expect(embed.getByText(/4 题 · 启用 3/)).toBeVisible()
+
+  const manualAnswer = embed.getByRole('textbox', { name: '标准答案' })
+  await expect(stemInputs.first()).toHaveValue(stems[3])
+  await expect(manualAnswer).toHaveValue('')
+  await expect(embed.getByRole('button', { name: '确认 AI 建议', exact: true })).toHaveCount(0)
+  await manualAnswer.fill('A')
+  await embed.getByRole('button', { name: '确认答案', exact: true }).click()
   await expect(embed.getByRole('button', { name: '待确认 0' })).toBeVisible()
-  await expect(embed.getByText(/3 题 · 启用 3/)).toBeVisible()
+  await expect(embed.getByText(/4 题 · 启用 4/)).toBeVisible()
+  await embed.getByRole('button', { name: '全部 4' }).click()
+  await expect(embed.getByRole('textbox', { name: '标准答案' }).nth(1)).toHaveValue('B')
   await embed.getByRole('button', { name: '保存并练习' }).click()
-  await expect(embed.getByRole('slider', { name: '题量' })).toHaveAttribute('max', '3')
+  await expect(embed.getByRole('slider', { name: '题量' })).toHaveAttribute('max', '4')
 })
 
 test('lecture notes generate questions and a new topic can search the web', async ({ page }) => {

@@ -50,7 +50,7 @@ import { fetchOcrUpdate, importStudyFile } from '../services/importers/fileImpor
 import { buildQuestionsFromImport, buildQuestionsFromOcrPages } from '../services/importers/importedQuestions'
 import { importedAssetsToStudyAssets } from '../services/importers/ocrVisuals'
 import { createManualVisualQuestion } from '../services/questions/manualVisualQuestion'
-import { canConfirmQuestionAnswer, isPracticeQuestion, needsReadingPassage } from '../services/questions/questionTypes'
+import { canConfirmQuestionAnswer, canConfirmSuggestedAnswer, isPracticeQuestion, needsReadingPassage } from '../services/questions/questionTypes'
 import { restoreLegacyWriting } from '../services/questions/legacyWriting'
 import { buildQuizSession } from '../services/quiz/session'
 import { aiRequest, getAiSettings, PENDING_IMPORT_KEY, startAiImport, startKnowledgeImport, waitForAiImport } from '../services/importers/aiImporter'
@@ -521,11 +521,20 @@ export const useReviewStore = defineStore('review', {
       this.touchCurrentSet()
     },
 
-    confirmQuestionAnswer(id: string) {
+    confirmQuestionAnswer(id: string, useSuggestion = false) {
       const question = this.currentSet?.questions.find((item) => item.id === id)
-      if (!question?.answerNeedsReview || !canConfirmQuestionAnswer(question)) return
+      if (!question?.answerNeedsReview) return
+      if (useSuggestion) {
+        if (!question.suggestedAnswer || !canConfirmSuggestedAnswer(question)) return
+        question.answer = question.suggestedAnswer
+        question.answerSource = 'ai'
+      } else {
+        if (!canConfirmQuestionAnswer(question)) return
+        if (question.answerSource === 'missing') delete question.answerSource
+      }
       delete question.answerNeedsReview
-      if (question.answerSource === 'missing') delete question.answerSource
+      delete question.suggestedAnswer
+      delete question.answerRepairNote
       question.warnings = question.warnings.filter((warning) =>
         !warning.startsWith('答案与选项不匹配') && warning !== '未确定标准答案，提交后需自评',
       )
