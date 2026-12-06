@@ -151,8 +151,9 @@
   min-width: 196px;
 }
 
-.workspace-rail__menu .more-menu__item:hover {
-  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
+.workspace-rail__menu .more-menu__item:is(:hover, :focus-visible) {
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
+  color: var(--text-primary);
 }
 
 .workspace-rail__glyph {

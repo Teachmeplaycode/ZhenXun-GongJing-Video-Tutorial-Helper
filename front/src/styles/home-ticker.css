@@ -59,7 +59,7 @@
   flex: none;
   width: var(--sp-6);
   height: var(--sp-6);
-  border: 1px solid var(--brand-accent-dim);
+  border: 1px solid currentColor;
   transform: rotate(45deg);
 }
 
