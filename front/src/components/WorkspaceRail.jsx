@@ -23,7 +23,6 @@ export default function WorkspaceRail({
   onCycleTheme,
   onOpenDocs,
   publicDemo = false,
-  runId = '',
 }) {
   const [menuOpen, setMenuOpen] = useState(false)
   const triggerRef = useRef(null)
@@ -161,7 +160,6 @@ export default function WorkspaceRail({
             <IconTheme size={14} />
             <span className="btn--theme__label">{themeLabel}</span>
           </button>
-          {runId ? <div className="more-menu__footer mono-sm muted">{runId}</div> : null}
         </div>,
         document.body,
       ) : null}

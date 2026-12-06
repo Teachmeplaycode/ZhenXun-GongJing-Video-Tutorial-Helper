@@ -134,7 +134,7 @@ function ModelChoices({ models, model, disabled, onChoose }) {
 
 export default function SettingsPage({
   tab, onTabChange, accountFocus, entranceOrigin, onClose, publicDemo, onModelChange,
-  themeChoice = 'system', onCycleTheme, onOpenDocs, runId = '',
+  themeChoice = 'system', onCycleTheme, onOpenDocs,
 }) {
   const dialogRef = useRef(null)
   const closeButtonRef = useRef(null)
@@ -416,7 +416,6 @@ export default function SettingsPage({
         <SettingsAsciiBackground />
         <div ref={frame} className="settings-frame">
         <aside className="settings-rail">
-          <p className="settings-rail__kicker" aria-hidden="true">FrameSeek / Settings</p>
           <h1 id="settings-title">设置</h1>
           <nav className="settings-tabs" role="tablist" aria-label="设置分类" onKeyDown={(e) => {
           const delta = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key]
@@ -429,7 +428,6 @@ export default function SettingsPage({
           {TABS.map((t) => (
             <button key={t.id} type="button" role="tab" id={`settings-tab-${t.id}`} aria-selected={tab === t.id} aria-controls="settings-content" tabIndex={tab === t.id ? 0 : -1} className={`settings-tab${tab === t.id ? ' is-active' : ''}`} onClick={() => onTabChange(t.id)}>
               <span className="settings-tab__icon"><t.icon size={16} /></span><span>{t.label}</span>
-              <span className="settings-tab__index" aria-hidden="true">{String(TABS.indexOf(t) + 1).padStart(2, '0')}</span>
             </button>
           ))}
           </nav>
@@ -452,7 +450,6 @@ export default function SettingsPage({
                 <span>使用文档</span>
               </button>
             ) : null}
-            {runId ? <p className="settings-rail__run">{runId}</p> : null}
           </div>
         </aside>
         <section className="settings-surface" aria-labelledby="settings-section-title">

@@ -400,14 +400,6 @@
   flex-direction: column;
   padding: 30px var(--sp-14) var(--sp-20);
 }
-.settings-rail__kicker {
-  margin: 0 0 var(--sp-6);
-  padding-inline: var(--sp-12);
-  color: var(--text-secondary);
-  font: 500 10.5px/1 var(--font-mono);
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-}
 .settings-rail h1 { margin-bottom: var(--sp-24); font-size: 24px; letter-spacing: -0.02em; }
 .settings-tabs { gap: var(--sp-6); }
 .settings-tab {
@@ -430,12 +422,6 @@
   color: var(--text-primary);
   transition: background-color 150ms var(--ease-enter), color 150ms var(--ease-enter), border-color 150ms var(--ease-enter);
 }
-.settings-tab__index {
-  margin-left: auto;
-  color: var(--text-secondary);
-  font: 500 11px/1 var(--font-mono);
-  font-variant-numeric: tabular-nums;
-}
 /* Hover is a tint, not the global inverse slab, so it never competes with the selected tab. */
 .settings-page .settings-tab:is(:hover, :focus-visible):not([aria-selected='true']) {
   border-color: transparent;
@@ -454,7 +440,6 @@
   background: var(--accent-active);
   color: var(--text-on-accent);
 }
-.settings-tab.is-active .settings-tab__index { color: var(--text-primary); }
 
 .settings-page__head { align-items: flex-start; padding-block: 30px var(--sp-20); }
 .settings-page__heading { display: grid; gap: var(--sp-6); min-width: 0; }
@@ -621,9 +606,7 @@
 
 @media (max-width: 760px) {
   .settings-rail { padding: var(--sp-14) var(--settings-gutter); }
-  .settings-rail__kicker { padding-inline: 0; }
   .settings-tab { min-height: 44px; }
-  .settings-tab__index { display: none; }
   .settings-model-nav button { min-height: 44px; }
   .settings-rail__footer {
     margin-top: var(--sp-10);
@@ -632,7 +615,6 @@
     flex-wrap: wrap;
     align-items: center;
   }
-  .settings-rail__run { margin-left: auto; }
 }
 @media (max-width: 600px) {
   .settings-field, .settings-provider {
@@ -643,7 +625,7 @@
   }
 }
 
-/* Rail footer tools (Theme / Docs / Run ID) */
+/* Rail footer tools (Theme / Docs) */
 .settings-rail__footer {
   margin-top: auto;
   padding-top: var(--sp-12);
@@ -669,14 +651,6 @@
 .settings-rail__tool:hover {
   background: color-mix(in srgb, var(--text-primary) 5%, transparent);
   color: var(--text-primary);
-}
-.settings-rail__run {
-  margin: var(--sp-4) 0 0;
-  padding-inline: var(--sp-10);
-  color: var(--text-secondary);
-  font-family: var(--font-mono);
-  font-size: 11px;
-  opacity: 0.72;
 }
 
 /* Unified Study & Quiz Settings tab */

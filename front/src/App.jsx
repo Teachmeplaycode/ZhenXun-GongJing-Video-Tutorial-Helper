@@ -40,7 +40,7 @@ import { startClientOcr } from './lib/clientOcr'
 import { token } from './lib/tokens'
 import { DUR, EASE, prefersReducedMotion } from './lib/motion'
 import { captureWindowOrigin } from './lib/window-motion'
-import { fmtTime, makeRunId } from './lib/format'
+import { fmtTime } from './lib/format'
 import { BRAND } from './config/workspace'
 import { hasSourceIssue, importProgressPatch, videoImportOverview } from './lib/importProgress'
 import { samplingSpec } from './components/SamplingOptions'
@@ -133,7 +133,6 @@ export default function App() {
   const moveActivity = (draft, id) => {
     setImportActivities(({ [draft]: activity, ...rest }) => ({ ...rest, [id]: activity }))
   }
-  const [runId, setRunId] = useState(() => makeRunId())
   const [meta, setMeta] = useState(null)
   const [video, setVideo] = useState(null)
   useEffect(() => {
@@ -883,7 +882,6 @@ export default function App() {
     abortRef.current = controller
     const { signal } = controller
     const draftKey = `import-${++importSequence.current}`
-    setRunId(makeRunId())
     setConversationId(null)
     setViewKey(draftKey)
     setAnalysis(EMPTY_ANALYSIS)
@@ -1074,7 +1072,6 @@ export default function App() {
       setConversationId(root)
       if (!same) {
         setViewKey(root)
-        setRunId(makeRunId())
       }
       setSessionsError('')
       setTimelineOpen(false)
@@ -1389,7 +1386,6 @@ export default function App() {
       onCycleTheme={cycleTheme}
       onOpenDocs={(control) => setDocsDialog({ entranceOrigin: captureWindowOrigin(control) })}
       publicDemo={publicDemo}
-      runId={runId}
     />
     <div hidden={Boolean(studyView)} data-sidebar={desktopLayout && sidebarOpen || undefined}
       className={`app app--${stage === 'uploading' ? 'idle app--uploading' : stage}${mobileProcessing ? ' app--mobile-processing' : ''}${desktopLayout ? ' app--desktop-chat' : ''}`}>
@@ -1636,7 +1632,6 @@ export default function App() {
         themeChoice={themeChoice}
         onCycleTheme={cycleTheme}
         onOpenDocs={(origin) => setDocsDialog({ entranceOrigin: origin })}
-        runId={runId}
       />
     ) : null}
     </div>
