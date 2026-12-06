@@ -1701,7 +1701,7 @@ span.ev-chip { cursor: help; }
 /* Chosen tasks stay separate from a person's own question, before and after sending. */
 .composer__command { border-bottom: var(--border-hairline); padding-bottom: var(--sp-8); animation: composer-command-in 160ms var(--ease-enter); }
 .composer__command-head { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-8); min-width: 0; }
-.command-chip { display: inline-flex; align-items: center; gap: var(--sp-8); min-width: 0; min-height: 44px; padding-left: var(--sp-10); border: 1px solid color-mix(in srgb, var(--accent-active) 55%, var(--border-default)); border-radius: 8px; background: color-mix(in srgb, var(--accent-active) 12%, var(--bg-surface)); }
+.command-chip { display: inline-flex; align-items: center; gap: var(--sp-8); min-width: 0; min-height: 44px; padding-left: var(--sp-10); border: 1px solid color-mix(in srgb, var(--text-primary) 16%, var(--border-default)); border-radius: 999px; background: color-mix(in srgb, var(--text-primary) 5%, var(--bg-surface)); }
 .command-glyph.glyph { font-size: 15px; }
 .command-chip__kind { font-size: var(--fs-caption); color: var(--text-secondary); }
 .command-chip strong { font-size: var(--fs-body-sm); font-weight: 600; white-space: nowrap; }

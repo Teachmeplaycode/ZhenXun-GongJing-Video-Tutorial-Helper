@@ -1,7 +1,7 @@
 .composer__box {
   --composer-padding: var(--sp-14);
   --composer-cut-width: 60px;
-  --composer-edge: color-mix(in srgb, var(--text-primary) 25%, var(--bg-surface));
+  --composer-edge: color-mix(in srgb, var(--text-primary) 18%, var(--bg-surface));
   --composer-ink: light-dark(var(--text-primary), var(--text-inverse));
   --composer-paper: light-dark(var(--text-inverse), var(--text-primary));
   --composer-face: linear-gradient(145deg, var(--bg-surface) 36%, color-mix(in srgb, var(--bg-surface) 87%, var(--bg-canvas)));
@@ -13,8 +13,8 @@
   padding: var(--sp-12) var(--composer-padding) var(--sp-10);
 }
 
-.composer__box:focus-within {
-  --composer-edge: light-dark(var(--text-primary), var(--accent-active));
+.composer__box:focus-within .composer__surface {
+  filter: drop-shadow(0 6px 14px color-mix(in srgb, var(--composer-ink) 14%, transparent));
 }
 
 /* Keep the menu above the reading pane's jump-to-bottom button. */
@@ -179,16 +179,33 @@
   font-size: var(--fs-mono);
 }
 .composer__bar .chip-btn[data-on] {
-  border-color: color-mix(in srgb, var(--accent-active) 62%, var(--composer-edge));
-  background: color-mix(in srgb, var(--accent-active) 13%, var(--bg-surface));
+  border-color: color-mix(in srgb, var(--text-primary) 22%, var(--bg-surface));
+  background: color-mix(in srgb, var(--text-primary) 7%, var(--bg-surface));
   color: var(--text-primary);
 }
 .composer__bar .chip-btn[data-on]:is(:hover, :focus-visible) {
-  background: color-mix(in srgb, var(--accent-active) 28%, var(--bg-surface));
+  background: color-mix(in srgb, var(--text-primary) 12%, var(--bg-surface));
 }
 .composer__bar .chip-btn[data-on] svg { color: currentColor; }
 .chat-shell[data-desktop] .composer__scope { color: var(--text-secondary); }
 .chat-shell[data-desktop] .composer__send-label { display: inline; font-size: var(--fs-caption); font-weight: 600; }
+
+.chat-shell[data-desktop] .composer__command { padding-bottom: var(--sp-6); }
+.chat-shell[data-desktop] .command-chip {
+  min-height: 26px;
+  height: 26px;
+  gap: 5px;
+  padding: 0 4px 0 9px;
+  border: 1px solid color-mix(in srgb, var(--text-primary) 14%, var(--bg-surface));
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text-primary) 5%, var(--bg-surface));
+}
+.chat-shell[data-desktop] .command-glyph.glyph { font-size: 13px; width: 13px; height: 13px; }
+.chat-shell[data-desktop] .command-chip__kind { font-size: 11.5px; }
+.chat-shell[data-desktop] .command-chip strong { font-size: 12.5px; line-height: 1; }
+.chat-shell[data-desktop] .command-chip__remove { width: 20px; height: 20px; border-radius: 999px; }
+.chat-shell[data-desktop] .composer__instruction-toggle { min-height: 26px; padding: 0 8px; border-radius: 999px; font-size: 12px; }
+.chat-shell[data-desktop] .composer__instruction { margin-top: var(--sp-6); padding: var(--sp-8) var(--sp-10); }
 
 @media (prefers-reduced-motion: reduce) {
   .composer__surface,
