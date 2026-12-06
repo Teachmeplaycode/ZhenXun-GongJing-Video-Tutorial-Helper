@@ -53,7 +53,8 @@ import { buildQuestionsFromImport, buildQuestionsFromOcrPages } from '../service
 import { importedAssetsToStudyAssets } from '../services/importers/ocrVisuals'
 import { questionFigureFields, questionFigureIds } from '../services/questions/questionFigureFields'
 import { restoreStoredDocxFigures } from '../services/importers/restoreStoredDocxFigures'
-import { applyDocxFigureSnapshot } from '../services/db/organizationSnapshot'
+import { recoverBankExplanations } from '../services/importers/bankOrganization'
+import { applyDocxFigureSnapshot, applyOrganizationExplanations } from '../services/db/organizationSnapshot'
 import { createManualVisualQuestion } from '../services/questions/manualVisualQuestion'
 import { canConfirmQuestionAnswer, canConfirmSuggestedAnswer, hasCompleteChoiceOptions, isPracticeQuestion, needsReadingPassage } from '../services/questions/questionTypes'
 import { isChoiceQuestion } from '../services/questions/visualQuestion'
@@ -61,6 +62,7 @@ import { restoreLegacyWriting } from '../services/questions/legacyWriting'
 import { buildQuizSession } from '../services/quiz/session'
 import { aiRequest, getAiSettings, PENDING_IMPORT_KEY, startAiImport, startKnowledgeImport, waitForAiImport } from '../services/importers/aiImporter'
 import { applyChoiceSuggestion, canSuggestChoiceAnswer, choiceSuggestionInput, requestChoiceSuggestions } from '../services/importers/choiceSuggestions'
+import { canGenerateQuestionExplanation, questionExplanationInput, requestQuestionExplanation } from '../services/importers/questionExplanation'
 import { fetchAssistStatus, hintPenalty, writeAssistSettings, type AssistSettings } from '../services/assist/answerAssist'
 import { scheduleRecall } from '../services/knowledge/recall'
 import { ratingsFromRound } from '../services/knowledge/roundMemory'
@@ -87,6 +89,7 @@ let ocrPollTimer: ReturnType<typeof setTimeout> | null = null
 let ocrPollGeneration = 0
 let fileImportController: AbortController | null = null
 const retryingOrganizations = new Set<string>()
+const recoveringExplanations = new Set<string>()
 
 function canonicalChoiceKey(answer: string): string {
   return [...new Set(normalizeAnswer(answer).toUpperCase())].join('')
@@ -541,6 +544,22 @@ export const useReviewStore = defineStore('review', {
         }
       }
       if (this.currentSet !== activeSet) return
+      if (activeSet.aiOrganization?.status === 'complete' && activeSet.aiOrganization.jobId &&
+        !activeSet.aiOrganization.explanationsMerged && !recoveringExplanations.has(activeSet.id) &&
+        activeSet.questions.some((question) => !question.ignored && question.answer.trim() && !question.explanation?.trim())) {
+        const requestId = activeSet.aiOrganization.requestId
+        recoveringExplanations.add(activeSet.id)
+        void recoverBankExplanations(activeSet).then((saved) => {
+          if (!saved || saved.aiOrganization?.requestId !== requestId || !saved.aiOrganization.explanationsMerged) return
+          this.recentSets = this.recentSets.map((set) => set.id === saved.id ? saved : set)
+          const current = this.currentSet
+          if (current?.id !== saved.id || current.aiOrganization?.requestId !== requestId) return
+          applyOrganizationExplanations(current, saved)
+          current.aiOrganization = saved.aiOrganization
+        }).catch(() => {
+          // Opening a saved bank does not depend on the AI service being available.
+        }).finally(() => recoveringExplanations.delete(activeSet.id))
+      }
       this.reviewStats = await listReviewStats(studySet.id)
       this.knowledgeStats = await listKnowledgeStats(studySet.id)
       ;[this.mistakes, this.snapshots] = await Promise.all([listMistakes(studySet.id), listSnapshots(studySet.id)])
@@ -635,6 +654,38 @@ export const useReviewStore = defineStore('review', {
       this.touchCurrentSet()
     },
 
+    async generateQuestionExplanation(id: string) {
+      const set = this.currentSet
+      const question = set?.questions.find((item) => item.id === id)
+      if (!set || !question || !canGenerateQuestionExplanation(question) || needsReadingPassage(question, set.origin)) return
+      const key = `${set.id}:${id}`
+      if (this.explanationRequestsPending[key]) return
+      const input = questionExplanationInput(question)
+      const original = JSON.stringify(input)
+      const type = question.type
+      this.explanationRequestsPending[key] = true
+      delete this.explanationErrors[key]
+      try {
+        const { explanation } = await requestQuestionExplanation(input)
+        if (this.currentSet !== set || !set.questions.includes(question) || question.type !== type
+          || !canGenerateQuestionExplanation(question)
+          || JSON.stringify(questionExplanationInput(question)) !== original) return
+
+        const text = explanation?.trim()
+        if (!text) {
+          this.explanationErrors[key] = 'AI 暂无足够依据生成解析。'
+          return
+        }
+        question.explanation = text
+        question.explanationSource = 'ai'
+        await this.saveCurrentSet()
+      } catch (error) {
+        if (this.currentSet === set) this.explanationErrors[key] = error instanceof Error ? error.message : '暂时无法生成解析，请重试。'
+      } finally {
+        delete this.explanationRequestsPending[key]
+      }
+    },
+
     async suggestQuestionAnswer(id: string) {
       const set = this.currentSet
       const question = set?.questions.find((item) => item.id === id)
@@ -668,6 +719,11 @@ export const useReviewStore = defineStore('review', {
         if (question.suggestedOptions) question.options = question.suggestedOptions.map((option) => ({ ...option }))
         question.answer = question.suggestedAnswer
         question.answerSource = 'ai'
+        const reason = question.answerRepairNote?.trim()
+        if (reason && !question.explanation?.trim()) {
+          question.explanation = reason
+          question.explanationSource = 'ai'
+        }
       } else {
         if (!canConfirmQuestionAnswer(question)) return
         if (question.answerSource === 'missing') delete question.answerSource

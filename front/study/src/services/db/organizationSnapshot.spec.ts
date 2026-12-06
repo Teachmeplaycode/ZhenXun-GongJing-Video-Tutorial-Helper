@@ -40,4 +40,23 @@ describe('applying a completed background snapshot', () => {
     expect(current.questions[2].suggestedAnswer).toBeUndefined()
     expect(current.unassignedFigureAssetIds).toEqual([])
   })
+
+  it('fills missing explanations only when the same options and standard answer still apply', () => {
+    const known = (id: string) => ({ ...question(id), answer: 'B', answerNeedsReview: false })
+    const current = bank([
+      known('same'),
+      { ...known('edited'), explanation: '教师补充的内容' },
+      { ...known('changed-key'), answer: 'A' },
+      { ...known('changed-choice'), options: [{ label: 'A', text: '乙' }, { label: 'B', text: '甲' }] },
+      { ...known('changed-passage'), passage: '新的阅读原文。' },
+    ])
+    const stored = bank(current.questions.map(({ id }) => ({
+      ...known(id), explanation: '乙对应题意。', explanationSource: 'ai',
+    })))
+    applyOrganizationSnapshot(current, stored)
+    expect(current.questions.map(({ explanation }) => explanation)).toEqual([
+      '乙对应题意。', '教师补充的内容', undefined, undefined, undefined,
+    ])
+    expect(current.questions[0].explanationSource).toBe('ai')
+  })
 })

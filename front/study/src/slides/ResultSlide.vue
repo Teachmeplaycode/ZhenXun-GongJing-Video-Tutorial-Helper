@@ -7,6 +7,7 @@ import { useReviewStore } from '../stores/review'
 import type { ResultFilter } from '../types'
 import { isScoreIncluded } from '../services/grading/grader'
 import { needsLanguageReview } from '../services/judge/languageReview'
+import { applyQuestionExplanation } from '../services/questions/questionExplanation'
 
 const store = useReviewStore()
 const resultList = ref<HTMLElement | null>(null)
@@ -18,6 +19,16 @@ const filterOptions: { label: string; value: ResultFilter }[] = [
   { label: '待复核', value: 'review' },
   { label: '正确', value: 'correct' },
 ]
+
+const displayedResults = computed(() => {
+  const currentQuestions = new Map(store.currentSet?.questions.map((question) => [question.id, question]))
+  return store.filteredResults.map((result) => {
+    const current = currentQuestions.get(result.question.id)
+    if (!current || result.question.explanation?.trim()) return result
+    const question = { ...result.question }
+    return applyQuestionExplanation(question, current) ? { ...result, question } : result
+  })
+})
 
 const wrongCount = computed(() => store.results.filter((result) => result.status !== 'correct').length)
 const autoGradedCount = computed(() => store.results.filter(isScoreIncluded).length)
@@ -114,7 +125,7 @@ async function jumpToWrong() {
 
     <div ref="resultList" class="result-list-v2">
       <ResultReview
-        v-for="(result, index) in store.filteredResults"
+        v-for="(result, index) in displayedResults"
         :key="result.question.id"
         :result="result"
         :index="index"

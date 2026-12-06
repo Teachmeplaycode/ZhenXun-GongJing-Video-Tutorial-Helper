@@ -5,6 +5,7 @@ import { MATH_QUESTION_TYPES, QUESTION_TYPES, type ParsedQuestion, type Question
 import { isChoiceQuestion, isVisualOnlyQuestion, QUESTION_TYPE_LABELS, visualQuestionTypeLabel } from '../services/questions/visualQuestion'
 import { canConfirmQuestionAnswer, canConfirmSuggestedAnswer } from '../services/questions/questionTypes'
 import { canSuggestChoiceAnswer } from '../services/importers/choiceSuggestions'
+import { canGenerateQuestionExplanation } from '../services/importers/questionExplanation'
 import { isMathQuestionType } from '../services/questions/mathResponse'
 import QuestionVisualImage from './QuestionVisualImage.vue'
 import QuestionFigures from './QuestionFigures.vue'
@@ -21,12 +22,15 @@ const props = defineProps<{
   passageMissing?: boolean
   suggestingAnswer?: boolean
   answerSuggestionError?: string
+  generatingExplanation?: boolean
+  explanationError?: string
 }>()
 
 const emit = defineEmits<{
   patch: [id: string, patch: Partial<ParsedQuestion>]
   confirmAnswer: [id: string, useSuggestion?: boolean]
   suggestAnswer: [id: string]
+  generateExplanation: [id: string]
   option: [id: string, optionIndex: number, patch: Partial<QuestionOption>]
   addOption: [id: string]
   removeOption: [id: string, optionIndex: number]
@@ -44,10 +48,14 @@ const aliases = computed(() => props.question.blankAnswers?.map((group) => group
 const canSuggestAnswer = computed(() => !props.passageMissing
   && canSuggestChoiceAnswer(props.question) && !canConfirmSuggestedAnswer(props.question))
 
+const canGenerateExplanation = computed(() => !props.passageMissing && canGenerateQuestionExplanation(props.question))
+const explanationLabel = computed(() => isMathQuestionType(props.question.type) ? '解析与评分要点' : '解析')
+
 function patchText(field: 'stem' | 'passage' | 'answer' | 'explanation', event: Event) {
   const value = (event.target as HTMLTextAreaElement).value
   const patch: Partial<ParsedQuestion> = { [field]: value }
   if (field === 'answer' && allowsAliases.value) patch.blankAnswers = props.question.blankAnswers
+  if (field === 'explanation') patch.explanationSource = undefined
   emit('patch', props.question.id, patch)
 }
 
@@ -202,7 +210,28 @@ function patchOption(optionIndex: number, field: keyof QuestionOption, event: Ev
         <small class="muted">{{ question.type === 'passage_cloze' ? '每行对应一个空，备选答案用 | 分隔。' : '多个等价答案用 | 分隔。' }}</small>
       </label>
       <div class="question-explanation-block">
-        <label class="field"><span>{{ isMathQuestionType(question.type) ? '解析与评分要点' : '解析' }} {{ question.answerSource === 'ai' ? '· AI 生成答案' : '' }}</span><textarea :value="question.explanation || ''" rows="2" @input="patchText('explanation', $event)" /></label>
+        <div class="field">
+          <div class="answer-field-heading">
+            <label :for="`explanation-${question.id}`">
+              <span>{{ explanationLabel }}</span>
+              <small v-if="question.explanationSource === 'ai'"> · AI 生成</small>
+              <small v-else-if="question.answerSource === 'ai'"> · AI 生成答案</small>
+            </label>
+            <button
+              v-if="canGenerateExplanation || generatingExplanation"
+              type="button"
+              class="mini-command"
+              :disabled="generatingExplanation"
+              :aria-busy="generatingExplanation || undefined"
+              @click="emit('generateExplanation', question.id)"
+            >
+              <Loader2 v-if="generatingExplanation" class="spin" :size="14" aria-hidden="true" />
+              {{ generatingExplanation ? '正在生成解析…' : 'AI 生成解析' }}
+            </button>
+          </div>
+          <textarea :id="`explanation-${question.id}`" :aria-label="explanationLabel" :value="question.explanation || ''" rows="2" @input="patchText('explanation', $event)" />
+          <small v-if="explanationError && !generatingExplanation" class="warning" role="alert">{{ explanationError }}</small>
+        </div>
         <QuestionFigures :asset-ids="question.explanationFigureAssetIds" :asset-urls="figureUrls" label="解析图" />
       </div>
       <QuestionReferenceLink v-if="question.reference" :source="question.reference" />

@@ -92,6 +92,7 @@ export type ParsedQuestion = {
   options: QuestionOption[]
   answer: string
   explanation?: string
+  explanationSource?: 'ai'
   answerLanguage?: AnswerLanguage
   reference?: QuestionReference
   answerSource?: 'source' | 'ai' | 'missing'
@@ -123,6 +124,7 @@ export type StudySetAiOrganization = {
   completedBatches?: number
   totalBatches?: number
   suggestedCount?: number
+  explanationsMerged?: boolean
   warning?: string
   error?: string
   retrySameRequest?: boolean

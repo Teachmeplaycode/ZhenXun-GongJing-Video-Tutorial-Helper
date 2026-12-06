@@ -73,6 +73,8 @@ export type ReviewState = {
   error: string
   answerSuggestionsPending: Record<string, boolean>
   answerSuggestionErrors: Record<string, string>
+  explanationRequestsPending: Record<string, boolean>
+  explanationErrors: Record<string, string>
   station: Station | null
   importMode: ImportMode
   materialOptions: MaterialOptions
@@ -138,6 +140,8 @@ export function createReviewState(): ReviewState {
     error: '',
     answerSuggestionsPending: {},
     answerSuggestionErrors: {},
+    explanationRequestsPending: {},
+    explanationErrors: {},
     station: null,
     importMode: 'material',
     materialOptions: { perPoint: 2, types: ['choice', 'true_false', 'blank', 'short'], search: false },

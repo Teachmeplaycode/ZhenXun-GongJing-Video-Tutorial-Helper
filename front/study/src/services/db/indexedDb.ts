@@ -4,7 +4,7 @@ import { isManualAssessment, summarizeScore } from '../grading/grader'
 import { applyResults, mistakeId } from '../mistakes/mistakeBook'
 import { restoreQuestionType } from '../questions/questionTypes'
 import { restoreLegacyWriting } from '../questions/legacyWriting'
-import { applyDocxFigureSnapshot, applyOrganizationSnapshot } from './organizationSnapshot'
+import { applyDocxFigureSnapshot, applyOrganizationExplanations, applyOrganizationSnapshot } from './organizationSnapshot'
 
 const DEFERRED_BY_USER = '保留为待复习'
 
@@ -197,6 +197,8 @@ export async function saveStudySet(studySet: StudySet): Promise<void> {
     if (saved.aiOrganization.status === 'complete' &&
       (saved.aiOrganization.requestId !== studySet.aiOrganization?.requestId || studySet.aiOrganization?.status !== 'complete')) {
       applyOrganizationSnapshot(next, saved)
+    } else if (saved.aiOrganization.explanationsMerged && !next.aiOrganization?.explanationsMerged) {
+      applyOrganizationExplanations(next, saved)
     }
     next.aiOrganization = saved.aiOrganization
   }
@@ -220,6 +222,22 @@ export async function updateOrganizingStudySet(
     update(set)
     return true
   }, assets)
+}
+
+export async function updateCompletedOrganization(
+  id: string,
+  requestId: string,
+  jobId: string,
+  update: (set: StudySet) => void,
+): Promise<StudySet | undefined> {
+  return updateStudySetWithAssets(id, (set) => {
+    const organization = set.aiOrganization
+    if (organization?.status !== 'complete' || organization.requestId !== requestId ||
+      organization.jobId !== jobId || organization.explanationsMerged) return false
+    update(set)
+    organization.explanationsMerged = true
+    return true
+  }, [], true)
 }
 
 export async function updateDocxFigureLayout(

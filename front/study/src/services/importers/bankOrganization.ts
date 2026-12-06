@@ -1,26 +1,23 @@
 import { onUnmounted, watch } from 'vue'
 import type { AiImportJob, ImportedText, ParsedQuestion, QuestionOption, StudySet, StudySetAiOrganization } from '../../types'
 import type { useReviewStore } from '../../stores/review'
-import { getStoredStudySet, listStudyAssets, updateOrganizingStudySet } from '../db/indexedDb'
+import { getStoredStudySet, listStudyAssets, updateOrganizingStudySet, updateCompletedOrganization } from '../db/indexedDb'
 import { applyOrganizationSnapshot } from '../db/organizationSnapshot'
 import { normalizeAnswer } from '../grading/normalize'
 import { canConfirmQuestionAnswer } from '../questions/questionTypes'
+import { applyQuestionExplanation, explanationQuestionKey, normalizeQuestionText } from '../questions/questionExplanation'
 import { questionFigureFields, questionFigureIds } from '../questions/questionFigureFields'
 import { prepareQuestionFigureAssets } from './figureAssets'
 import { buildQuestionsFromImport } from './importedQuestions'
-import { isRetryableOrganizationTransport, startAiImport, waitForAiImport } from './aiImporter'
+import { aiRequest, isRetryableOrganizationTransport, startAiImport, waitForAiImport } from './aiImporter'
 import { applyChoiceSuggestion, canSuggestChoiceAnswer, choiceSuggestionInput, requestChoiceSuggestions } from './choiceSuggestions'
 
 type ReviewStore = ReturnType<typeof useReviewStore>
 
-const normalizeText = (text: string) => text.normalize('NFKC').replace(/\s+/g, ' ').trim()
-const questionKey = (question: ParsedQuestion) =>
-  `${question.type}:${normalizeText(question.stem).replace(/^\d{1,4}[.、)]\s*/, '').replace(/[.!?。！？]+$/, '')}`
-
 function indexQuestions(questions: ParsedQuestion[]) {
   const byStem = new Map<string, ParsedQuestion | null>()
   for (const question of questions) {
-    const key = questionKey(question)
+    const key = explanationQuestionKey(question)
     byStem.set(key, byStem.has(key) ? null : question)
   }
   return byStem
@@ -30,8 +27,8 @@ function matchingChoiceKey(answer: string, source: QuestionOption[], target: Que
   if (source.length !== target.length) return ''
   const matchingLabels = new Map<string, string>()
   for (const option of source) {
-    const text = normalizeText(option.text)
-    const matches = target.filter((candidate) => normalizeText(candidate.text) === text)
+    const text = normalizeQuestionText(option.text)
+    const matches = target.filter((candidate) => normalizeQuestionText(candidate.text) === text)
     if (matches.length !== 1) return ''
     matchingLabels.set(option.label.trim().toUpperCase(), matches[0].label.trim().toUpperCase())
   }
@@ -74,9 +71,10 @@ function mergeResult(set: StudySet, result: ImportedText, figureIds: Map<string,
     const sources = indexQuestions(set.questions)
     const assigned = new Set(set.questions.flatMap(questionFigureIds))
     for (const question of set.questions) {
-      const key = questionKey(question)
+      const key = explanationQuestionKey(question)
       const candidate = sources.get(key) === question ? candidates.get(key) : null
       if (!candidate || question.ignored) continue
+      applyQuestionExplanation(question, candidate)
       suggestedCount += Number(applySuggestion(question, candidate))
       for (const field of questionFigureFields) {
         for (const id of new Set(refs(candidate[field]))) {
@@ -91,6 +89,32 @@ function mergeResult(set: StudySet, result: ImportedText, figureIds: Map<string,
   const known = new Set([...(set.unassignedFigureAssetIds ?? []), ...figureIds.values()])
   set.unassignedFigureAssetIds = [...known].filter((id) => !assigned.has(id))
   return suggestedCount
+}
+
+export async function recoverBankExplanations(set: StudySet) {
+  const organization = set.aiOrganization
+  if (organization?.status !== 'complete' || !organization.jobId || organization.explanationsMerged) return
+  const { requestId, jobId } = organization
+  const latest = await getStoredStudySet(set.id)
+  if (!latest || latest.aiOrganization?.requestId !== requestId || latest.aiOrganization.jobId !== jobId) return
+  if (latest.aiOrganization.explanationsMerged) return latest
+
+  let job: AiImportJob | undefined
+  try {
+    job = await aiRequest<AiImportJob>(`/imports/${encodeURIComponent(jobId)}`, { signal: AbortSignal.timeout(8000) })
+    if (job.status !== 'complete') return
+  } catch (error) {
+    if (!error || typeof error !== 'object' || !('status' in error) || error.status !== 404) throw error
+  }
+  const candidates = indexQuestions(job?.result ? buildQuestionsFromImport(job.result) : [])
+  return updateCompletedOrganization(set.id, requestId, jobId, (bank) => {
+    const sources = indexQuestions(bank.questions)
+    for (const question of bank.questions) {
+      const key = explanationQuestionKey(question)
+      const candidate = sources.get(key) === question ? candidates.get(key) : null
+      if (candidate) applyQuestionExplanation(question, candidate)
+    }
+  })
 }
 
 const pending = (state?: StudySetAiOrganization) => state?.status === 'queued' || state?.status === 'processing'
@@ -193,7 +217,7 @@ export function useBankOrganization(store: ReviewStore) {
             suggestedCount += Number(applyChoiceSuggestion(question, directSuggestions[question.id]))
           }
         }
-        bank.aiOrganization = { requestId, jobId, status: 'complete', suggestedCount, warning: warnings.join(' ') || undefined }
+        bank.aiOrganization = { requestId, jobId, status: 'complete', explanationsMerged: true, suggestedCount, warning: warnings.join(' ') || undefined }
       }, figures.assets)
       if (saved) publish(saved)
     } catch (error) {

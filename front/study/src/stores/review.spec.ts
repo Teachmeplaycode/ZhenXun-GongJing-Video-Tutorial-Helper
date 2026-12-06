@@ -115,13 +115,16 @@ describe('review store recent study sets', () => {
     expect(store.currentSet?.questions[1].answer).toBe('')
 
     store.confirmQuestionAnswer('q_2', true)
-    expect(store.currentSet?.questions[1]).toMatchObject({ answer: 'B', answerSource: 'ai' })
+    expect(store.currentSet?.questions[1]).toMatchObject({
+      answer: 'B', answerSource: 'ai', explanation: '原文与选项乙一致。', explanationSource: 'ai',
+    })
     expect(store.currentSet?.questions[1]).not.toHaveProperty('suggestedAnswer')
     expect(store.currentSet?.questions[1]).not.toHaveProperty('answerRepairNote')
 
     store.updateQuestion('q_3', { answer: 'A' })
     store.confirmQuestionAnswer('q_3', true)
     expect(store.currentSet?.questions[2]).toMatchObject({ answer: 'A', answerNeedsReview: true })
+    expect(store.currentSet?.questions[2].explanation).toBeFalsy()
     expect(store.enabledQuestions.map(({ id }) => id)).toEqual(['q_1', 'q_2'])
 
     store.confirmQuestionAnswer('q_3')

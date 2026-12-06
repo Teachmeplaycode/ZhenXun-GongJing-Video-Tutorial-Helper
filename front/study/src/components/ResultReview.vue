@@ -195,7 +195,7 @@ function isExpectedOption(label: string): boolean {
       </section>
     </div>
     <section v-if="showAnswer && (result.question.explanation || result.question.explanationFigureAssetIds?.length)" class="answer-explanation">
-      <strong>解析</strong>
+      <strong>{{ result.question.explanationSource === 'ai' ? 'AI 解析' : '解析' }}</strong>
       <p v-if="result.question.explanation">{{ result.question.explanation }}</p>
       <QuestionFigures :asset-ids="result.question.explanationFigureAssetIds" :asset-urls="figureUrls" label="解析图" />
     </section>

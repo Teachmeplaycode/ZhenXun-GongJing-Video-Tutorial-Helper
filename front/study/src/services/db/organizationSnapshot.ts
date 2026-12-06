@@ -1,4 +1,5 @@
 import type { StudySet } from '../../types'
+import { applyQuestionExplanation } from '../questions/questionExplanation'
 import { questionFigureFields, questionFigureIds } from '../questions/questionFigureFields'
 
 /** Adopt background additions without replacing edits in an open question bank. */
@@ -20,6 +21,7 @@ export function applyOrganizationSnapshot(current: StudySet, stored: StudySet) {
       question[field] = [...(question[field] ?? []), ...figures]
       for (const id of figures) assigned.add(id)
     }
+    applyQuestionExplanation(question, saved)
     if ((question.answerNeedsReview || question.optionNeedsReview) && !question.answer.trim() &&
       !question.suggestedAnswer && saved.suggestedAnswer && JSON.stringify(question.options) === JSON.stringify(saved.options)) {
       question.suggestedAnswer = saved.suggestedAnswer
@@ -29,6 +31,14 @@ export function applyOrganizationSnapshot(current: StudySet, stored: StudySet) {
   }
   const unassigned = new Set([...(current.unassignedFigureAssetIds ?? []), ...(stored.unassignedFigureAssetIds ?? [])])
   current.unassignedFigureAssetIds = [...unassigned].filter((id) => !assigned.has(id))
+}
+
+export function applyOrganizationExplanations(current: StudySet, stored: StudySet) {
+  const byId = new Map(stored.questions.map((question) => [question.id, question]))
+  for (const question of current.questions) {
+    const saved = byId.get(question.id)
+    if (saved) applyQuestionExplanation(question, saved)
+  }
 }
 
 /** Copy the original Word layout onto the same question IDs, preserving all other edits. */

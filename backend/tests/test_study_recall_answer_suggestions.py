@@ -5,7 +5,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from modules.study.recall.ai_import import AiImportService, create_ai_router
+from modules.study.recall.ai_import import AiImportService, create_ai_router, normalize_question_row
 
 
 SECRET = "model-fixture-token"
@@ -139,3 +139,74 @@ def test_reports_model_timeout_without_returning_model_address(suggestion_api):
         response = solve(client, question("timeout"))
     assert response.status_code == 504
     assert response.json() == {"detail": "AI 答案建议超时，请稍后重试"}
+
+
+
+def test_explains_the_existing_key_without_returning_a_replacement(suggestion_api):
+    existing = {"stem": "下列哪项表示多项作业同时驻留在主存？", "answer": "B",
+                "options": [{"label": "A", "text": "实时处理"}, {"label": "B", "text": "多道程序设计"}],
+                "passage": "多道程序通过共享处理器和外围设备提升资源利用率。"}
+    rationale = "多道程序设计让多项作业同时驻留在主存，通过调度共享系统资源。"
+
+    def upstream(request):
+        assert request.url.path == "/v1/chat/completions"
+        system, user = json.loads(request.content)["messages"]
+        assert "不得改写题目、选项或标准答案" in system["content"]
+        assert json.loads(user["content"][0]["text"]) == existing
+        return httpx.Response(200, json={"choices": [{
+            "message": {"content": json.dumps({"explanation": f"  {rationale}  ", "answer": "A"})},
+            "finish_reason": "stop",
+        }]})
+
+    with suggestion_api(upstream) as client:
+        response = client.post("/api/ai/answers/explain", json=existing)
+    assert response.status_code == 200
+    assert response.json() == {"explanation": rationale}
+
+
+@pytest.mark.parametrize("question", [
+    {"stem": "选择连接符。", "answer": "×", "hasQuestionFigure": True},
+    {"stem": "根据下图判断节点关系。", "answer": "不相邻"},
+    {"stem": "阅读原文再判断。", "answer": "成立", "passage": "资料：〔DOCX 题图 F1〕"},
+])
+def test_explanation_abstains_when_required_images_are_unavailable(suggestion_api, question):
+    with suggestion_api(unexpected_upstream, apiKey="") as client:
+        response = client.post("/api/ai/answers/explain", json=question)
+    assert response.status_code == 200
+    assert response.json() == {"explanation": ""}
+
+
+def test_explanation_supports_open_answers_and_can_abstain(suggestion_api):
+    existing = {"stem": "What was the author's motivation?", "options": [], "answer": "To help her sister."}
+
+    def upstream(request):
+        _, user = json.loads(request.content)["messages"]
+        assert json.loads(user["content"][0]["text"]) == existing
+        return httpx.Response(200, json={"choices": [{
+            "message": {"content": '{"explanation":""}'}, "finish_reason": "stop",
+        }]})
+
+    with suggestion_api(upstream) as client:
+        response = client.post("/api/ai/answers/explain", json=existing)
+    assert response.status_code == 200
+    assert response.json() == {"explanation": ""}
+
+
+def test_explanation_rejects_invalid_choice_key_without_accessing_the_model(suggestion_api):
+    existing = {"stem": "选择选项。", "answer": "C",
+                "options": [{"label": "A", "text": "3"}, {"label": "B", "text": "5"}]}
+    with suggestion_api(unexpected_upstream) as client:
+        response = client.post("/api/ai/answers/explain", json=existing)
+    assert response.status_code == 422
+
+
+def test_import_preserves_an_explicit_ai_explanation_source_only_for_present_explanations():
+    row = {"type": "short", "stem": "说明作用。", "options": [], "answer": "减少处理时间。",
+           "answerSource": "source", "explanation": "省去重复读取步骤。"}
+    original = normalize_question_row(row, 0, False, False)
+    generated = normalize_question_row({**row, "explanationSource": "ai"}, 0, False, False)
+    empty = normalize_question_row({**row, "explanationSource": "ai", "explanation": " "}, 0, False, False)
+    assert "explanationSource" not in original
+    assert generated["explanationSource"] == "ai"
+    assert generated["answerSource"] == "source"
+    assert "explanationSource" not in empty

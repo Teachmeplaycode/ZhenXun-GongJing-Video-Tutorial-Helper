@@ -175,6 +175,7 @@ test('Recall saves the original bank before AI responds and retries from the sav
   const title = '先保存的原始题库'
   const sourceFile = `${title}.txt`
   const stem = '三加二等于几？'
+  const explanation = '把 2 加到 3 上得到 5，因此答案是 B。'
   const source = `1. ${stem}\nA. 4\nB. 5\nC. 6\n答案：B\n`
   const calls = []
   let releaseFirstUpload
@@ -204,7 +205,7 @@ test('Recall saves the original bank before AI responds and retries from the sav
       result: { title, sourceFile, text: source, questions: [{
         id: 'ai-retry-result', type: 'choice', stem, raw: stem, enabled: true,
         options: [{ label: 'A', text: '4' }, { label: 'B', text: '5' }, { label: 'C', text: '6' }],
-        answer: 'B', answerSource: 'source', confidence: 0.85, warnings: [],
+        answer: 'B', explanation, answerSource: 'source', confidence: 0.85, warnings: [],
       }] },
     },
   }))
@@ -259,6 +260,7 @@ test('Recall saves the original bank before AI responds and retries from the sav
   await page.screenshot({ path: test.info().outputPath('recall-bank-ai-failed.png'), animations: 'disabled' })
   await embed.getByRole('button', { name: '重试 AI 整理', exact: true }).click()
   await expect(embed.getByText(/^AI 整理完成/)).toBeVisible()
+  await expect(embed.getByRole('textbox', { name: '解析', exact: true })).toHaveValue(explanation)
   expect(calls).toHaveLength(2)
   expect(calls[0]).toContain(source)
   expect(calls[1]).toContain(source)
@@ -487,7 +489,81 @@ test('Recall suggests a missing choice answer and lets the user confirm it inlin
   await page.screenshot({ path: test.info().outputPath('recall-ai-missing-answer.png'), animations: 'disabled' })
   await missing.getByRole('button', { name: '确认 AI 建议', exact: true }).click()
   await expect(answer).toHaveValue('B')
+  await expect(missing.getByRole('textbox', { name: '解析', exact: true })).toHaveValue('5 的正因子只有 1 和 5。')
   await expect(suggest).toHaveCount(0)
+})
+
+test('Recall generates a missing explanation for a known answer and keeps it through review', async ({ page }) => {
+  const mock = new MockApi(page)
+  await mock.install()
+  await captureQuestions(page)
+  const title = '已有标答但缺解析'
+  const stem = '哪一项是质数？'
+  const explanation = '5 的正因数只有 1 和 5，所以选择 B。'
+  const requests = []
+  let releaseFirstGeneration
+  const firstGeneration = new Promise((resolve) => { releaseFirstGeneration = resolve })
+  await page.route('**/api/study/recall/api/ai/answers/explain', async (route) => {
+    requests.push(route.request().postDataJSON())
+    if (requests.length === 1) await firstGeneration
+    await route.fulfill({ json: { explanation } })
+  })
+
+  await page.goto('/')
+  const { rail, study, embed } = await openPractice(page)
+  await study.getByRole('button', { name: '导入资料出题', exact: true }).click()
+  await embed.getByRole('radio', { name: '现成题库' }).click()
+  await embed.getByRole('checkbox', { name: '用 AI 整理题干、选项和答案' }).uncheck()
+  await embed.getByLabel('选择题库文件').setInputFiles({
+    name: `${title}.txt`,
+    mimeType: 'text/plain',
+    buffer: Buffer.from(`1. ${stem}\nA. 4\nB. 5\n答案：B`),
+  })
+
+  const editor = embed.locator('.question-editor')
+  const answer = editor.getByRole('textbox', { name: '标准答案', exact: true })
+  const analysis = editor.getByRole('textbox', { name: '解析', exact: true })
+  const generate = editor.getByRole('button', { name: 'AI 生成解析', exact: true })
+  await expect(answer).toHaveValue('B')
+  await expect(analysis).toHaveValue('')
+  await page.screenshot({ path: test.info().outputPath('recall-generate-explanation-entry.png'), animations: 'disabled' })
+  try {
+    await generate.click()
+    await expect(editor.getByRole('button', { name: '正在生成解析…', exact: true })).toBeDisabled()
+    await analysis.fill('我刚刚补充的解析')
+  } finally {
+    releaseFirstGeneration()
+  }
+  await expect(editor.getByRole('button', { name: '正在生成解析…', exact: true })).toHaveCount(0)
+  await expect(analysis).toHaveValue('我刚刚补充的解析')
+  await expect(generate).toHaveCount(0)
+  await analysis.clear()
+  await generate.click()
+  await expect(analysis).toHaveValue(explanation)
+  await expect(answer).toHaveValue('B')
+  expect(requests).toEqual(Array.from({ length: 2 }, () => ({
+    stem, options: [{ label: 'A', text: '4' }, { label: 'B', text: '5' }], answer: 'B',
+  })))
+  await expect(editor.getByText('· AI 生成', { exact: true })).toBeVisible()
+  await page.screenshot({ path: test.info().outputPath('recall-generated-explanation.png'), animations: 'disabled' })
+
+  await page.reload()
+  await rail.getByRole('button', { name: '个人知识库' }).click()
+  const bank = embed.getByRole('listitem').filter({ hasText: title })
+  await bank.getByRole('button', { name: '查看题目', exact: true }).click()
+  await expect(analysis).toHaveValue(explanation)
+  await expect(answer).toHaveValue('B')
+  await embed.getByRole('button', { name: '保存并练习' }).click()
+  await embed.getByRole('button', { name: '开始作答' }).click()
+  const quiz = embed.locator('.quiz-page')
+  await expect(quiz.getByRole('heading', { level: 2 })).toHaveText(stem)
+  await expect(quiz.getByText(explanation, { exact: true })).toHaveCount(0)
+  await quiz.getByRole('button', { name: '交卷', exact: true }).click()
+  await quiz.getByRole('button', { name: '仍然交卷', exact: true }).click()
+  const result = embed.locator('.result-review')
+  await expect(result.locator('.answer-explanation').getByText(explanation, { exact: true })).toBeVisible()
+  await embed.getByRole('button', { name: '隐藏答案', exact: true }).click()
+  await expect(result.getByText(explanation, { exact: true })).toHaveCount(0)
 })
 
 test('Recall keeps conflicting keys and incomplete choices out of practice until confirmed', async ({ page }) => {
