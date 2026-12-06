@@ -26,7 +26,7 @@ export default function FlatSculpture({ className = '' }) {
     const color = (name, fallback) => css.getPropertyValue(name).trim() || fallback
     const ink = color('--text-primary', '#1a1a1a')
     const paper = color('--bg-surface', '#ffffff')
-    const accent = color('--accent-active', '#c8f04a')
+    const accent = color('--accent-active', '#b4b4b4')
     let frame = 0
     let width = 0
     let height = 0

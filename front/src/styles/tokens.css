@@ -30,24 +30,27 @@
   --text-inverse: #FFFFFF;
   --text-inverse-dim: color-mix(in srgb, var(--text-inverse) 58%, transparent);
 
-  --accent-active: #C8F04A;
-  --accent-active-dim: #A8CC3A;
+  --brand-accent: #C8F04A;
+  --brand-accent-dim: #A8CC3A;
+
+  --accent-active: #191919;
+  --accent-active-dim: #414141;
   --accent-processing: #F5A623;
   --accent-error: #E5484D;
-  --accent-success: #5A9E3A;
+  --accent-success: #525252;
   /* frames the agent read on demand, marked on the timeline: slow-motion replay vs a closer look */
   --mark-replay: #5B5BD6;
   --text-on-replay: #FFFFFF;
-  --mark-view: #1E9C8A;
+  --mark-view: #555;
   --mark-cite: #D9822B;   /* times the answers point at */
   --mark-cut: #8A857D;    /* shot changes */
-  --mark-chapter: #9DB07F; /* chapter bands on the timeline: a faint background tint, not a mark colour */
+  --mark-chapter: #747474; /* chapter bands on the timeline: a faint background tint, not a mark colour */
 
   --border-default: #E0DDD8;
   --border-strong: #C8C4BD;
   --border-focus: #1A1A1A;
   --border-inverse: color-mix(in srgb, var(--text-inverse) 16%, transparent);
-  --text-on-accent: #1A1A1A;     /* ink on the lime accent: stays dark in both themes */
+  --text-on-accent: #FFF;
   --bg-inverse-hover: #2A2A2A;   /* hover on dark (inverse) buttons */
 
   --sculpture-light: #F0EDE8;
@@ -55,7 +58,7 @@
   --sculpture-shadow: #D8D4CE;
 
   /* §9.2 diff colors */
-  --diff-added: #E8F5D8;
+  --diff-added: #EAEAEA;
   --diff-removed: #FBE0E0;
 
   /* §2.2 typography */
@@ -118,7 +121,7 @@
 }
 
 /* Dark theme: the same warm palette at night. main.jsx sets data-theme before first paint
-   (the stored choice, else the system setting). The accent hues stay; ink and surfaces swap. */
+   (the stored choice, else the system setting). */
 :root[data-theme='dark'] {
   color-scheme: dark;
   --bg-canvas: #141413;
@@ -132,14 +135,17 @@
   --text-tertiary: #7A766F;
   --text-inverse: #141413;
 
+  --accent-active: #EFEFEF;
+  --accent-active-dim: #C9C9C9;
+  --text-on-accent: #191919;
   --accent-error: #F2555A;
-  --accent-success: #7CC35A;
+  --accent-success: #BDBDBD;
   --mark-replay: #8E8CF2;
   --text-on-replay: #141413;
-  --mark-view: #3CC4B0;
+  --mark-view: #C6C6C6;
   --mark-cite: #F0A04B;
   --mark-cut: #8F8A82;
-  --mark-chapter: #6E8266;
+  --mark-chapter: #898989;
 
   --border-default: #34332F;
   --border-strong: #4C4A45;
@@ -150,7 +156,7 @@
   --sculpture-dark: #3A3936;
   --sculpture-shadow: #050505;
 
-  --diff-added: #24331A;
+  --diff-added: #313131;
   --diff-removed: #3A1F1F;
 }
 :root[data-theme='light'] { color-scheme: light; }

@@ -26,7 +26,7 @@
   place-items: center;
 }
 .settings-page::backdrop {
-  background: light-dark(rgb(25 26 21 / 37%), rgb(0 0 0 / 63%));
+  background: light-dark(rgb(25 25 25 / 37%), rgb(0 0 0 / 63%));
   backdrop-filter: blur(5px);
 }
 .settings-ascii {
@@ -36,7 +36,7 @@
   width: 100%;
   height: 100%;
   pointer-events: none;
-  color: light-dark(#5b6544, #b3c196);
+  color: light-dark(#575757, #BFBFBF);
   font-family: var(--font-mono);
 }
 .settings-frame {
@@ -283,8 +283,11 @@
   text-align: left;
   overflow-wrap: anywhere;
 }
-.settings-models__choices button:hover { background: var(--bg-surface-alt); }
-.settings-models__choices button[aria-pressed='true'] { background: var(--settings-selection); border-color: var(--accent-active-dim); }
+.settings-models__choices button:is(:hover, :focus-visible, [aria-pressed='true']) {
+  background: var(--accent-active);
+  border-color: var(--accent-active);
+  color: var(--text-on-accent);
+}
 .settings-models__choices button > svg { flex: none; }
 .settings-models p.settings-models__hint { margin: var(--sp-8) 0 0; color: var(--text-secondary); font-size: var(--fs-caption); font-weight: 400; }
 .settings-page .settings-control-button {
@@ -447,17 +450,11 @@
   box-shadow: 0 1px 2px color-mix(in srgb, var(--text-primary) 6%, transparent), 0 8px 18px -14px color-mix(in srgb, var(--text-primary) 40%, transparent);
 }
 .settings-tab.is-active .settings-tab__icon {
-  border-color: var(--bg-inverse);
-  background: var(--bg-inverse);
-  color: var(--accent-active);
-}
-.settings-tab.is-active .settings-tab__index { color: var(--text-primary); }
-/* On the dark theme the inverse tile turns light, so the lime glyph would wash out: flip to lime with ink. */
-:root[data-theme='dark'] .settings-tab.is-active .settings-tab__icon {
   border-color: var(--accent-active);
   background: var(--accent-active);
   color: var(--text-on-accent);
 }
+.settings-tab.is-active .settings-tab__index { color: var(--text-primary); }
 
 .settings-page__head { align-items: flex-start; padding-block: 30px var(--sp-20); }
 .settings-page__heading { display: grid; gap: var(--sp-6); min-width: 0; }

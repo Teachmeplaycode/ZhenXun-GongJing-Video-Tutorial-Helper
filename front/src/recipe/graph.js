@@ -9,9 +9,9 @@ export const PAD = 8
 export const GAP_X = 90
 export const GAP_Y = 36
 
-// Blender's socket colours by data type.
+// Socket colours by Blender data type, using greys for the green and olive types.
 export const SOCKET = {
-  Geometry: '#00D6A3', Float: '#A1A1A1', Int: '#598C5C', Vector: '#6363C7', Color: '#C7C729', Shader: '#63C763',
+  Geometry: '#D6D6D6', Float: '#A1A1A1', Int: '#858585', Vector: '#6363C7', Color: '#E4E4E4', Shader: '#B6B6B6',
   Bool: '#CCA6D6', Rotation: '#A663C7', String: '#70B2FF', Object: '#ED9E5C', Material: '#EB7582', Matrix: '#4A4A8A',
   Menu: '#4D4D4D', Image: '#633863', Collection: '#F5F5F5', Texture: '#9E4FA3',
 }
@@ -29,11 +29,11 @@ export function headerColor(node) {
   if (/ShaderNodeTex|Texture/.test(id + en)) return '#8A5A27'
   // converters before shaders: ShaderNodeMath is a converter, though its id says Shader
   if (/Math|MapRange|Clamp|Compare|Boolean|Switch|ColorRamp|ValToRGB|Separate|Combine|Mix(?!Shader)|FloatCurve|Accumulate|Random/.test(id + en)) return '#2D5F8F'
-  if (/Bsdf|MixShader|AddShader|Emission|Background|Volume(Principled|Absorption|Scatter)|Holdout/.test(id)) return '#2C7A3C'
+  if (/Bsdf|MixShader|AddShader|Emission|Background|Volume(Principled|Absorption|Scatter)|Holdout/.test(id)) return '#575757'
   if (/Vector|Mapping|Bump|Displacement|Normal/.test(id)) return '#3F3F9E'
-  if (/RGB|Hue|Gamma|Bright|Invert|Color/.test(id)) return '#6D6A1F'
-  if (/Simulation|Repeat|ForEach|Group|Frame/.test(id + en)) return '#3B5B2C'
-  if (id.startsWith('GeometryNode') || id.startsWith('FunctionNode')) return '#1C7062'
+  if (/RGB|Hue|Gamma|Bright|Invert|Color/.test(id)) return '#666666'
+  if (/Simulation|Repeat|ForEach|Group|Frame/.test(id + en)) return '#383838'
+  if (id.startsWith('GeometryNode') || id.startsWith('FunctionNode')) return '#4F4F4F'
   return '#4A4A4A'
 }
 

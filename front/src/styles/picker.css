@@ -39,7 +39,7 @@
 }
 .picker__check {
   position: absolute; top: 5px; right: 5px; z-index: 1; display: grid; place-items: center; width: 22px; height: 22px;
-  border-radius: 50%; background: var(--accent-active); color: #1a1a1a;
+  border-radius: 50%; background: var(--accent-active); color: var(--text-on-accent);
 }
 .picker__foot {
   display: flex; justify-content: flex-end; gap: var(--sp-8); padding: var(--sp-10, 10px) var(--sp-12) var(--sp-12);

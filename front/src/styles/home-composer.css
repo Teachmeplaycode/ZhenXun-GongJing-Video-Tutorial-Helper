@@ -64,8 +64,8 @@
   pointer-events: none;
 }
 .home-scan-layer {
-  --scan-ink: light-dark(rgb(22 24 20 / 86%), rgb(244 242 230 / 88%));
-  --scan-accent: #B4F01E;
+  --scan-ink: light-dark(rgb(22 22 22 / 86%), rgb(244 244 244 / 88%));
+  --scan-accent: var(--accent-active);
   position: absolute;
   inset: 0;
   color: var(--scan-ink);
@@ -174,7 +174,7 @@
 .home-scan__tag:empty { display: none; }
 .home-scan__box[data-variant='lock'] .home-scan__label {
   background: var(--scan-accent);
-  color: rgb(20 22 14);
+  color: var(--text-on-accent);
 }
 .home-scan__box--tiny .home-scan__label { bottom: auto; top: calc(100% + 3px); }
 

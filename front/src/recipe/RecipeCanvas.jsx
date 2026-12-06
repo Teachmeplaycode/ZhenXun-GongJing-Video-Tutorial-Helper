@@ -8,6 +8,7 @@ import './recipe.css'
 const MIN_ZOOM = 0.2
 const MAX_ZOOM = 2.5
 const SAVE_DELAY = 700
+const CHANGED_FILL = '#646464'
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v))
 const localKey = (jobId) => `recipe.layout.${jobId}`
 const short = (s, n) => (s && s.length > n ? `${s.slice(0, n - 1)}…` : s || '')
@@ -30,7 +31,7 @@ function NodeCard({ c, x, y, onGrab, missing = false }) {
         if (r.kind === 'opt') {
           return (
             <g key={`o${i}`}>
-              <rect x={PAD} y={cy - ROW / 2 + 2} width={W - PAD * 2} height={ROW - 4} rx="4" fill="#3E3E3E" stroke="#C8F04A" strokeOpacity="0.55" />
+              <rect x={PAD} y={cy - ROW / 2 + 2} width={W - PAD * 2} height={ROW - 4} rx="4" fill="#3E3E3E" stroke="#B6B6B6" strokeOpacity="0.55" />
               <text x={PAD + 7} y={cy + 4} fontSize="11" fill="#CFCFCF">{short(r.name, 10)}</text>
               <text x={W - PAD - 7} y={cy + 4} fontSize="11" fill="#FFFFFF" textAnchor="end">{short(String(r.value), 14)}</text>
             </g>
@@ -39,9 +40,9 @@ function NodeCard({ c, x, y, onGrab, missing = false }) {
         if (r.kind === 'axis') {
           return (
             <g key={`ax${i}`}>
-              <rect x={PAD + 14} y={cy - ROW / 2 + 2} width={W - PAD * 2 - 14} height={ROW - 4} rx="3" fill={r.changed ? '#4D5A2A' : '#545454'} />
+              <rect x={PAD + 14} y={cy - ROW / 2 + 2} width={W - PAD * 2 - 14} height={ROW - 4} rx="3" fill={r.changed ? CHANGED_FILL : '#545454'} />
               <text x={PAD + 22} y={cy + 4} fontSize="11" fill="#E6E6E6">{r.name}</text>
-              <text x={W - PAD - 7} y={cy + 4} fontSize="11" fill={r.changed ? '#E7FF9E' : '#FFFFFF'} textAnchor="end">{short(String(r.value), 14)}</text>
+              <text x={W - PAD - 7} y={cy + 4} fontSize="11" fontWeight={r.changed ? 600 : undefined} fill="#FFFFFF" textAnchor="end">{short(String(r.value), 14)}</text>
             </g>
           )
         }
@@ -60,9 +61,9 @@ function NodeCard({ c, x, y, onGrab, missing = false }) {
             <circle cx="0" cy={cy} r="5" fill={socketColor(r.type)} stroke="#151515" strokeWidth="1.2" />
             {field ? (
               <>
-                <rect x={PAD + 4} y={cy - ROW / 2 + 2} width={W - PAD * 2 - 4} height={ROW - 4} rx="4" fill={doubt ? '#5A3E1F' : r.changed ? '#4D5A2A' : '#545454'} />
+                <rect x={PAD + 4} y={cy - ROW / 2 + 2} width={W - PAD * 2 - 4} height={ROW - 4} rx="4" fill={doubt ? '#5A3E1F' : r.changed ? CHANGED_FILL : '#545454'} />
                 <text x={PAD + 11} y={cy + 4} fontSize="11" fill="#E6E6E6">{short(r.name, 12)}</text>
-                <text x={W - PAD - 7} y={cy + 4} fontSize="11" fill={doubt ? '#FFB454' : r.changed ? '#E7FF9E' : '#FFFFFF'} textAnchor="end">{short(String(r.value), 16)}</text>
+                <text x={W - PAD - 7} y={cy + 4} fontSize="11" fontWeight={r.changed ? 600 : undefined} fill={doubt ? '#FFB454' : '#FFFFFF'} textAnchor="end">{short(String(r.value), 16)}</text>
               </>
             ) : <text x="14" y={cy + 4} fontSize="11.5" fill="#DCDCDC">{short(r.name, 24)}</text>}
           </g>

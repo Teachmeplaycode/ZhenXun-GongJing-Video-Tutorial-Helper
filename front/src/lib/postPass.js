@@ -127,7 +127,9 @@ const fragmentShader = /* glsl */ `
     c = c * (1.0 - glint) + toSRGB(uGlint) * glint;
     a = a * (1.0 - glint) + glint;
 
-    gl_FragColor = vec4(c, a);
+    // Keep the intensity of the split edges without introducing colored fringes.
+    float gray = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    gl_FragColor = vec4(vec3(gray), a);
   }
 `
 

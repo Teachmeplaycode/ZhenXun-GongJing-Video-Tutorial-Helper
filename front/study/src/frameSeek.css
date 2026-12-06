@@ -5,21 +5,24 @@
   --panel: #fff;
   --panel-solid: #fff;
   --panel-raised: #fff;
-  --ink: #1a1a1a;
+  --ink: #191919;
   --ink-soft: #33322e;
   --muted: #595854;
   --faint: #6b6862;
   --line: #e0ddd8;
   --line-strong: #c8c4bd;
-  --blue: #47611b;
-  --blue-deep: #364816;
-  --blue-soft: #bfce9d;
-  --blue-wash: #edf2de;
+  --blue: #494641;
+  --blue-deep: #262522;
+  --blue-soft: #b7b1a8;
+  --blue-wash: #eae6df;
+  --mint: var(--ink-soft);
+  --mint-wash: var(--blue-wash);
   --soft: #faf8f5;
-  --study-accent: #c8f04a;
-  --study-accent-ink: #1a1a1a;
+  --study-accent: #191919;
+  --study-accent-ink: #fff;
+  --study-control-edge: var(--study-accent);
   --study-hover: color-mix(in srgb, var(--ink) 7%, var(--paper));
-  --study-active: color-mix(in srgb, var(--study-accent) 21%, var(--paper));
+  --study-active: var(--blue-wash);
   --shadow: 0 12px 28px -22px rgb(26 26 26 / 24%);
   --shadow-lg: 0 18px 44px -24px rgb(26 26 26 / 26%);
   --radius: 10px;
@@ -41,14 +44,13 @@
   --faint: #a8a49d;
   --line: #34332f;
   --line-strong: #4c4a45;
-  --blue: #c8f04a;
-  --blue-deep: #d8f781;
-  --blue-soft: #596c2d;
-  --blue-wash: #2c3520;
+  --blue: #d6d0c7;
+  --blue-deep: #f1eee8;
+  --blue-soft: #79746e;
+  --blue-wash: #34312d;
   --alert: #fa7965;
   --alert-wash: #38221e;
-  --mint: #83d995;
-  --mint-wash: #203425;
+  --study-control-edge: var(--blue-soft);
   --soft: #232321;
   --shadow: 0 12px 28px -22px rgb(0 0 0 / 62%);
   --shadow-lg: 0 18px 44px -24px rgb(0 0 0 / 78%);
@@ -79,9 +81,9 @@
 }
 
 .app-header[data-embedded] .app-tabs button[aria-current='page'] {
-  color: var(--ink);
-  background: var(--study-active);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--blue) 24%, transparent);
+  color: var(--study-accent-ink);
+  background: var(--study-accent);
+  box-shadow: inset 0 0 0 1px var(--study-control-edge);
 }
 
 .app-header[data-embedded] .app-tabs button:not(:disabled, [aria-current]):hover {
@@ -89,8 +91,15 @@
 }
 
 .app-header[data-embedded] .app-tabs button:focus-visible { outline-offset: -2px; }
+.app-header[data-embedded] .app-tabs button[aria-current='page']:focus-visible { outline-color: var(--study-accent-ink); }
 .app-header[data-embedded] .assist-pill-wrap { margin-left: 0; }
 .app-header[data-embedded] .assist-popover { width: min(320px, calc(100vw - 2 * var(--gutter))); }
+.app-header[data-embedded] .assist-pill.on {
+  border-color: var(--study-control-edge);
+  color: var(--study-accent-ink);
+  background: var(--study-accent);
+}
+.app-header[data-embedded] .assist-pill.on:not(.offline) .dot { background: currentColor; box-shadow: none; }
 
 :root[data-frameseek-embedded] ::selection {
   color: var(--study-accent-ink);
@@ -98,17 +107,51 @@
 }
 
 :root[data-frameseek-embedded] .btn-dark {
+  border-color: var(--study-control-edge);
   color: var(--study-accent-ink);
   background: var(--study-accent);
   box-shadow: none;
 }
 
-:root[data-frameseek-embedded] .btn-dark:not(:disabled):hover {
+:root[data-frameseek-embedded] :is(.skip-link, .mini-command.active, .mini-command[aria-pressed='true'],
+  .choice-grid button.selected span, .question-numbers button.active, .nav-preview i.on,
+  .file-drop__icon, .job-stages li.done .job-mark, .hint-level, .web-check__sources li.cited .source-index) {
+  border-color: var(--study-control-edge);
   color: var(--study-accent-ink);
-  background: color-mix(in srgb, var(--study-accent) 87%, #1a1a1a);
+  background: var(--study-accent);
 }
 
+:root[data-frameseek-embedded] :is(.switch-row .switch-input:checked, .assist-toggle input:checked + .assist-toggle__track) {
+  background: var(--study-accent);
+  box-shadow: inset 0 0 0 1px var(--study-control-edge);
+}
+
+:root[data-frameseek-embedded] .switch-row .switch-input:checked::before,
+:root[data-frameseek-embedded] .assist-toggle input:checked + .assist-toggle__track i { background: var(--study-accent-ink); }
+
+:root[data-frameseek-embedded] .choice-grid button.selected { box-shadow: 0 0 0 3px var(--blue-wash); }
+:root[data-frameseek-embedded] :is(.quiz-bar, .quiz-nav) { background: color-mix(in srgb, var(--paper) 88%, transparent); }
+:root[data-frameseek-embedded] .answer-assist { background: var(--blue-wash); }
+:root[data-frameseek-embedded] .file-drop {
+  background:
+    radial-gradient(circle, var(--line-strong) 1px, transparent 1.5px) 0 0 / 14px 14px,
+    var(--soft);
+}
+:root[data-frameseek-embedded] .file-drop__icon { box-shadow: var(--shadow); }
+
+:root[data-frameseek-embedded] :is(.ocr-progress:not(.failed), .answer-map button.done:not(.active), .result-option.expected) {
+  border-color: var(--blue-soft);
+  background: var(--blue-wash);
+  color: var(--ink);
+}
+
+:root[data-frameseek-embedded] :is(.result-review.correct, .code-review--correct, .mistake-options li.correct:not(.picked)) { border-color: var(--blue-soft); }
+:root[data-frameseek-embedded] :is(.ai-settings-entry .ready, .ai-success, .code-run-result [data-verdict='accepted']) { color: var(--mint); }
+:root[data-frameseek-embedded] .code-editor-host .cm-content { color: #191919; caret-color: currentColor; }
+:root[data-frameseek-embedded] .code-editor-host .cm-focused .cm-matchingBracket { background: #e5e0d9; }
+
 :root[data-frameseek-embedded] .map-page { height: calc(100dvh - var(--header-height)); }
+:root[data-frameseek-embedded] #kg-grid circle { fill: color-mix(in srgb, var(--ink) 16%, transparent); }
 :root[data-frameseek-embedded] .kg-cluster { fill: var(--blue); }
 :root[data-frameseek-embedded] .kg-edge { stroke: color-mix(in srgb, var(--ink) 32%, transparent); }
 :root[data-frameseek-embedded] .kg-edge.prerequisite { stroke: color-mix(in srgb, var(--ink) 65%, transparent); }
@@ -116,7 +159,8 @@
 :root[data-frameseek-embedded] :is(.level-unseen, .level-weak) .kg-shape { fill: var(--panel-solid); }
 :root[data-frameseek-embedded] .kg-shape--sparkle { filter: none; }
 :root[data-frameseek-embedded] .line-chart__area { fill: var(--blue-wash); }
-:root[data-frameseek-embedded] :is(.level-tag.level-mastered, .level-tag.level-solid) { color: var(--paper); }
+:root[data-frameseek-embedded] .level-tag.level-mastered { color: var(--paper); }
+:root[data-frameseek-embedded] .level-tag.level-solid { background: var(--blue-wash); color: var(--ink); }
 
 .map-bank-title {
   margin: 0 0 12px;
@@ -188,21 +232,6 @@
 
 :root[data-frameseek-quiz-settings] #app { visibility: hidden; }
 
-:root[data-frameseek-embedded] .settings-backdrop {
-  --quiz-ink: #191919;
-  --quiz-on-ink: #fff;
-  --quiz-edge: color-mix(in srgb, var(--quiz-ink) 70%, var(--ink));
-  --blue: var(--ink);
-  --blue-deep: var(--ink-soft);
-  --blue-soft: var(--line-strong);
-  --blue-wash: var(--paper-deep);
-  --mint: var(--ink-soft);
-  --mint-wash: var(--soft);
-  --study-accent: var(--quiz-ink);
-  --study-accent-ink: var(--quiz-on-ink);
-  --study-active: var(--quiz-ink);
-}
-
 :root[data-frameseek-quiz-settings] .settings-backdrop {
   background: transparent;
   backdrop-filter: none;
@@ -214,9 +243,9 @@
 }
 
 :root[data-frameseek-embedded] .settings-nav button:is([aria-current='page'], :focus-visible) {
-  color: var(--quiz-on-ink);
-  background: var(--study-active);
-  box-shadow: inset 0 0 0 1px var(--quiz-edge);
+  color: var(--study-accent-ink);
+  background: var(--study-accent);
+  box-shadow: inset 0 0 0 1px var(--study-control-edge);
 }
 
 :root[data-frameseek-embedded] .settings-nav button:focus-visible {
@@ -225,7 +254,7 @@
 }
 
 :root[data-frameseek-embedded] .settings-nav button:is([aria-current='page'], :focus-visible, :hover) .nav-dot.ok {
-  background: var(--quiz-on-ink);
+  background: var(--study-accent-ink);
 }
 
 @media (max-width: 720px) {
@@ -242,9 +271,9 @@
 @media (hover: hover) {
   :root[data-frameseek-embedded] :is(.btn-dark, .btn-ghost, .btn-outline, .icon-btn, .chip, .mini-command,
     .app-tabs button, .settings-nav button, .assist-pill):not(:disabled):hover {
-    border-color: #191919;
-    background: #191919;
-    color: #fff;
+    border-color: var(--study-control-edge);
+    background: var(--study-accent);
+    color: var(--study-accent-ink);
   }
   :root[data-frameseek-embedded] :is(.app-tabs button, .settings-nav button, .chip):not(:disabled):hover :is(svg, .badge, .chip-count) {
     color: inherit;

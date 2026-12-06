@@ -28,7 +28,7 @@
 .processing__phase-number { font-family: var(--font-mono); font-size: var(--fs-mono-sm); }
 .processing__status { animation: processing-enter var(--processing-enter) var(--ease-enter) both; }
 .processing__status h1 { margin: 0; font-size: 32px; line-height: 1.25; font-weight: 700; letter-spacing: -0.045em; }
-.processing__title-dot { color: var(--accent-active-dim); }
+.processing__title-dot { color: var(--brand-accent-dim); }
 .processing__status p { margin: var(--sp-8) 0 0; color: var(--text-secondary); font-size: var(--fs-body-sm); line-height: 1.6; }
 .processing__metric { margin-top: var(--sp-24); }
 .processing__metric-label { display: block; color: var(--text-secondary); font-size: var(--fs-caption); }
