@@ -60,8 +60,12 @@ test('homepage detection boxes pop up around the mouse at random and clear when 
   await page.mouse.move(740, 420, { steps: 4 })
   await expect.poll(async () => (await shown()).filter(box => Math.hypot(box.x - 740, box.y - 420) < 320).length)
     .toBeGreaterThanOrEqual(2)
-  // Detection frames remain decoupled from pointer-tethered leader lines.
-  await expect(page.locator('.home-scan__link')).toHaveCount(0)
+  // Each box keeps a static anchored leader line pointing from the spawn origin.
+  await expect.poll(() => page.locator('.home-scan__link').evaluateAll(lines => lines.filter(line =>
+    getComputedStyle(line).visibility === 'visible' && line.getAttribute('x1') !== null
+      && Math.hypot(Number(line.getAttribute('x1')) + line.ownerSVGElement.getBoundingClientRect().x - 740,
+        Number(line.getAttribute('y1')) + line.ownerSVGElement.getBoundingClientRect().y - 420) < 12).length))
+    .toBeGreaterThanOrEqual(1)
 
   await page.mouse.move(-10, 255)
   await expect.poll(async () => (await shown()).length).toBe(0)

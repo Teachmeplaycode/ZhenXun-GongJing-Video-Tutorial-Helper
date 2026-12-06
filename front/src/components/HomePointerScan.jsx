@@ -2,10 +2,11 @@ import React, { useLayoutEffect, useRef } from 'react'
 import gsap from 'gsap'
 
 const SCAN_MEDIA = '(hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference)'
-const POOL = 4
+const POOL = 5
 const GRID = 4
 const LOCK_MS = 260
 const OUT_MS = 240
+const ANCHOR_GAP = 5
 const TAGS = ['按钮', '菜单', '面板', '图层', '工具栏', '步骤', '字幕', '时间轴', '关键帧']
 
 const { random } = gsap.utils
@@ -22,7 +23,8 @@ function overlaps(a, b, pad = 0) {
   )
 }
 
-// Calm optical viewfinder frames pop up in clear areas around the pointer, sweep cleanly, and fade out.
+// Optical viewfinder frames pop up around the pointer with anchored telemetry leader lines
+// that draw from the spawn origin once and hold still instead of chasing the cursor.
 export default function HomePointerScan({ active }) {
   const layerRef = useRef(null)
 
@@ -39,21 +41,32 @@ export default function HomePointerScan({ active }) {
         timers.add(id)
         return id
       }
-      const boxes = Array.from(layer.querySelectorAll('.home-scan__box'), (node) => ({
-        node,
-        rect: { left: 0, top: 0, width: 0, height: 0 },
-        id: node.querySelector('.home-scan__id'),
-        tag: node.querySelector('.home-scan__tag'),
-        busy: false,
-      }))
+      const linkGroups = layer.querySelectorAll('.home-scan__link-group')
+      const boxes = Array.from(layer.querySelectorAll('.home-scan__box'), (node, index) => {
+        const linkGroup = linkGroups[index]
+        return {
+          node,
+          linkGroup,
+          link: linkGroup.querySelector('.home-scan__link'),
+          anchor: linkGroup.querySelector('.home-scan__anchor'),
+          rect: { left: 0, top: 0, width: 0, height: 0 },
+          id: node.querySelector('.home-scan__id'),
+          tag: node.querySelector('.home-scan__tag'),
+          hasLink: false,
+          busy: false,
+        }
+      })
       const pointer = { x: 0, y: 0, movedAt: 0 }
       let present = false
       let spawnTimer = 0
 
       const setPhase = (box, phase) => {
-        box.node.dataset.phase = ''
-        void box.node.getBoundingClientRect()
-        box.node.dataset.phase = phase
+        const targets = box.hasLink ? [box.node, box.linkGroup] : [box.node]
+        for (const node of targets) {
+          node.dataset.phase = ''
+          void node.getBoundingClientRect()
+          node.dataset.phase = phase
+        }
       }
 
       const composerObstacle = (bounds) => {
@@ -93,6 +106,32 @@ export default function HomePointerScan({ active }) {
         return null
       }
 
+      const anchorLink = (box, candidate, variant) => {
+        const ax = pointer.x
+        const ay = pointer.y
+        const tx = gsap.utils.clamp(candidate.left, candidate.left + candidate.width, ax)
+        const ty = gsap.utils.clamp(candidate.top, candidate.top + candidate.height, ay)
+        const dx = tx - ax
+        const dy = ty - ay
+        const length = Math.hypot(dx, dy)
+        if (length < 14) {
+          box.hasLink = false
+          box.linkGroup.dataset.phase = ''
+          return
+        }
+        const ux = dx / length
+        const uy = dy / length
+        box.link.setAttribute('x1', (ax + ux * ANCHOR_GAP).toFixed(1))
+        box.link.setAttribute('y1', (ay + uy * ANCHOR_GAP).toFixed(1))
+        box.link.setAttribute('x2', tx.toFixed(1))
+        box.link.setAttribute('y2', ty.toFixed(1))
+        box.link.style.setProperty('--link-len', `${Math.ceil(length)}px`)
+        box.anchor.setAttribute('cx', ax.toFixed(1))
+        box.anchor.setAttribute('cy', ay.toFixed(1))
+        box.linkGroup.dataset.variant = variant
+        box.hasLink = true
+      }
+
       const spawn = () => {
         const box = boxes.find((item) => !item.busy)
         if (!box) return
@@ -117,6 +156,7 @@ export default function HomePointerScan({ active }) {
         box.node.dataset.variant = variant
         box.tag.textContent = lockOn || Math.random() < 0.6 ? pick(TAGS) : ''
         box.id.textContent = score()
+        anchorLink(box, candidate, variant)
         box.busy = true
 
         setPhase(box, 'lock')
@@ -133,6 +173,8 @@ export default function HomePointerScan({ active }) {
         setPhase(box, 'out')
         later(() => {
           box.node.dataset.phase = ''
+          box.linkGroup.dataset.phase = ''
+          box.hasLink = false
           box.busy = false
         }, OUT_MS)
       }
@@ -141,7 +183,7 @@ export default function HomePointerScan({ active }) {
         if (!present) return
         spawn()
         const moving = performance.now() - pointer.movedAt < 400
-        spawnTimer = later(loop, moving ? random(220, 420) : random(580, 1050))
+        spawnTimer = later(loop, moving ? random(160, 340) : random(480, 900))
       }
 
       const stop = () => {
@@ -187,7 +229,12 @@ export default function HomePointerScan({ active }) {
       return () => {
         present = false
         timers.forEach((id) => window.clearTimeout(id))
-        boxes.forEach((box) => { box.busy = false; box.node.dataset.phase = '' })
+        boxes.forEach((box) => {
+          box.busy = false
+          box.hasLink = false
+          box.node.dataset.phase = ''
+          box.linkGroup.dataset.phase = ''
+        })
         viewport.removeEventListener('pointerenter', follow)
         viewport.removeEventListener('pointerleave', stop)
         window.removeEventListener('pointermove', follow, true)
@@ -201,6 +248,14 @@ export default function HomePointerScan({ active }) {
 
   return (
     <div className="home-scan-layer" aria-hidden="true" data-exit ref={layerRef}>
+      <svg className="home-scan__links">
+        {Array.from({ length: POOL }, (_, index) => (
+          <g className="home-scan__link-group" key={index}>
+            <line className="home-scan__link" />
+            <circle className="home-scan__anchor" r="2.2" />
+          </g>
+        ))}
+      </svg>
       {Array.from({ length: POOL }, (_, index) => (
         <div className="home-scan__box" key={index}>
           <span className="home-scan__beam" />
