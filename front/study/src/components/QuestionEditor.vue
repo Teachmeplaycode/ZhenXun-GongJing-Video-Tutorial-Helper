@@ -5,6 +5,8 @@ import type { ParsedQuestion, QuestionOption } from '../types'
 import { isChoiceQuestion, isVisualOnlyQuestion, visualQuestionTypeLabel } from '../services/questions/visualQuestion'
 import { canConfirmQuestionAnswer, canConfirmSuggestedAnswer } from '../services/questions/questionTypes'
 import { isMathQuestionType } from '../services/questions/mathResponse'
+import { hasStudyMath } from '../services/questions/mathText'
+import MathText from './MathText.vue'
 import QuestionVisualImage from './QuestionVisualImage.vue'
 import QuestionFigures from './QuestionFigures.vue'
 import QuestionReferenceLink from './QuestionReferenceLink.vue'
@@ -39,6 +41,14 @@ const allowsOptions = computed(() => ['choice', 'reading', 'passage_cloze'].incl
 const allowsAliases = computed(() => ['vocabulary', 'passage_cloze', 'translation'].includes(props.question.type) && !isChoiceQuestion(props.question))
 const aliases = computed(() => props.question.blankAnswers?.map((group) => group.join(' | ')).join('\n') ?? '')
 const explanationLabel = computed(() => isMathQuestionType(props.question.type) ? '解析与评分要点' : '解析')
+const isMathQuestion = computed(() => isMathQuestionType(props.question.type))
+const showStemPreview = computed(() => hasStudyMath(props.question.stem, false, isMathQuestion.value))
+const showAnswerPreview = computed(() => hasStudyMath(props.question.answer, props.question.type === 'calculation', isMathQuestion.value))
+const showExplanationPreview = computed(() => hasStudyMath(props.question.explanation, false, isMathQuestion.value))
+
+function showOptionPreview(text: string): boolean {
+  return hasStudyMath(text, false, isMathQuestion.value)
+}
 
 function patchText(field: 'stem' | 'passage' | 'answer' | 'explanation', event: Event) {
   const value = (event.target as HTMLTextAreaElement).value
@@ -114,6 +124,10 @@ function patchOption(optionIndex: number, field: keyof QuestionOption, event: Ev
           <span>题干</span>
           <textarea :value="question.stem" rows="2" @input="patchText('stem', $event)" />
         </label>
+        <div v-if="showStemPreview" class="math-field-preview" aria-label="题干公式预览">
+          <span class="math-field-preview__tag">公式预览</span>
+          <MathText :text="question.stem" :infer="isMathQuestion" />
+        </div>
         <QuestionFigures :asset-ids="question.figureAssetIds" :asset-urls="figureUrls" />
       </div>
       <div v-if="question.type === 'writing'" class="field">
@@ -123,19 +137,24 @@ function patchOption(optionIndex: number, field: keyof QuestionOption, event: Ev
       </div>
 
       <div v-if="allowsOptions || (question.suggestedType && question.options.length)" class="option-list">
-        <label v-for="(option, optionIndex) in question.options" :key="`${question.id}-${optionIndex}`">
-          <input
-            class="option-label"
-            :aria-label="`选项 ${optionIndex + 1} 标号`"
-            :value="option.label"
-            maxlength="2"
-            @input="patchOption(optionIndex, 'label', $event)"
-          />
-          <input :aria-label="`选项 ${optionIndex + 1} 内容`" :value="option.text" @input="patchOption(optionIndex, 'text', $event)" />
-          <button type="button" title="删除选项" @click="emit('removeOption', question.id, optionIndex)">
-            <Trash2 :size="15" />
-          </button>
-        </label>
+        <div v-for="(option, optionIndex) in question.options" :key="`${question.id}-${optionIndex}`" class="option-item">
+          <label>
+            <input
+              class="option-label"
+              :aria-label="`选项 ${optionIndex + 1} 标号`"
+              :value="option.label"
+              maxlength="2"
+              @input="patchOption(optionIndex, 'label', $event)"
+            />
+            <input :aria-label="`选项 ${optionIndex + 1} 内容`" :value="option.text" @input="patchOption(optionIndex, 'text', $event)" />
+            <button type="button" title="删除选项" @click="emit('removeOption', question.id, optionIndex)">
+              <Trash2 :size="15" />
+            </button>
+          </label>
+          <div v-if="showOptionPreview(option.text)" class="math-field-preview math-field-preview--option" :aria-label="`选项 ${option.label || optionIndex + 1} 公式预览`">
+            <MathText :text="option.text" :infer="isMathQuestion" />
+          </div>
+        </div>
         <button v-if="allowsOptions" type="button" class="mini-command" @click="emit('addOption', question.id)">
           <Plus :size="14" /> 添加选项
         </button>
@@ -144,17 +163,21 @@ function patchOption(optionIndex: number, field: keyof QuestionOption, event: Ev
       <div class="field">
         <label :for="`standard-answer-${question.id}`">标准答案</label>
         <textarea :id="`standard-answer-${question.id}`" :value="question.answer" rows="3" @input="patchText('answer', $event)" />
+        <div v-if="showAnswerPreview" class="math-field-preview" aria-label="标准答案公式预览">
+          <span class="math-field-preview__tag">公式预览</span>
+          <MathText :text="question.answer" :infer="isMathQuestion" :math-only="question.type === 'calculation'" />
+        </div>
       </div>
       <template v-if="question.answerNeedsReview || question.optionNeedsReview">
         <div v-if="question.suggestedOptions?.length">
           <strong>AI 建议选项</strong>
           <ul aria-label="AI 建议选项">
-            <li v-for="option in question.suggestedOptions" :key="option.label">{{ option.label }}. {{ option.text }}</li>
+            <li v-for="option in question.suggestedOptions" :key="option.label">{{ option.label }}. <MathText :text="option.text" :infer="isMathQuestion" /></li>
           </ul>
         </div>
         <div v-if="question.suggestedAnswer || question.answerRepairNote" class="type-review-note">
-          <strong v-if="question.suggestedAnswer">AI 建议答案：{{ question.suggestedAnswer }}</strong>
-          <div v-if="question.answerRepairNote"><span class="muted">AI 解析</span><p class="pending-answer-explanation">{{ question.answerRepairNote }}</p></div>
+          <strong v-if="question.suggestedAnswer">AI 建议答案：<MathText :text="question.suggestedAnswer" :infer="isMathQuestion" :math-only="question.type === 'calculation'" /></strong>
+          <div v-if="question.answerRepairNote"><span class="muted">AI 解析</span><p class="pending-answer-explanation"><MathText :text="question.answerRepairNote" :infer="isMathQuestion" /></p></div>
           <button v-if="question.suggestedAnswer && !question.answer.trim()" type="button" class="mini-command" :disabled="!canConfirmSuggestedAnswer(question)" @click="emit('confirmAnswer', question.id, true)">确认 AI 建议</button>
         </div>
         <div class="type-review-note">
@@ -177,6 +200,10 @@ function patchOption(optionIndex: number, field: keyof QuestionOption, event: Ev
             <small v-else-if="question.answerSource === 'ai'"> · AI 生成答案</small>
           </label>
           <textarea :id="`explanation-${question.id}`" :aria-label="explanationLabel" :value="question.explanation || ''" rows="2" @input="patchText('explanation', $event)" />
+          <div v-if="showExplanationPreview" class="math-field-preview" aria-label="解析公式预览">
+            <span class="math-field-preview__tag">公式预览</span>
+            <MathText :text="question.explanation || ''" :infer="isMathQuestion" />
+          </div>
         </div>
         <QuestionFigures :asset-ids="question.explanationFigureAssetIds" :asset-urls="figureUrls" label="解析图" />
       </div>
@@ -206,5 +233,36 @@ function patchOption(optionIndex: number, field: keyof QuestionOption, event: Ev
 .pending-answer-explanation {
   margin: 4px 0 0;
   white-space: pre-wrap;
+}
+
+.option-item {
+  display: grid;
+  gap: 6px;
+}
+
+.math-field-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--line, rgba(24, 24, 27, 0.1));
+  border-radius: 10px;
+  background: var(--surface-subtle, rgba(24, 24, 27, 0.025));
+  line-height: 1.7;
+  font-size: 0.96rem;
+}
+
+.math-field-preview--option {
+  margin-top: 0;
+  margin-left: 44px;
+  padding: 6px 10px;
+  font-size: 0.92rem;
+}
+
+.math-field-preview__tag {
+  font-size: 0.74rem;
+  letter-spacing: 0.02em;
+  color: var(--muted, #71717a);
 }
 </style>

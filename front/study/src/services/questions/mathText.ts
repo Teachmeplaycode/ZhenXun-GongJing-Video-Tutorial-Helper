@@ -94,3 +94,8 @@ export function studyMathParts(value: string, mathOnly = false, infer = true): M
   }
   return parts
 }
+
+export function hasStudyMath(value: string | undefined | null, mathOnly = false, infer = true): boolean {
+  if (!value || !value.trim()) return false
+  return studyMathParts(value, mathOnly, infer).some((part) => part.type === 'math')
+}

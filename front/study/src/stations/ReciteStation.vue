@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ArrowLeft, ListFilter, Eye, Lightbulb, Loader2, RotateCcw, Sparkles } from 'lucide-vue-next'
 import StudyFilter from '../components/StudyFilter.vue'
+import MathText from '../components/MathText.vue'
 import { useReviewStore } from '../stores/review'
 import { requestAssist } from '../services/assist/answerAssist'
 import { previewIntervals } from '../services/knowledge/recall'
@@ -178,7 +179,7 @@ onBeforeUnmount(() => {
         <span class="level-tag" :class="`level-${mastery?.level ?? 'unseen'}`">{{ MASTERY_LABELS[mastery?.level ?? 'unseen'] }}<template v-if="mastery?.mastery !== null && mastery?.mastery !== undefined"> · {{ Math.round(mastery.mastery * 100) }}%</template></span>
       </header>
 
-      <h2 class="recall-card__title">{{ point.title }}</h2>
+      <h2 class="recall-card__title"><MathText :text="point.title" :infer="false" /></h2>
 
       <p v-if="mode === 'cloze'" class="recall-card__body">
         <template v-for="(piece, pieceIndex) in pieces" :key="pieceIndex">
@@ -190,27 +191,27 @@ onBeforeUnmount(() => {
             :aria-label="`揭开第 ${piece.index + 1} 处`"
             @click="showBlank(piece.index)"
           />
-          <mark v-else-if="piece.hidden" class="blank-open">{{ piece.text }}</mark>
-          <span v-else>{{ piece.text }}</span>
+          <mark v-else-if="piece.hidden" class="blank-open"><MathText :text="piece.text" :infer="false" /></mark>
+          <span v-else><MathText :text="piece.text" :infer="false" /></span>
         </template>
       </p>
 
       <template v-else-if="mode === 'flash'">
         <p v-if="!revealed" class="recall-card__prompt">先回忆它的定义、适用条件和要点，想好了再翻面。</p>
-        <p v-else class="recall-card__body">{{ recallText }}</p>
+        <p v-else class="recall-card__body"><MathText :text="recallText" :infer="false" /></p>
       </template>
 
       <template v-else>
         <textarea v-model="written" class="recall-card__input" rows="5" :readonly="revealed" placeholder="凭记忆写下来：它是什么、什么时候用、有哪些条件" aria-label="默写内容" />
         <div v-if="revealed" class="recall-card__compare">
           <p class="section-label">原文</p>
-          <p class="recall-card__body">{{ recallText }}</p>
+          <p class="recall-card__body"><MathText :text="recallText" :infer="false" /></p>
         </div>
       </template>
 
       <div v-if="coach || coachError || coachBusy" class="coach-note" role="status">
         <p v-if="coachBusy" class="muted"><Loader2 :size="14" class="spin" /> 正在比对默写…</p>
-        <p v-else-if="coach"><strong>{{ mode === 'write' && written.trim() ? '比对' : `线索 ${coachLevel}/3` }}</strong>{{ coach }}</p>
+        <p v-else-if="coach"><strong>{{ mode === 'write' && written.trim() ? '比对' : `线索 ${coachLevel}/3` }}</strong><MathText :text="coach" :infer="false" /></p>
         <p v-if="coachError" class="error-line">{{ coachError }}</p>
       </div>
 

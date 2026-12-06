@@ -1,6 +1,7 @@
 import React, { useId, useState } from 'react'
 import { motion, useReducedMotion } from 'motion/react'
 import Glyph from '../components/Glyph'
+import MathText from '../components/MathText'
 import { linkFrameUrl } from '../api/client'
 import { fmtClock } from '../lib/format'
 import { IconAlert, IconArrowRight, IconBook, IconCheck, IconChevron, IconLink, IconStop } from '../components/Icons'
@@ -54,7 +55,7 @@ function StudyObservations({ observations }) {
               <figcaption>{fmtClock(frame.time)}</figcaption>
             </figure>
           ) : null}
-          <p>{text}</p>
+          <p><MathText text={text} /></p>
         </motion.li>
       ))}
     </ul>
@@ -89,7 +90,7 @@ export default function StudyConversationTurn({ turn, busy, progress, onOpenBank
             {steps.length > 0 && <StudySteps steps={steps} active={Boolean(progress)} failed={Boolean(error)} />}
             {progress && !steps.some((step) => step.status === 'running') ? <p className="study-chat__status" role="status">{progress}</p> : null}
             <StudyObservations observations={observations} />
-            {summary ? <p className="study-chat__observation">{summary}</p> : null}
+            {summary ? <p className="study-chat__observation"><MathText text={summary} /></p> : null}
             {error ? <p className="study-chat__error" role="alert">{error}</p> : stopped ? <p className="study-chat__status">已停止本轮任务</p> : null}
             {bankId ? (
               <div className="study-chat__result">

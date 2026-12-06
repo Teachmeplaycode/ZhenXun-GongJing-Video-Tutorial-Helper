@@ -6,6 +6,7 @@ import ImportNotices from '../components/ImportNotices.vue'
 import LineChart from '../components/LineChart.vue'
 import { dayLabel, memoryCurve } from '../services/knowledge/memoryCurve'
 import StudyFilter from '../components/StudyFilter.vue'
+import MathText from '../components/MathText.vue'
 import { useReviewStore } from '../stores/review'
 import { MASTERY_LABELS } from '../services/knowledge/mastery'
 import type { MasteryLevel } from '../types'
@@ -165,7 +166,7 @@ function select(id: string | null) {
       <header>
         <div>
           <p class="muted small">{{ selected.chapter || '未分章' }}</p>
-          <h2>{{ selected.title }}</h2>
+          <h2><MathText :text="selected.title" :infer="false" /></h2>
         </div>
         <button type="button" class="icon-btn" aria-label="关闭详情" @click="select(null)"><X :size="18" /></button>
       </header>
@@ -193,9 +194,9 @@ function select(id: string | null) {
         />
       </div>
 
-      <p class="detail-summary">{{ selected.summary }}</p>
+      <p class="detail-summary"><MathText :text="selected.summary" :infer="false" /></p>
       <ul v-if="selected.keyPoints.length" class="detail-points">
-        <li v-for="item in selected.keyPoints" :key="item">{{ item }}</li>
+        <li v-for="item in selected.keyPoints" :key="item"><MathText :text="item" :infer="false" /></li>
       </ul>
 
       <div v-if="selected.prerequisites.length || dependents.length || selected.related.length" class="detail-links">
