@@ -192,6 +192,11 @@ export function useFrameSeekBridge(store: ReviewStore) {
         return
       }
       if (!requestId) return
+      if (message.type === 'open-import') {
+        store.openStation('import')
+        send({ type: 'open-result', requestId, ok: true })
+        return
+      }
       if (message.type === 'open-set') {
         try {
           const set = store.recentSets.find((item) => item.id === message.setId)

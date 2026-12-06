@@ -193,7 +193,7 @@ export const useReviewStore = defineStore('review', {
     },
 
     openStation(station: Station, focusId: string | null = null) {
-      if (!this.currentSet && station !== 'library') return
+      if (!this.currentSet && station !== 'library' && station !== 'import') return
       this.station = station
       this.focusKnowledgeId = focusId
       window.scrollTo?.(0, 0)

@@ -124,6 +124,89 @@ test('an uploaded question bank retains the original questions', async ({ page }
   await expect(embed.getByRole('textbox', { name: '题干' }).first()).toHaveValue(/三加二等于几/)
 })
 
+test('direct Recall import opens a saved bank for practice and preserves the chat draft', async ({ page }) => {
+  const mock = new MockApi(page)
+  await mock.install()
+  const requests = await captureQuestions(page)
+  await page.goto('/')
+  const { rail, study, embed } = await openPractice(page)
+  const prompt = study.getByLabel('练习要求')
+  await prompt.fill('稍后根据视频调整题目')
+
+  await study.getByRole('button', { name: '导入资料出题', exact: true }).click()
+  await expect(embed.getByRole('heading', { name: '导入资料出题' })).toBeVisible()
+  await page.screenshot({ path: test.info().outputPath('recall-direct-import-desktop.png'), animations: 'disabled' })
+  await embed.getByRole('radio', { name: '现成题库' }).click()
+  const aiReview = embed.getByRole('checkbox', { name: '用 AI 整理题干、选项和答案' })
+  await aiReview.uncheck()
+  await embed.getByLabel('选择题库文件').setInputFiles({
+    name: '直导练习题库.txt',
+    mimeType: 'text/plain',
+    buffer: Buffer.from('1. 三加二等于几？\nA. 4\nB. 5\nC. 6\n答案：B\n'),
+  })
+
+  await expect(embed.getByRole('textbox', { name: '题干' })).toHaveValue(/三加二等于几/)
+  await embed.getByRole('button', { name: '保存并练习' }).click()
+  await expect(embed.getByRole('heading', { name: '开始一轮练习' })).toBeVisible()
+  await embed.getByRole('button', { name: '开始作答' }).click()
+  await expect(embed.getByText('三加二等于几？', { exact: true })).toBeVisible()
+  expect(requests).toHaveLength(0)
+
+  await study.getByRole('button', { name: '返回练习对话' }).click()
+  await expect(prompt).toHaveValue('稍后根据视频调整题目')
+  await expect(embed.getByText('三加二等于几？', { exact: true })).toBeHidden()
+  await page.reload()
+  await rail.getByRole('button', { name: '个人知识库' }).click()
+  await expect(embed.getByRole('heading', { name: /直导练习题库/ })).toBeVisible()
+})
+
+test('direct Recall material import submits the chosen per-point count and question type', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const mock = new MockApi(page)
+  await mock.install()
+  const requests = await captureQuestions(page)
+  const result = { ...draft(1), title: '直导讲义练习', sourceFile: '直导讲义.txt' }
+  const job = {
+    id: 'recall-import-test', status: 'complete', stage: '已完成', mode: 'material',
+    completedBatches: 1, totalBatches: 1, questionCount: 1, knowledgeCount: 1, sourceFile: result.sourceFile, error: '', result,
+  }
+  let uploaded = ''
+  await page.route('**/api/study/recall/api/ai/imports', async (route) => {
+    uploaded = route.request().postData() || ''
+    await route.fulfill({ json: job })
+  })
+  await page.route(`**/api/study/recall/api/ai/imports/${job.id}`, (route) => route.fulfill({ json: job }))
+
+  await page.goto('/')
+  const { study, embed } = await openPractice(page)
+  await study.getByRole('button', { name: '导入资料出题', exact: true }).click()
+  await expect(embed.getByRole('radio', { name: '学习资料' })).toBeChecked()
+  const importer = embed.getByRole('region', { name: '上传资料' })
+  await expect(importer.getByRole('button', { name: '设置', exact: true })).toBeVisible()
+  const count = embed.getByRole('group', { name: '每个知识点出题数' })
+  await count.getByRole('button', { name: '增加' }).click()
+  await expect(count.locator('output')).toHaveText('3')
+  await embed.getByRole('button', { name: '选择出题题型' }).click()
+  const types = embed.getByRole('dialog', { name: '出题题型' })
+  await types.getByRole('button', { name: '清空', exact: true }).click()
+  await types.getByRole('checkbox', { name: '简答题' }).check()
+  await types.getByRole('button', { name: '确认' }).click()
+  await expect(types).toBeHidden()
+  await expect(embed.getByLabel('选择题库文件')).toHaveAttribute('multiple', '')
+  await page.screenshot({ path: test.info().outputPath('recall-direct-import-mobile.png'), animations: 'disabled' })
+  await embed.getByLabel('选择题库文件').setInputFiles({
+    name: result.sourceFile,
+    mimeType: 'text/plain',
+    buffer: Buffer.from('讲义：对齐物体，再应用变换。'),
+  })
+
+  await expect(embed.getByRole('heading', { name: result.title })).toBeVisible()
+  expect(uploaded).toContain('name="mode"\r\n\r\nmaterial')
+  expect(uploaded).toContain('name="perPoint"\r\n\r\n3')
+  expect(uploaded).toContain('name="types"\r\n\r\nshort')
+  expect(requests).toHaveLength(0)
+})
+
 test('lecture notes generate questions and a new topic can search the web', async ({ page }) => {
   const mock = new MockApi(page)
   await mock.install()

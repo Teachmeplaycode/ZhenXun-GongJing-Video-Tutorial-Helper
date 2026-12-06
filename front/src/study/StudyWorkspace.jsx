@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { apiUrl, createLinkJob, getLinkJob, streamLinkJob } from '../api/client'
-import { IconArrowLeft, IconChevron, IconClose, IconGlobe, IconHistory, IconPlus, IconSend, IconSettings, IconStop } from '../components/Icons'
+import { IconArrowLeft, IconChevron, IconClose, IconGlobe, IconHistory, IconPlus, IconSend, IconSettings, IconStop, IconUpload } from '../components/Icons'
 import Glyph from '../components/Glyph'
 import { samplingSpec } from '../components/SamplingOptions'
 import { extractLinks, withoutLinks } from '../lib/links'
@@ -98,7 +98,7 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
   const [context, setContext] = useState(EMPTY_CONTEXT)
   const [progress, setProgress] = useState('')
   const [error, setError] = useState('')
-  const [bankOpen, setBankOpen] = useState(false)
+  const [practiceFrameOpen, setPracticeFrameOpen] = useState(false)
   const [unsaved, setUnsaved] = useState(null)
   const frameHost = useRef(null)
   const iframe = useRef(null)
@@ -112,7 +112,7 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
   latest.current = { onOpenPractice }
 
   const settingsOpen = view === 'practice' && Boolean(settings)
-  const showFrame = view === 'knowledge' || view === 'mistakes' || (view === 'practice' && bankOpen) || settingsOpen
+  const showFrame = view === 'knowledge' || view === 'mistakes' || (view === 'practice' && practiceFrameOpen) || settingsOpen
   const videos = useMemo(() => {
     const recent = sessions.filter((item) => item.kind !== 'images')
     return conversationId && sourceId && !sessions.some((item) => item.id === conversationId)
@@ -190,7 +190,7 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
           : null)
       }
       if (message.type === 'open-practice') {
-        setBankOpen(false)
+        setPracticeFrameOpen(false)
         latest.current.onOpenPractice?.()
       }
       if (['material-result', 'import-result', 'open-result'].includes(message.type)) {
@@ -250,7 +250,7 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
       post({ type: 'navigate', view })
     }
     if (view !== 'practice') {
-      setBankOpen(false)
+      setPracticeFrameOpen(false)
       if (settings) {
         post({ type: 'close-quiz-settings' })
         setSettings(null)
@@ -259,8 +259,8 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
   }, [ready, active, view, post, settings])
 
   useEffect(() => {
-    if (active && view === 'practice' && !bankOpen) end.current?.scrollIntoView({ block: 'nearest' })
-  }, [active, view, bankOpen, progress, turns.length])
+    if (active && view === 'practice' && !practiceFrameOpen) end.current?.scrollIntoView({ block: 'nearest' })
+  }, [active, view, practiceFrameOpen, progress, turns.length])
 
   const addFile = (incoming) => {
     if (!incoming || busy) return
@@ -370,12 +370,18 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
     })
   }
 
-  const openBank = (id) => {
+  const openPracticeView = (type, data, status) => {
     void execute(async (signal) => {
-      setProgress('正在打开题库')
-      await callFrame('open-set', { setId: id }, signal)
-      setBankOpen(true)
+      setProgress(status)
+      await callFrame(type, data, signal)
+      setPracticeFrameOpen(true)
     })
+  }
+  const openBank = (setId) => openPracticeView('open-set', { setId }, '正在打开题库')
+  const openImport = () => openPracticeView('open-import', {}, '正在打开导入')
+  const backToPractice = () => {
+    setPracticeFrameOpen(false)
+    requestAnimationFrame(() => input.current?.focus({ preventScroll: true }))
   }
 
   const newChat = () => {
@@ -386,7 +392,7 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
     setContext(EMPTY_CONTEXT)
     setError('')
     setUnsaved(null)
-    setBankOpen(false)
+    setPracticeFrameOpen(false)
     input.current?.focus({ preventScroll: true })
   }
 
@@ -407,8 +413,8 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
             post({ type: 'close-quiz-settings' })
             setSettings(null)
           }}>
-          {view === 'practice' && bankOpen ? (
-            <button className="btn btn--ghost study-workspace__back" type="button" onClick={() => setBankOpen(false)}>
+          {view === 'practice' && practiceFrameOpen ? (
+            <button className="btn btn--ghost study-workspace__back" type="button" onClick={backToPractice}>
               <IconArrowLeft size={14} /> 返回练习对话
             </button>
           ) : null}
@@ -416,11 +422,16 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
           <iframe ref={iframe} title="学习工作台" src={STUDY_FRAME} data-opening={settingsOpen && !settingsReady || undefined} />
         </dialog>
       ) : null}
-      {active && view === 'practice' && !bankOpen && !publicDemo ? (
+      {active && view === 'practice' && !practiceFrameOpen && !publicDemo ? (
         <div className="study-chat">
           <header className="study-chat__header">
             <h1><Glyph name="burst" /> 学习练习</h1>
-            <button type="button" className="btn btn--ghost" disabled={busy} onClick={newChat}><IconPlus size={14} /> 新对话</button>
+            <div className="study-chat__actions">
+              {turns.length ? (
+                <button type="button" className="btn btn--ghost" disabled={!ready || busy} onClick={openImport}><IconUpload size={14} /> 导入资料出题</button>
+              ) : null}
+              <button type="button" className="btn btn--ghost" disabled={busy} onClick={newChat}><IconPlus size={14} /> 新对话</button>
+            </div>
           </header>
           <div className="study-chat__thread" aria-label="练习对话">
             <div className="study-chat__messages">
@@ -429,10 +440,14 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
                   <Glyph name="burst" />
                   <h2>今天练什么？</h2>
                   <p>上传讲义或题库，粘贴视频链接，也可以输入题目主题。</p>
-                  <button type="button" className="study-chat__guide" aria-haspopup="dialog" onClick={openSettings}>
-                    <IconHistory size={15} /> 从历史对话出题 <IconChevron size={13} />
-                  </button>
-                  <small>选好历史对话和题型，再定想练的题数。</small>
+                  <div className="study-chat__guides">
+                    <button type="button" className="study-chat__guide" disabled={!ready || busy} onClick={openImport}>
+                      <IconUpload size={15} /> 导入资料出题 <IconChevron size={13} />
+                    </button>
+                    <button type="button" className="study-chat__guide" aria-haspopup="dialog" onClick={openSettings}>
+                      <IconHistory size={15} /> 从历史对话出题 <IconChevron size={13} />
+                    </button>
+                  </div>
                 </div>
               ) : null}
               {turns.map((turn) => (

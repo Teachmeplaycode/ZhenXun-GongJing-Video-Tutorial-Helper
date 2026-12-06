@@ -10,6 +10,8 @@ import { useReviewStore } from '../stores/review'
 import { MATH_QUESTION_TYPES, READING_WRITING_QUESTION_TYPES, type ImportMode, type QuestionType, type StudySet } from '../types'
 import { questionTypePickerOptions } from '../services/questions/typePickerOptions'
 
+const props = defineProps<{ embedded?: boolean }>()
+
 const store = useReviewStore()
 
 const typeOptions = questionTypePickerOptions(['choice', 'true_false', 'blank', 'short', ...MATH_QUESTION_TYPES, ...READING_WRITING_QUESTION_TYPES])
@@ -94,16 +96,19 @@ async function open(set: StudySet, target: 'auto' | 'recite' | 'practice') {
 }
 
 onMounted(() => {
-  void store.loadSetSummaries()
+  if (!props.embedded) void store.loadSetSummaries()
 })
 </script>
 
 <template>
-  <section class="home">
+  <section class="home" :class="{ 'home--embedded': embedded }">
     <div class="home-main">
       <header class="home-intro">
-        <h1>把学习资料，<br />变成记得住的知识。</h1>
-        <p>上传讲义或笔记，Agent 会整理知识点、出题并安排背诵。每次作答和背诵都会更新你的掌握度。</p>
+        <h1 v-if="embedded">导入资料出题</h1>
+        <template v-else>
+          <h1>把学习资料，<br />变成记得住的知识。</h1>
+          <p>上传讲义或笔记，Agent 会整理知识点、出题并安排背诵。每次作答和背诵都会更新你的掌握度。</p>
+        </template>
       </header>
 
       <section class="composer card" aria-label="上传资料">
@@ -187,7 +192,7 @@ onMounted(() => {
       </section>
     </div>
 
-    <aside class="home-side">
+    <aside v-if="!embedded" class="home-side">
       <template v-if="recent.length">
         <header class="side-head">
           <h2>继续学习</h2>
