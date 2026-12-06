@@ -51,6 +51,7 @@ from modules.settings import overlay as settings_overlay, vault as settings_vaul
 from modules import cv_compat as cv_io, local_config
 from modules.local_config import SettingsUpdate
 from modules.llm.vision import VisionRouter, answer_client
+from modules.llm.routing import TASK_SETTING, client_for_task, effective_target
 from modules.llm import probe as llm_probe
 from modules.screentext import DISABLED_MESSAGE, ScreenText, run_screentext
 from modules.screentext.hybrid import ClientOCRService
@@ -81,6 +82,7 @@ jobs: dict[str, FrameJob] = {}  # active jobs; saved sessions are restored on de
 media_retrying: set[str] = set()  # claims held while a retry may be refreshing addresses
 tasks: set[asyncio.Task] = set()
 llm: ChatClient | OllamaClient | None = None
+llm_clients: dict[str, object] = {}
 decider: Decider | None = None
 # Clients replaced by a settings change. We do not close the one in use: a stream still holding it
 # finishes its answer; the new request gets a fresh client. These are closed on shutdown.
@@ -100,6 +102,11 @@ async def lifespan(_: FastAPI):
     await registry.aclose()
     if llm is not None:
         await llm.aclose()
+    for client in llm_clients.values():
+        try:
+            await client.aclose()
+        except Exception:
+            pass
     for old in _stale_llm:
         try:
             await old.aclose()
@@ -434,7 +441,7 @@ def own_job(job_id: str) -> FrameJob:
 
 
 def vision_enabled() -> bool:
-    return all_settings().get("VISION_MODE", "same").strip().lower() != "off"
+    return effective_target(all_settings(), "vision") != "off"
 
 
 def get_llm() -> ChatClient | OllamaClient | VisionRouter:
@@ -443,6 +450,20 @@ def get_llm() -> ChatClient | OllamaClient | VisionRouter:
     if llm is None:
         llm = answer_client(all_settings())
     return llm
+
+
+def get_task_llm(task: str = "chat"):
+    """Resolve a task-specific LLM client while keeping zero-arg `get_llm` mocks working."""
+    env = all_settings()
+    text_route = env.get(TASK_SETTING.get(task, "ROUTE_CHAT"), "auto").strip().lower()
+    vision_route = env.get("ROUTE_VISION", "auto").strip().lower()
+    if text_route == "auto" and vision_route == "auto":
+        return get_llm()
+    cached = llm_clients.get(task)
+    if cached is None:
+        cached = client_for_task(env, task)
+        llm_clients[task] = cached
+    return cached
 
 
 def reset_llm() -> None:
@@ -455,6 +476,9 @@ def reset_llm() -> None:
     if llm is not None:
         _stale_llm.append(llm)
     llm = None
+    for cached in llm_clients.values():
+        _stale_llm.append(cached)
+    llm_clients.clear()
 
 
 def get_decider() -> Decider | None:
@@ -540,7 +564,8 @@ app.include_router(environment.create_router(), dependencies=[Depends(local_conf
 app.include_router(create_study_router(
     get_job=own_job, conversation_id=lambda job_id: store.conversation_id(job_id),
     children=lambda root_id: store.children(root_id), messages=lambda root_id: store.conversation_messages(root_id),
-    get_client=get_llm, vision_enabled=vision_enabled, resolve_model=lambda source: resolve_model(DATA_ROOT, source),
+    get_client=lambda: get_task_llm("quiz"), vision_enabled=vision_enabled,
+    resolve_model=lambda source: resolve_model(DATA_ROOT, source),
 ), dependencies=[Depends(local_config.local_only)])
 
 
@@ -552,9 +577,9 @@ def study_models():
 
 
 app.mount("/api/study/recall", recall_app(DATA_ROOT))
-chapter_service = ChapterService(lambda job_id: get_job(job_id), spawn, lambda: get_llm(), cutting, lambda job: find_cuts(job))
+chapter_service = ChapterService(lambda job_id: get_job(job_id), spawn, lambda: get_task_llm("light"), cutting, lambda job: find_cuts(job))
 app.include_router(chapter_service.router)
-suggest_service = SuggestService(lambda job_id: get_job(job_id), spawn, lambda: get_llm())
+suggest_service = SuggestService(lambda job_id: get_job(job_id), spawn, lambda: get_task_llm("light"))
 app.include_router(suggest_service.router)
 def last_question(job_id: str) -> str:
     return next((m["content"] for m in reversed(store.messages(job_id)) if m["role"] == "user"), "")
@@ -566,9 +591,9 @@ def suggested(job) -> list[str]:
     return [q["question"] for q in (load_suggestions(job.root) or {}).get("questions") or []]
 
 
-complete_service = CompleteService(lambda job_id: get_job(job_id), lambda: get_llm(), last_question, suggested)
+complete_service = CompleteService(lambda job_id: get_job(job_id), lambda: get_task_llm("light"), last_question, suggested)
 app.include_router(complete_service.router)
-notes_service = NotesService(lambda job_id: get_job(job_id), spawn, lambda: get_llm(),
+notes_service = NotesService(lambda job_id: get_job(job_id), spawn, lambda: get_task_llm("notes"),
                              chapters_busy=lambda job_id: job_id in chapter_service.running,
                              get_messages=lambda job_id: store.source_messages(job_id),
                              own_job=lambda job_id: own_job(job_id))
@@ -1023,7 +1048,7 @@ async def build_steps(job_id: str):
         raise HTTPException(409, "步骤正在整理中")
     member_service.charge("questions")
     try:
-        client = get_llm()
+        client = get_task_llm("notes")
     except LLMError as err:
         raise HTTPException(503, err.message) from err
 
@@ -1068,7 +1093,7 @@ async def build_steps_review(job_id: str):
         raise HTTPException(409, "正在检查步骤")
     member_service.charge("questions")
     try:
-        client = get_llm()
+        client = get_task_llm("notes")
     except LLMError as err:
         raise HTTPException(503, err.message) from err
 
@@ -1121,7 +1146,7 @@ async def start_steps_auto(job_id: str):
     if not cards or cards.get("status") != "done":
         member_service.charge("questions")
     try:
-        client = get_llm()
+        client = get_task_llm("notes")
     except LLMError as err:
         raise HTTPException(503, err.message) from err
 
@@ -1182,7 +1207,7 @@ async def build_step_comments(job_id: str):
         return stuck.save(job.root, {"status": "unavailable", "groups": [], "message": "这个平台读不到评论和弹幕"})
     member_service.charge("questions")
     try:
-        client = get_llm()
+        client = get_task_llm("chat")
     except LLMError as err:
         raise HTTPException(503, err.message) from err
 
@@ -1251,7 +1276,7 @@ async def check_compare(body: CompareCheckRequest):
     result = {"same": None, "topic": "", "about": [], "message": "至少要两个能解析的链接才能对照"}
     if len(found) >= 2:
         async def complete(messages):
-            client = get_llm()
+            client = get_task_llm("light")
             with exact():
                 return "".join([d async for d in client.stream(messages, Usage(), max_tokens=300)])
         result = await compare_check.check(found, complete)
@@ -1292,7 +1317,7 @@ async def build_compare(body: CompareRequest):
         raise HTTPException(409, "示例视频还没有整理步骤，先打开它在「步骤」里整理")
     member_service.charge("questions")
     try:
-        client = get_llm()
+        client = get_task_llm("notes")
     except LLMError as err:
         raise HTTPException(503, err.message) from err
 
@@ -1688,7 +1713,7 @@ async def job_transcript(job_id: str):
 
 app.include_router(ClientOCRService(lambda job_id: own_job(job_id)).router)
 
-app.include_router(antifraud_router(lambda job_id: get_job(job_id), lambda: get_llm()))
+app.include_router(antifraud_router(lambda job_id: get_job(job_id), lambda: get_task_llm("chat")))
 
 
 @app.get("/api/link-jobs/{job_id}/study-quizzes/{quiz_id}", dependencies=[Depends(local_config.local_only)])
@@ -1756,7 +1781,7 @@ async def agent_run(body: AgentRequest, since: Annotated[int, Query(ge=0)] = 0, 
             yield {"type": "run.error", **exc.detail}
             return
         try:
-            client = get_llm()
+            client = get_task_llm("quiz" if quiz_command else "chat")
         except LLMError as err:
             yield {"type": "run.error", **err.as_dict()}
             return
@@ -1891,7 +1916,7 @@ def track(calls: dict[str, dict], event: dict) -> None:
 
 
 app.include_router(create_factcheck_router(
-    find_job=lambda job_id: find_job(job_id), get_llm=lambda: get_llm(), store=store,
+    find_job=lambda job_id: find_job(job_id), get_llm=lambda: get_task_llm("chat"), store=store,
 ))
 
 
@@ -1924,7 +1949,7 @@ def login_owner() -> str:
 
 # Changing any of these rebuilds the cached LLM client on the next request.
 _LLM_CLIENT_FIELDS = {field["name"] for group in SETTINGS_GROUPS for field in group["fields"]
-                      if field["name"].startswith(("LLM_", "VISION_"))} | {"OLLAMA_NUM_CTX"}
+                      if field["name"].startswith(("LLM_", "VISION_", "ROUTE_", "LOCAL_LLM_"))} | {"OLLAMA_NUM_CTX"}
 
 
 @app.exception_handler(RequestValidationError)
@@ -1969,7 +1994,7 @@ async def update_settings(body: SettingsUpdate, request: Request):
         if any(before.get(name) != after.get(name) for name in _LLM_CLIENT_FIELDS):
             reset_llm()
     config = all_settings()
-    return {"values": local_config.view(), "vision": config.get("VISION_MODE", "same").strip().lower() != "off",
+    return {"values": local_config.view(), "vision": effective_target(config, "vision") != "off",
             "search_providers": agent_web.configured_search(config)[0]}
 
 

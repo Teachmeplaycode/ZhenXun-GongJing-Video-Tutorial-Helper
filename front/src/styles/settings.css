@@ -996,3 +996,62 @@
   background: var(--bg-inverse);
   color: var(--text-inverse);
 }
+
+/* Feature routing (cloud vs. local) */
+.routing-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-12);
+  padding: var(--sp-14) var(--sp-16);
+}
+.routing-presets {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--sp-8);
+}
+.routing-env-link {
+  min-height: 28px;
+  padding: 0 var(--sp-8);
+  font-size: 12.5px;
+}
+.routing-local-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--sp-12);
+  padding-top: var(--sp-4);
+}
+.routing-local-field {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+  flex: 1 1 240px;
+  font-size: 13px;
+}
+.routing-local-field > span {
+  white-space: nowrap;
+  color: var(--text-secondary);
+}
+.routing-local-field > input {
+  flex: 1;
+  min-width: 140px;
+  min-height: 34px;
+  padding: var(--sp-4) var(--sp-10);
+  border: 1px solid var(--border-default);
+  border-radius: 9px;
+  background: var(--bg-surface-alt);
+  font-size: 13px;
+}
+.routing-warn {
+  margin: 0;
+  padding: var(--sp-8) var(--sp-10);
+  border: var(--border-hairline);
+  border-radius: 9px;
+  background: var(--bg-surface-alt);
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.45;
+}

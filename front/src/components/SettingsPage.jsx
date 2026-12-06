@@ -7,6 +7,7 @@ import SettingsAsciiBackground from './SettingsAsciiBackground'
 import SettingsProvider, { modelService, OLLAMA_PROFILE } from './SettingsProvider'
 import StudyQuizSettingsPanel from './StudyQuizSettingsPanel'
 import EnvironmentModelsPanel from './EnvironmentModelsPanel'
+import FeatureRoutingCard from './FeatureRoutingCard'
 import { IconBook, IconCheck, IconClose, IconDownload, IconGlobe, IconRefresh, IconSparkle, IconTerminal, IconTheme, IconUser } from './Icons'
 
 const SOURCE_LABEL = { local: '设置面板', environment: '环境变量', env: 'backend/.env', accounts: '扫码登录', overlay: '本次请求' }
@@ -26,6 +27,7 @@ const MODEL_SECTIONS = [
   { id: 'text', label: '文本模型' },
   { id: 'vision', label: '视觉模型' },
   { id: 'asr', label: '语音转写' },
+  { id: 'routing', label: '功能分流' },
 ]
 const TABS = [
   { id: 'model', label: '模型与 API', icon: IconGlobe },
@@ -206,6 +208,7 @@ export default function SettingsPage({
   }, [apply, retry])
 
   const modelFields = groups.find((group) => group.id === 'model')?.fields || []
+  const routingGroup = groups.find((group) => group.id === 'routing')
   const visionModeField = modelFields.find((field) => field.name === 'VISION_MODE')
   const visionMode = form.VISION_MODE || visionModeField?.default || 'same'
   const asrFields = modelFields.filter(isAsrField)
@@ -217,6 +220,10 @@ export default function SettingsPage({
       setSecrets((old) => ({ ...old, [`${prefix}_API_KEY`]: '', [`${prefix}_EXTRA_HEADERS`]: '' }))
     }
     setForm(next)
+    clearProbe()
+  }
+  const onBatchFields = (patch) => {
+    setForm((old) => ({ ...old, ...patch }))
     clearProbe()
   }
   const onField = (name, value) => {
@@ -307,6 +314,25 @@ export default function SettingsPage({
       }
       const data = await saveSettings(changed, clear)
       if (!alive.current) return
+      if (tab === 'model' && !publicDemo && (changed.ROUTE_QUIZ === 'cloud' || changed.ROUTE_QUIZ === 'local')) {
+        const provider = changed.ROUTE_QUIZ === 'local' ? 'ollama' : 'api'
+        fetch('/api/study/recall/api/ai/settings')
+          .then((res) => (res.ok ? res.json() : null))
+          .then((current) => {
+            if (!current) return null
+            return fetch('/api/study/recall/api/ai/settings', {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                ...current,
+                generator: provider,
+                codeReviewer: provider,
+                assistProvider: provider,
+              }),
+            })
+          })
+          .catch(() => {})
+      }
       apply(data)
       onModelChange?.(data.vision !== false)
       setSaved(true)
@@ -319,7 +345,10 @@ export default function SettingsPage({
 
   const disabled = readonly || busy || loading || Boolean(probing)
   const activeGroup = groups.find((g) => g.id === tab)
-  const visibleSections = MODEL_SECTIONS.filter(({ id }) => id !== 'asr' || asrFields.length)
+  const visibleSections = MODEL_SECTIONS.filter(({ id }) => (
+    (id !== 'asr' || asrFields.length)
+    && (id !== 'routing' || Boolean(routingGroup?.fields?.length))
+  ))
 
   const jumpToModelSection = (id) => {
     const section = bodyRef.current.querySelector(`#settings-role-${id}`)
@@ -504,6 +533,17 @@ export default function SettingsPage({
                   </ul>
                 </section>
               ) : null}
+              <FeatureRoutingCard
+                routingGroup={routingGroup}
+                form={form}
+                values={values}
+                secrets={secrets}
+                disabled={disabled}
+                publicDemo={publicDemo}
+                onField={onField}
+                onBatchFields={onBatchFields}
+                onOpenEnv={() => setTab('env')}
+              />
               {searchFields.length ? (
                 <details className="settings-advanced">
                   <summary>搜索与代理</summary>

@@ -239,6 +239,44 @@ SETTINGS_GROUPS: list[dict] = [
          "options": [{"value": "on", "label": "需要时启动"}, {"value": "off", "label": "关闭"}],
          "hint": "控制 AI 回答中的浏览器查证，不影响平台扫码登录。"},
     ]},
+    {"id": "routing", "label": "功能分流", "fields": [
+        {"name": "ROUTE_CHAT", "label": "视频问答与核查", "type": "select", "default": "auto",
+         "options": [
+             {"value": "auto", "label": "跟随文本模型"},
+             {"value": "cloud", "label": "云端"},
+             {"value": "local", "label": "本地 Ollama"},
+         ]},
+        {"name": "ROUTE_NOTES", "label": "笔记与步骤整理", "type": "select", "default": "auto",
+         "options": [
+             {"value": "auto", "label": "跟随文本模型"},
+             {"value": "cloud", "label": "云端"},
+             {"value": "local", "label": "本地 Ollama"},
+         ]},
+        {"name": "ROUTE_QUIZ", "label": "出题与练习", "type": "select", "default": "auto",
+         "options": [
+             {"value": "auto", "label": "跟随文本模型"},
+             {"value": "cloud", "label": "云端"},
+             {"value": "local", "label": "本地 Ollama"},
+         ]},
+        {"name": "ROUTE_VISION", "label": "画面视觉理解", "type": "select", "default": "auto",
+         "options": [
+             {"value": "auto", "label": "跟随视觉模型"},
+             {"value": "cloud", "label": "云端"},
+             {"value": "local", "label": "本地 Ollama"},
+         ]},
+        {"name": "ROUTE_LIGHT", "label": "轻量辅助（章节 / 补全 / 推荐问题）", "type": "select", "default": "auto",
+         "options": [
+             {"value": "auto", "label": "跟随文本模型"},
+             {"value": "cloud", "label": "云端"},
+             {"value": "local", "label": "本地 Ollama"},
+         ]},
+        {"name": "LOCAL_LLM_URL", "label": "分流本地 Ollama 地址", "type": "url",
+         "default": "http://127.0.0.1:11434", "placeholder": "http://127.0.0.1:11434"},
+        {"name": "LOCAL_LLM_MODEL", "label": "分流本地模型名", "type": "text",
+         "default": "", "placeholder": "qwen3.5:9b"},
+        {"name": "ROUTE_FALLBACK_CLOUD", "label": "本地不可用时自动回退云端", "type": "select", "default": "on",
+         "options": [{"value": "on", "label": "开启"}, {"value": "off", "label": "关闭"}]},
+    ]},
 ]
 
 SETTINGS_FIELDS: dict[str, dict] = {f["name"]: f for g in SETTINGS_GROUPS for f in g["fields"]}
