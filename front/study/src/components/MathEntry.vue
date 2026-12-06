@@ -14,7 +14,7 @@ import { answerSchema, readAnswer, typesetEnteredMath, writeAnswer } from '../se
 const props = defineProps<{ modelValue: string; label: string; maxlength: number; disabled?: boolean }>()
 const emit = defineEmits<{ 'update:modelValue': [value: string] }>()
 const templates = [
-  { name: '分数', symbol: 'a⁄b', input: '\\frac{#0}{#?}' },
+  { name: '分数', symbol: 'fraction', input: '\\frac{#0}{#?}' },
   { name: '根号', symbol: '√', input: '\\sqrt{#0}' },
   { name: '定积分', symbol: '∫', input: '\\int_{#?}^{#?} #0\\,\\mathrm{d}x' },
   { name: '乘方', symbol: 'xⁿ', input: '{#0}^{#?}' },
@@ -239,7 +239,8 @@ onBeforeUnmount(() => { editor?.destroy(); editor = undefined })
       <div role="group" aria-label="公式工具" class="math-entry__tools">
         <button v-for="item in templates" :key="item.name" type="button" :aria-label="'插入' + item.name"
           :title="'插入' + item.name" :disabled="disabled" @mousedown.prevent @click="insert(item.input)">
-          <span aria-hidden="true">{{ item.symbol }}</span>
+          <span v-if="item.symbol === 'fraction'" class="math-entry__fraction" aria-hidden="true"><i>a</i><i>b</i></span>
+          <span v-else aria-hidden="true">{{ item.symbol }}</span>
         </button>
       </div>
     </div>
@@ -257,6 +258,8 @@ onBeforeUnmount(() => { editor?.destroy(); editor = undefined })
 .math-entry__tools { display: flex; align-items: center; flex-wrap: wrap; gap: 2px; }
 .math-entry button { color: var(--ink); border: 0; border-radius: 4px; background: transparent; cursor: pointer; transition: color 135ms, background-color 135ms; }
 .math-entry__tools button { min-width: 32px; min-height: 31px; padding: 2px 5px; font: 18px/1 Georgia, serif; }
+.math-entry__fraction { display: inline-grid; min-width: 13px; vertical-align: middle; text-align: center; font: italic 12px/1 Georgia, serif; }
+.math-entry__fraction i:first-child { border-bottom: 1px solid currentColor; }
 .math-entry button:hover:not(:disabled), .math-entry button:focus-visible { color: var(--paper); background: var(--ink); }
 .math-entry button:disabled { opacity: .4; cursor: default; }
 .math-entry__surface :deep(.ProseMirror) { outline: none; padding: 12px 14px; min-height: 100px; color: var(--ink); font: inherit; font-size: 16px; line-height: 1.8; overflow-wrap: anywhere; }
