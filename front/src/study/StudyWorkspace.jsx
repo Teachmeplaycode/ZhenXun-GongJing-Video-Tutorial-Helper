@@ -70,7 +70,7 @@ async function inspectDocument(material, modelSource, signal) {
   return result.kind
 }
 
-export default function StudyWorkspace({ view, sessions = [], conversationId, sourceId, theme, publicDemo, onOpenPractice, onStartVideo, quizOpenerRef }) {
+export default function StudyWorkspace({ view, sessions = [], conversationId, sourceId, theme, publicDemo, onOpenPractice, onStartVideo, quizOpenerRef, onQuizOpenerReady }) {
   const active = Boolean(LABELS[view])
   const [mounted, setMounted] = useState(active)
   const [ready, setReady] = useState(false)
@@ -160,6 +160,10 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
       post({ type, requestId, ...data })
     })
   }, [post])
+
+  useEffect(() => {
+    onQuizOpenerReady?.()
+  }, [onQuizOpenerReady])
 
   useImperativeHandle(quizOpenerRef, () => async ({ url, persistId }) => {
     if (publicDemo) throw new Error('请在本机打开学习题库。')

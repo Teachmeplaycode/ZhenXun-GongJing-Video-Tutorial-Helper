@@ -100,6 +100,8 @@ class SessionStore:
             self.db.execute("ALTER TABLE sessions ADD COLUMN folder_id TEXT REFERENCES session_folders(id) ON DELETE SET NULL")
         self.db.execute("CREATE INDEX IF NOT EXISTS sessions_parent ON sessions(parent_id, source_order, created)")
         self.db.execute("CREATE INDEX IF NOT EXISTS sessions_folder ON sessions(folder_id)")
+        self.db.execute("CREATE INDEX IF NOT EXISTS sessions_owner_updated ON sessions(owner, updated DESC)")
+        self.db.execute("CREATE INDEX IF NOT EXISTS sessions_parent_updated ON sessions(parent_id, updated DESC)")
 
     def close(self) -> None:
         with self._lock:
@@ -180,16 +182,25 @@ class SessionStore:
 
     def list(self, limit: int = 50, owner: str | None = None, *, include_attached: bool = False) -> list[dict]:
         """Most recently used first; only `owner`'s when given."""
+        clauses: list[str] = []
+        params: list[object] = []
+        if owner is not None:
+            clauses.append("s.owner = ?")
+            params.append(owner)
+        if not include_attached:
+            clauses.append("s.parent_id IS NULL")
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(limit)
         with self._lock:
-            rows = self.db.execute("""
+            rows = self.db.execute(f"""
             SELECT s.id, s.created, s.updated, s.folder_id, s.video, s.slots, json_extract(s.transcript, '$.status') AS transcript,
                    (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id AND m.role = 'user') AS questions,
                    (SELECT content FROM messages m WHERE m.session_id = s.id AND m.role = 'user'
                      ORDER BY m.id DESC LIMIT 1) AS last_question,
                    (SELECT json_extract(m.data, '$.command') FROM messages m WHERE m.session_id = s.id AND m.role = 'user'
                      ORDER BY m.id DESC LIMIT 1) AS last_command
-            FROM sessions s WHERE (? IS NULL OR s.owner = ?) AND (? OR s.parent_id IS NULL)
-            ORDER BY s.updated DESC LIMIT ?""", (owner, owner, include_attached, limit)).fetchall()
+            FROM sessions s {where_sql}
+            ORDER BY s.updated DESC LIMIT ?""", params).fetchall()
         items = []
         for row in rows:
             video, slots = json.loads(row["video"]), json.loads(row["slots"])

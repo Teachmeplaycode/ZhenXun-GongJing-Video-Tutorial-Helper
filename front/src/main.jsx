@@ -1,4 +1,4 @@
-import React from 'react'
+import React, { Suspense, lazy } from 'react'
 import { createRoot } from 'react-dom/client'
 import '@fontsource/inter/400.css'
 import '@fontsource/inter/500.css'
@@ -13,15 +13,23 @@ import './styles/home-composer.css'
 import './styles/glyphs.css'
 import './styles/settings.css'
 import App from './App'
-import NoteEditor from './notes/NoteEditor'
-import RecipeCanvas from './recipe/RecipeCanvas'
 import { RECIPE_ON } from './components/SkillReports'
 import './styles/control-feedback.css'
 import './styles/dialog-motion.css'
+
+const NoteEditor = lazy(() => import('./notes/NoteEditor'))
+const RecipeCanvas = lazy(() => import('./recipe/RecipeCanvas'))
 
 // #/notes/<jobId> opens the note editor in its own tab, #/recipe/<jobId> the 抄作业 node canvas;
 // everything else is the workbench. With 抄作业 off (no VITE_RECIPE=1) the canvas link opens the workbench.
 const note = /^#\/notes\/([\w-]+)/.exec(window.location.hash)
 const graph = RECIPE_ON && /^#\/recipe\/([\w-]+)/.exec(window.location.hash)
 createRoot(document.getElementById('root')).render(
-  note ? <NoteEditor jobId={note[1]} /> : graph ? <RecipeCanvas jobId={graph[1]} /> : <App />)
+  note ? (
+    <Suspense fallback={null}><NoteEditor jobId={note[1]} /></Suspense>
+  ) : graph ? (
+    <Suspense fallback={null}><RecipeCanvas jobId={graph[1]} /></Suspense>
+  ) : (
+    <App />
+  ),
+)

@@ -1,5 +1,4 @@
 import React, { useId, useState } from 'react'
-import { motion, useReducedMotion } from 'motion/react'
 import Glyph from '../components/Glyph'
 import MathText from '../components/MathText'
 import { linkFrameUrl } from '../api/client'
@@ -42,13 +41,11 @@ function StudySteps({ steps, active, failed }) {
 }
 
 function StudyObservations({ observations }) {
-  const reduceMotion = useReducedMotion()
   if (!observations.length) return null
   return (
     <ul className="study-observations" aria-label="阶段发现" aria-live="polite" aria-relevant="additions">
       {observations.map(({ id, text, frame }) => (
-        <motion.li key={id} initial={reduceMotion ? false : { opacity: 0, y: 5 }}
-          animate={{ opacity: 1, y: 0 }} transition={{ duration: reduceMotion ? 0 : 0.2 }}>
+        <li key={id}>
           {frame ? (
             <figure>
               <img src={linkFrameUrl(frame.jobId, frame.index)} alt={`视频取帧 ${fmtClock(frame.time)}`} />
@@ -56,7 +53,7 @@ function StudyObservations({ observations }) {
             </figure>
           ) : null}
           <p><MathText text={text} /></p>
-        </motion.li>
+        </li>
       ))}
     </ul>
   )

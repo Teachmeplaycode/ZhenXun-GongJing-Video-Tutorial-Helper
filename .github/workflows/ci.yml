@@ -75,6 +75,7 @@ jobs:
       - name: Run Playwright tests
         run: |
           npm run test:notes
+          npm run test:study
           npx playwright test --workers=2
       - name: Keep traces of failed tests
         if: failure()

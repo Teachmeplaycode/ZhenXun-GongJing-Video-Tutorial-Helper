@@ -209,6 +209,8 @@ class Usage:
     finish_reason: str | None = None
     tool_calls: list[ToolCall] = field(default_factory=list)
     reasoning: str = ""  # thinking mode: passed back with the tool calls it led to
+    fallback_from: str = ""  # set when FallbackClient switched from local Ollama to cloud
+    fallback_to: str = ""
 
 
 def assistant_message(text: str, calls: list[ToolCall], reasoning: str = "") -> dict:

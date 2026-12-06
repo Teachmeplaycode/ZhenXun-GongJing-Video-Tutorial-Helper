@@ -13,6 +13,20 @@ export default defineConfig({
   // The OCR worker loads outside the page graph. Scan it at startup so its first
   // use cannot discover new dependencies and reload another open import form.
   optimizeDeps: { entries: ['index.html', 'src/lib/ocr.worker.js'] },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return undefined
+          if (id.includes('/three/')) return 'vendor-three'
+          if (id.includes('/katex/')) return 'vendor-katex'
+          if (id.includes('/gsap/')) return 'vendor-gsap'
+          if (id.includes('/react-dom/') || id.includes('/react/') || id.includes('/scheduler/')) return 'vendor-react'
+          return undefined
+        },
+      },
+    },
+  },
   server: {
     port: webPort,
     strictPort: true, // fail loudly instead of drifting to another port the scripts don't know about

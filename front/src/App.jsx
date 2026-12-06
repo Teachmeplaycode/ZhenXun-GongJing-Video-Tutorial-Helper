@@ -1,19 +1,10 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import React, { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import gsap from 'gsap'
-import SculptureCanvas from './components/SculptureCanvas'
-import TimelineSculpture from './components/TimelineSculpture'
 import TimelineTray from './components/TimelineTray'
 import BackButton from './components/BackButton'
 import ConversationSidebar from './components/ConversationSidebar'
 import WorkspaceRail from './components/WorkspaceRail'
-import StudyWorkspace from './study/StudyWorkspace'
 import { HistoryDrawer } from './components/SessionList'
-import SettingsPage from './components/SettingsPage'
-import MemberDialog from './components/MemberDialog'
-import GuideDialog from './components/GuideDialog'
-import DocsDialog from './components/DocsDialog'
-import ProfileDrawer from './components/ProfileDrawer'
-import FramePicker from './components/FramePicker'
 import { IconFilm, IconHistory, IconPanel, IconPlus, IconUser } from './components/Icons'
 import { useTheme } from './lib/theme'
 import HeroOrnaments from './components/HeroOrnaments'
@@ -24,13 +15,8 @@ import useMobileViewport from './lib/useMobileViewport'
 import ClickSpark from './components/ClickSpark'
 import DockNav from './components/DockNav'
 import ImportPanel, { loadSampling } from './stages/ImportPanel'
-import UploadMask from './stages/UploadMask'
-import AnalyzeHud from './stages/AnalyzeHud'
-import MobileProcessing from './stages/MobileProcessing'
-import ChatStage from './stages/ChatStage'
-import PictureGallery from './components/PictureGallery'
-import { createLinkJob, createSessionFolder, deleteSession, deleteSessionFolder, deleteSource, downloadClip, listSamples, fetchChapters, fetchCuts, fetchSource, getHealth, getLinkJob, getSession, signOut, linkFrameUrl, listSessionsWithFolders, moveSessionToFolder, renameSessionFolder, retryLinkJob, streamLinkJob, uploadImages, uploadVideo } from './api/client'
-import SourcePlayer from './components/SourcePlayer'
+import { createLinkJob, deleteSource, downloadClip, fetchChapters, fetchCuts, fetchSource, getHealth, getLinkJob, getSession, signOut, linkFrameUrl, retryLinkJob, streamLinkJob, uploadImages, uploadVideo } from './api/client'
+import useSessionLibrary from './hooks/useSessionLibrary'
 import EvidenceBadge from './components/EvidenceBadge'
 import { EvidenceContext } from './lib/evidence'
 import { mockUpload } from './api/mock'
@@ -47,6 +33,23 @@ import { samplingSpec } from './components/SamplingOptions'
 import { loadSwitches } from './components/Composer'
 import { clipIntent } from './lib/clipIntent'
 import './styles/desktop-workspace.css'
+
+const SculptureCanvas = lazy(() => import('./components/SculptureCanvas'))
+const ChatStage = lazy(() => import('./stages/ChatStage'))
+const TimelineSculpture = lazy(() => import('./components/TimelineSculpture'))
+const StudyWorkspace = lazy(() => import('./study/StudyWorkspace'))
+const SettingsPage = lazy(() => import('./components/SettingsPage'))
+const MemberDialog = lazy(() => import('./components/MemberDialog'))
+const GuideDialog = lazy(() => import('./components/GuideDialog'))
+const DocsDialog = lazy(() => import('./components/DocsDialog'))
+const ProfileDrawer = lazy(() => import('./components/ProfileDrawer'))
+const FramePicker = lazy(() => import('./components/FramePicker'))
+const PictureGallery = lazy(() => import('./components/PictureGallery'))
+const SourcePlayer = lazy(() => import('./components/SourcePlayer'))
+const UploadMask = lazy(() => import('./stages/UploadMask'))
+const AnalyzeHud = lazy(() => import('./stages/AnalyzeHud'))
+const MobileProcessing = lazy(() => import('./stages/MobileProcessing'))
+const CommandPalette = lazy(() => import('./components/CommandPalette'))
 
 // The standalone sample keeps its walkthrough; real imports open the conversation on send.
 const STEPS = [
@@ -118,7 +121,25 @@ export default function App() {
   const [importPanelKey, setImportPanelKey] = useState(0)
   const [conversationId, setConversationId] = useState(null)
   const [studyView, setStudyView] = useState(null)
+  const [studyMounted, setStudyMounted] = useState(false)
   const quizOpenerRef = useRef(null)
+  const pendingQuizRef = useRef(null)
+  useEffect(() => {
+    if (studyView) setStudyMounted(true)
+  }, [studyView])
+  const flushPendingQuiz = useCallback(() => {
+    const pending = pendingQuizRef.current
+    if (!pending || !quizOpenerRef.current) return
+    pendingQuizRef.current = null
+    Promise.resolve(quizOpenerRef.current(pending.quiz)).then(pending.resolve, pending.reject)
+  }, [])
+  const openStudyQuiz = useCallback((quiz) => {
+    if (quizOpenerRef.current) return quizOpenerRef.current(quiz)
+    return new Promise((resolve, reject) => {
+      pendingQuizRef.current = { quiz, resolve, reject }
+      setStudyMounted(true)
+    })
+  }, [])
   const lastConversation = useRef(null)
   const [viewKey, setViewKey] = useState(null)
   const [importActivities, setImportActivities] = useState({})
@@ -150,10 +171,21 @@ export default function App() {
   const [importError, setImportError] = useState('')
   const [coverage, setCoverage] = useState(null)
   const [initialMessages, setInitialMessages] = useState([])
-  const [sessions, setSessions] = useState([])
-  const [sessionFolders, setSessionFolders] = useState([])
-  const [sessionsError, setSessionsError] = useState('')
+  const {
+    sessions,
+    sessionFolders,
+    sessionsError,
+    setSessionsError,
+    refreshSessions,
+    dropSessionLocal,
+    removeSession: removeSavedSession,
+    handleCreateFolder,
+    handleRenameFolder,
+    handleDeleteFolder,
+    handleMoveSession,
+  } = useSessionLibrary()
   const [historyOpen, setHistoryOpen] = useState(false)
+  const [paletteOpen, setPaletteOpen] = useState(false)
   const inConversation = stage === 'chat' || stage === 'pictures'
   const chatLobby = stage === 'chat-lobby'
   const desktopLayout = !mobile && (inConversation || chatLobby)
@@ -214,7 +246,6 @@ export default function App() {
     if (document.activeElement !== target) document.querySelector('.workspace-rail__settings, .btn--more')?.focus({ preventScroll: true })
   }, [settingsTab])
   const [publicDemo, setPublicDemo] = useState(false) // the web demo: no platform logins
-  const [samples, setSamples] = useState([]) // finished tutorials to open at once (public site)
   // The web demo's account: { user, oauth }; the sign-in dialog when open: { mode, reason }.
   const [member, setMember] = useState(null)
   const [memberDialog, setMemberDialog] = useState(null)
@@ -253,7 +284,6 @@ export default function App() {
     getHealth().then((health) => {
       setPublicDemo(Boolean(health?.public))
       setVisionEnabled(health?.vision !== false)
-      if (health?.public) listSamples().then(setSamples)
       if (health?.public) setMember({ user: health.user || null, oauth: health.oauth || [] })
       let seen = false
       try { seen = localStorage.getItem(GUIDE_SEEN) === '1' } catch { /* show it */ }
@@ -405,7 +435,6 @@ export default function App() {
   const watchingSources = useRef(new Map())
   const sourceRetries = useRef(new Set())
   const importSequence = useRef(0)
-  const sessionListRevision = useRef(0)
   const sessionRequestRef = useRef(null)
   const navigationRef = useRef(null)
 
@@ -416,22 +445,22 @@ export default function App() {
     navigationRef.current?.kill()
   }, [])
 
-  const refreshSessions = useCallback(async () => {
-    const revision = ++sessionListRevision.current
-    try {
-      const { sessions: list, folders } = await listSessionsWithFolders()
-      if (revision !== sessionListRevision.current) return
-      setSessions(list)
-      setSessionFolders(folders)
-      setSessionsError('')
-    } catch (err) {
-      if (revision === sessionListRevision.current) setSessionsError(err.message)
-    }
-  }, [])
   // Refresh after the backend has assigned the new conversation an ID.
   useEffect(() => {
-    if (stage === 'idle' || historyOpen || (desktopLayout && sourceJob)) refreshSessions()
-  }, [stage, historyOpen, desktopLayout, sourceJob, refreshSessions])
+    if (stage === 'idle' || historyOpen || paletteOpen || (desktopLayout && sourceJob)) refreshSessions()
+  }, [stage, historyOpen, paletteOpen, desktopLayout, sourceJob, refreshSessions])
+
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if (e.isComposing || e.altKey || e.shiftKey) return
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        setPaletteOpen((open) => !open)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
 
   // §7.1 idle_to_uploading: the import slide opens into a window that grows to the full screen,
   // revealing the contour terrain through it, while the headline lifts away and the model recedes.
@@ -1035,14 +1064,8 @@ export default function App() {
     let saved
     try {
       if (!id && direct) {
-        const revision = ++sessionListRevision.current
-        const { sessions: recent, folders } = await listSessionsWithFolders({ signal })
-        if (signal.aborted) return
-        if (revision === sessionListRevision.current) {
-          setSessions(recent)
-          setSessionFolders(folders)
-          setSessionsError('')
-        }
+        const recent = await refreshSessions({ signal, rethrow: true })
+        if (signal.aborted || !recent) return
         id = recent[0]?.id
         if (!id) {
           sessionRequestRef.current = null
@@ -1055,7 +1078,7 @@ export default function App() {
       sessionRequestRef.current = null
       if (direct && id && err.status === 404) {
         if (lastConversation.current?.sourceId === id) lastConversation.current = null
-        setSessions((list) => list.filter((session) => session.id !== id))
+        dropSessionLocal(id)
       }
       setSessionsError(err.message)
       if (!direct && !chatLobby && (!desktopLayout || !dockedSidebar || !sidebarOpen)) setHistoryOpen(true)
@@ -1147,48 +1170,12 @@ export default function App() {
     openSession(id, at, inConversation)
   }
 
-  const removeSession = async (id) => {
-    try {
-      await deleteSession(id)
-      if (lastConversation.current?.conversationId === id) lastConversation.current = null
-      agentSessions.remove(id)
-      updateActivity(id, () => undefined)
-      if (conversationId === id) reset()
-      await refreshSessions()
-    } catch (err) {
-      setSessionsError(err.message)
-    }
-  }
-
-  const handleCreateFolder = async (name) => {
-    const folder = await createSessionFolder(name)
-    setSessionFolders((prev) => [...prev, folder])
-    return folder
-  }
-
-  const handleRenameFolder = async (id, name) => {
-    const folder = await renameSessionFolder(id, name)
-    setSessionFolders((prev) => prev.map((item) => (item.id === id ? folder : item)))
-    return folder
-  }
-
-  const handleDeleteFolder = async (id) => {
-    await deleteSessionFolder(id)
-    setSessionFolders((prev) => prev.filter((item) => item.id !== id))
-    setSessions((prev) => prev.map((item) => (item.folder_id === id ? { ...item, folder_id: null } : item)))
-  }
-
-  const handleMoveSession = async (sessionId, folderId) => {
-    const target = folderId ?? null
-    setSessions((prev) => prev.map((item) => (item.id === sessionId ? { ...item, folder_id: target } : item)))
-    try {
-      await moveSessionToFolder(sessionId, target)
-    } catch (err) {
-      await refreshSessions()
-      setSessionsError(err.message)
-      throw err
-    }
-  }
+  const removeSession = (id) => removeSavedSession(id, () => {
+    if (lastConversation.current?.conversationId === id) lastConversation.current = null
+    agentSessions.remove(id)
+    updateActivity(id, () => undefined)
+    if (conversationId === id) reset()
+  })
 
   // Undo the exit animation of the import column so returning shows it intact.
   const restoreImport = () => {
@@ -1305,46 +1292,51 @@ export default function App() {
   const timelineTray = desktopLayout && !pictures && (video || timelineProcessing) ? (
     <TimelineTray open={timelineOpen} onOpenChange={setTimelineOpen} processing={timelineProcessing} busy={chatBusy}
       frames={frames} selected={selected} duration={meta?.duration} time={timelineTime} onSeek={seekTimeline}>
-      <TimelineSculpture inTray
-        frames={frames}
-        extras={extraFrames.filter((g) => !hiddenExtras.has(g.id))}
-        onClearExtras={(kind) => setHiddenExtras((hidden) => new Set([...hidden, ...extraFrames.filter((g) => g.kind === kind).map((g) => g.id)]))}
-        cuts={cuts}
-        cited={cited}
-        chapters={chaptersData?.status === 'done' ? chaptersData.chapters : []}
-        activeChapter={hoverChapter ?? activeChapter}
-        busy={chatBusy}
-        onRange={onRangeAction}
-        duration={meta?.duration}
-        selected={selected}
-        onToggle={toggleFrame}
-        onClear={() => setSelected([])}
-        onRetry={canRetry ? retryMissing : null}
-        retrying={retrying}
-        seek={seek}
-        onPositionChange={setTimelineTime}
-        open={timelineOpen}
-        pulse={timelinePulse}
-        onPick={video ? (event) => setPicker({ entranceOrigin: captureWindowOrigin(event.currentTarget) }) : null}
-      />
+      <Suspense fallback={null}>
+        <TimelineSculpture inTray
+          frames={frames}
+          extras={extraFrames.filter((g) => !hiddenExtras.has(g.id))}
+          onClearExtras={(kind) => setHiddenExtras((hidden) => new Set([...hidden, ...extraFrames.filter((g) => g.kind === kind).map((g) => g.id)]))}
+          cuts={cuts}
+          cited={cited}
+          chapters={chaptersData?.status === 'done' ? chaptersData.chapters : []}
+          activeChapter={hoverChapter ?? activeChapter}
+          busy={chatBusy}
+          onRange={onRangeAction}
+          duration={meta?.duration}
+          selected={selected}
+          onToggle={toggleFrame}
+          onClear={() => setSelected([])}
+          onRetry={canRetry ? retryMissing : null}
+          retrying={retrying}
+          seek={seek}
+          onPositionChange={setTimelineTime}
+          open={timelineOpen}
+          pulse={timelinePulse}
+          onPick={video ? (event) => setPicker({ entranceOrigin: captureWindowOrigin(event.currentTarget) }) : null}
+        />
+      </Suspense>
     </TimelineTray>
   ) : null
   const sourcePlayer = video?.jobId && player ? (
-    <SourcePlayer jobId={video.jobId} request={player} label={source.label} onClose={() => setPlayer(null)}
-      onFallback={(time) => {
-        setWorkbenchOpen(false)
-        seekTimeline(time)
-      }} />
+    <Suspense fallback={null}>
+      <SourcePlayer jobId={video.jobId} request={player} label={source.label} onClose={() => setPlayer(null)}
+        onFallback={(time) => {
+          setWorkbenchOpen(false)
+          seekTimeline(time)
+        }} />
+    </Suspense>
   ) : null
   const evidenceBadge = !pictures && video?.jobId && !player ? (
     <EvidenceBadge source={source} upload={meta?.platform === 'local'}
       onDelete={async () => setSource(await deleteSource(video.jobId))} />
   ) : null
   const chatStage = video || stage === 'chat' ? (
+    <Suspense fallback={null}>
     <ChatStage
       key={viewKey || video?.videoId}
       agentSessions={agentSessions}
-      onOpenStudyQuiz={publicDemo ? null : (quiz) => quizOpenerRef.current(quiz)}
+      onOpenStudyQuiz={publicDemo ? null : openStudyQuiz}
       conversationKey={conversationId || viewKey}
       onImportLinks={conversationId ? addConversationLinks : null}
       onInitialQuestionSent={() => updateActivity(conversationId, (activity) => activity && { ...activity, submitted: true })}
@@ -1382,8 +1374,10 @@ export default function App() {
       onPickFrames={() => { setTimelineOpen(true); setTimelinePulse(Date.now()) }}
       pictureFocusKey={pictureFocus?.key}
       picturePanel={pictures && video?.jobId ? (
-        <PictureGallery key={video.jobId} meta={meta} jobId={video.jobId} frames={frames} selected={selected}
-          onToggle={toggleFrame} screentext={analysis.screentext} focus={pictureFocus} />
+        <Suspense fallback={null}>
+          <PictureGallery key={video.jobId} meta={meta} jobId={video.jobId} frames={frames} selected={selected}
+            onToggle={toggleFrame} screentext={analysis.screentext} focus={pictureFocus} />
+        </Suspense>
       ) : null}
       framesPanel={mobile && meta?.kind !== 'images' ? (
         <FramePicker embedded frames={frames} duration={meta?.duration} busy={chatBusy} selected={selected} seek={seek}
@@ -1406,12 +1400,35 @@ export default function App() {
       clip={clip}
       onClearClip={() => setClip(null)}
     />
+    </Suspense>
   ) : null
 
   const mobileProcessing = mobile && meta && ['uploading', 'analyzing', 'ready'].includes(stage)
   const desktopTitle = chatLobby ? '对话' : video?.title
   const workspaceView = studyView || (inConversation || chatLobby ? 'chat' : 'home')
   const studyConversation = conversationId ? { conversationId, sourceId: video?.jobId } : lastConversation.current
+
+  const handlePaletteSelect = (payload) => {
+    if (!payload) return
+    if (payload.type === 'navigate') {
+      navigateWorkspace(payload.target)
+    } else if (payload.type === 'session') {
+      setStudyView(null)
+      openSession(payload.sessionId)
+    } else if (payload.type === 'chapter') {
+      setStudyView(null)
+      seekTimeline(payload.time)
+    } else if (payload.type === 'new-chat') {
+      setStudyView(null)
+      reset()
+    } else if (payload.type === 'settings') {
+      openSettings(payload.tab || 'model')
+    } else if (payload.type === 'theme') {
+      cycleTheme()
+    } else if (payload.type === 'docs') {
+      setDocsDialog({})
+    }
+  }
 
   return (
     <div className="workspace-shell">
@@ -1423,17 +1440,20 @@ export default function App() {
       themeChoice={themeChoice}
       onCycleTheme={cycleTheme}
       onOpenDocs={(control) => setDocsDialog({ entranceOrigin: captureWindowOrigin(control) })}
+      onOpenSearch={() => setPaletteOpen(true)}
       publicDemo={publicDemo}
     />
     <div hidden={Boolean(studyView)} data-sidebar={desktopLayout && sidebarOpen || undefined}
       className={`app app--${stage === 'uploading' ? 'idle app--uploading' : stage}${mobileProcessing ? ' app--mobile-processing' : ''}${desktopLayout ? ' app--desktop-chat' : ''}`}>
       {mobileProcessing ? (
-        <MobileProcessing
-          stage={stage} meta={meta} analysis={analysis} frames={frames} uploadProgress={uploadProgress}
-          notice={notice} onBack={goBack} onNext={enterChat}
-          canEnterEarly={Boolean(meta.backend) && analysis.frames >= EARLY_CHAT_FRAMES}
-          onRetry={canRetry ? retryMissing : null} retrying={retrying}
-        />
+        <Suspense fallback={null}>
+          <MobileProcessing
+            stage={stage} meta={meta} analysis={analysis} frames={frames} uploadProgress={uploadProgress}
+            notice={notice} onBack={goBack} onNext={enterChat}
+            canEnterEarly={Boolean(meta.backend) && analysis.frames >= EARLY_CHAT_FRAMES}
+            onRetry={canRetry ? retryMissing : null} retrying={retrying}
+          />
+        </Suspense>
       ) : null}
       {desktopLayout ? (
         <ConversationSidebar open={sidebarOpen} sessions={sessions} folders={sessionFolders} error={sessionsError}
@@ -1534,7 +1554,9 @@ export default function App() {
             {!mobile ? (
               <>
                 {homeScene ? <HeroOrnaments /> : null}
-                <SculptureCanvas key={theme} mode={sculptureMode} complete={stage === 'ready'} align={homeScene ? 'side' : 'center'} glassRef={homeScene ? slideRef : null} />
+                <Suspense fallback={null}>
+                  <SculptureCanvas key={theme} mode={sculptureMode} complete={stage === 'ready'} align={homeScene ? 'side' : 'center'} glassRef={homeScene ? slideRef : null} />
+                </Suspense>
               </>
             ) : null}
           </div>
@@ -1555,28 +1577,30 @@ export default function App() {
             onClearError={() => setImportError('')}
             onShowAccounts={publicDemo ? null : (platform, control) => openSettings('accounts', platform || null, control)}
             publicDemo={publicDemo}
-            samples={samples}
-            onOpenSample={openSession}
           />
         </div>
 
         {maskMounted && meta && !mobile ? (
-          <UploadMask maskRef={maskRef} contourRef={contourRef} progress={uploadProgress} name={meta.name} size={meta.size} link={Boolean(meta.link)} onBack={goBack} />
+          <Suspense fallback={null}>
+            <UploadMask maskRef={maskRef} contourRef={contourRef} progress={uploadProgress} name={meta.name} size={meta.size} link={Boolean(meta.link)} onBack={goBack} />
+          </Suspense>
         ) : null}
 
         {(stage === 'analyzing' || stage === 'ready') && meta && !mobile ? (
           <div className="layer layer--ui">
-            <AnalyzeHud
-              meta={meta}
-              analysis={analysis}
-              frames={frames}
-              ready={stage === 'ready'}
-              notice={notice}
-              onNext={enterChat}
-              canEnterEarly={Boolean(meta.backend) && analysis.frames >= EARLY_CHAT_FRAMES}
-              onRetry={canRetry ? retryMissing : null}
-              retrying={retrying}
-            />
+            <Suspense fallback={null}>
+              <AnalyzeHud
+                meta={meta}
+                analysis={analysis}
+                frames={frames}
+                ready={stage === 'ready'}
+                notice={notice}
+                onNext={enterChat}
+                canEnterEarly={Boolean(meta.backend) && analysis.frames >= EARLY_CHAT_FRAMES}
+                onRetry={canRetry ? retryMissing : null}
+                retrying={retrying}
+              />
+            </Suspense>
           </div>
         ) : null}
 
@@ -1606,45 +1630,57 @@ export default function App() {
 
 
       {picker && stage === 'chat' ? (
-        <FramePicker frames={frames} duration={meta?.duration} busy={chatBusy} selected={selected} entranceOrigin={picker.entranceOrigin}
-          chapters={chaptersData?.status === 'done' ? chaptersData.chapters : []}
-          onToggle={toggleFrame} onClear={() => setSelected([])} onClose={() => setPicker(null)}
-          onRange={meta?.kind === 'images' ? null : onRangeAction} />
+        <Suspense fallback={null}>
+          <FramePicker frames={frames} duration={meta?.duration} busy={chatBusy} selected={selected} entranceOrigin={picker.entranceOrigin}
+            chapters={chaptersData?.status === 'done' ? chaptersData.chapters : []}
+            onToggle={toggleFrame} onClear={() => setSelected([])} onClose={() => setPicker(null)}
+            onRange={meta?.kind === 'images' ? null : onRangeAction} />
+        </Suspense>
       ) : null}
       {clipToast ? <div className="clip-toast" role="status" data-error={clipToast.error || undefined}>{clipToast.text}</div> : null}
-      <ProfileDrawer open={profileOpen && Boolean(member?.user)} user={member?.user} onClose={() => setProfileOpen(false)}
-        onAccounts={(event) => { openSettings('accounts', null, event.currentTarget); setProfileOpen(false) }}
-        onHistory={() => { setProfileOpen(false); setHistoryOpen(true) }}
-        onRegister={(event) => {
-          setMemberDialog({
-            mode: 'register',
-            reason: '注册后，游客期间导入的视频会一起保留。',
-            entranceOrigin: captureWindowOrigin(event.currentTarget),
-          })
-          setProfileOpen(false)
-        }}
-        onSignOut={() => { rememberConversation(null); signOut().finally(() => window.location.reload()) }} />
+      {profileOpen && Boolean(member?.user) ? (
+        <Suspense fallback={null}>
+          <ProfileDrawer open user={member?.user} onClose={() => setProfileOpen(false)}
+            onAccounts={(event) => { openSettings('accounts', null, event.currentTarget); setProfileOpen(false) }}
+            onHistory={() => { setProfileOpen(false); setHistoryOpen(true) }}
+            onRegister={(event) => {
+              setMemberDialog({
+                mode: 'register',
+                reason: '注册后，游客期间导入的视频会一起保留。',
+                entranceOrigin: captureWindowOrigin(event.currentTarget),
+              })
+              setProfileOpen(false)
+            }}
+            onSignOut={() => { rememberConversation(null); signOut().finally(() => window.location.reload()) }} />
+        </Suspense>
+      ) : null}
       {guideDialog ? (
-        <GuideDialog entranceOrigin={guideDialog.entranceOrigin} signedIn={!publicDemo || Boolean(member?.user)} onClose={closeGuide}
-          onStart={(event) => {
-            if (publicDemo && !member?.user) setMemberDialog({
-              mode: 'register',
-              reason: '点「游客体验」马上试用，或注册一个账号。',
-              entranceOrigin: captureWindowOrigin(event.currentTarget),
-            })
-            closeGuide()
-          }} />
+        <Suspense fallback={null}>
+          <GuideDialog entranceOrigin={guideDialog.entranceOrigin} signedIn={!publicDemo || Boolean(member?.user)} onClose={closeGuide}
+            onStart={(event) => {
+              if (publicDemo && !member?.user) setMemberDialog({
+                mode: 'register',
+                reason: '点「游客体验」马上试用，或注册一个账号。',
+                entranceOrigin: captureWindowOrigin(event.currentTarget),
+              })
+              closeGuide()
+            }} />
+        </Suspense>
       ) : null}
       {docsDialog ? (
-        <DocsDialog entranceOrigin={docsDialog.entranceOrigin} onClose={() => setDocsDialog(null)}
-          onGuide={(event) => {
-            setGuideDialog({ entranceOrigin: captureWindowOrigin(event.currentTarget) })
-            setDocsDialog(null)
-          }} />
+        <Suspense fallback={null}>
+          <DocsDialog entranceOrigin={docsDialog.entranceOrigin} onClose={() => setDocsDialog(null)}
+            onGuide={(event) => {
+              setGuideDialog({ entranceOrigin: captureWindowOrigin(event.currentTarget) })
+              setDocsDialog(null)
+            }} />
+        </Suspense>
       ) : null}
       {memberDialog ? (
-        <MemberDialog mode={memberDialog.mode} reason={memberDialog.reason} entranceOrigin={memberDialog.entranceOrigin} oauth={member?.oauth || []}
-          onDone={() => window.location.reload()} onClose={() => setMemberDialog(null)} />
+        <Suspense fallback={null}>
+          <MemberDialog mode={memberDialog.mode} reason={memberDialog.reason} entranceOrigin={memberDialog.entranceOrigin} oauth={member?.oauth || []}
+            onDone={() => window.location.reload()} onClose={() => setMemberDialog(null)} />
+        </Suspense>
       ) : null}
       <HistoryDrawer
         open={historyOpen}
@@ -1658,22 +1694,44 @@ export default function App() {
 
       <ClickSpark />
     </div>
-    <StudyWorkspace view={workspaceView} sessions={sessions} conversationId={studyConversation?.conversationId}
-      sourceId={studyConversation?.sourceId} theme={theme} publicDemo={publicDemo} onStartVideo={start} quizOpenerRef={quizOpenerRef}
-      onOpenPractice={() => navigateWorkspace('practice')} />
+    {studyMounted ? (
+      <Suspense fallback={null}>
+        <StudyWorkspace view={workspaceView} sessions={sessions} conversationId={studyConversation?.conversationId}
+          sourceId={studyConversation?.sourceId} theme={theme} publicDemo={publicDemo} onStartVideo={start}
+          quizOpenerRef={quizOpenerRef} onQuizOpenerReady={flushPendingQuiz}
+          onOpenPractice={() => navigateWorkspace('practice')} />
+      </Suspense>
+    ) : null}
     {settingsTab ? (
-      <SettingsPage
-        tab={settingsTab}
-        onTabChange={changeSettingsTab}
-        accountFocus={settingsFocus}
-        entranceOrigin={settingsEntranceOrigin}
-        onClose={closeSettings}
-        publicDemo={publicDemo}
-        onModelChange={setVisionEnabled}
-        themeChoice={themeChoice}
-        onCycleTheme={cycleTheme}
-        onOpenDocs={(origin) => setDocsDialog({ entranceOrigin: origin })}
-      />
+      <Suspense fallback={null}>
+        <SettingsPage
+          tab={settingsTab}
+          onTabChange={changeSettingsTab}
+          accountFocus={settingsFocus}
+          entranceOrigin={settingsEntranceOrigin}
+          onClose={closeSettings}
+          publicDemo={publicDemo}
+          onModelChange={setVisionEnabled}
+          themeChoice={themeChoice}
+          onCycleTheme={cycleTheme}
+          onOpenDocs={(origin) => setDocsDialog({ entranceOrigin: origin })}
+        />
+      </Suspense>
+    ) : null}
+    {paletteOpen ? (
+      <Suspense fallback={null}>
+        <CommandPalette
+          open={paletteOpen}
+          onClose={() => setPaletteOpen(false)}
+          sessions={sessions}
+          folders={sessionFolders}
+          chapters={chaptersData?.status === 'done' ? chaptersData.chapters : []}
+          activeSessionId={conversationId}
+          themeChoice={themeChoice}
+          publicDemo={publicDemo}
+          onSelect={handlePaletteSelect}
+        />
+      </Suspense>
     ) : null}
     </div>
   )

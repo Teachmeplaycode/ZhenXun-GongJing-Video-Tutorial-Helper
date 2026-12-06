@@ -1,14 +1,15 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import React, { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { captureWindowOrigin, useWindowMotion } from '../lib/window-motion'
 import { THEME_LABEL } from '../lib/theme'
 import { getSettings, probeModel, saveSettings } from '../api/client'
 import { AccountsList } from './AccountsDrawer'
 import SettingsAsciiBackground from './SettingsAsciiBackground'
 import SettingsProvider, { modelService, OLLAMA_PROFILE } from './SettingsProvider'
-import StudyQuizSettingsPanel from './StudyQuizSettingsPanel'
-import EnvironmentModelsPanel from './EnvironmentModelsPanel'
 import FeatureRoutingCard from './FeatureRoutingCard'
 import { IconBook, IconCheck, IconClose, IconDownload, IconGlobe, IconRefresh, IconSparkle, IconTerminal, IconTheme, IconUser } from './Icons'
+
+const StudyQuizSettingsPanel = lazy(() => import('./StudyQuizSettingsPanel'))
+const EnvironmentModelsPanel = lazy(() => import('./EnvironmentModelsPanel'))
 
 const SOURCE_LABEL = { local: '设置面板', environment: '环境变量', env: 'backend/.env', accounts: '扫码登录', overlay: '本次请求' }
 const CHECK_LABELS = { connection: '连接', stream: '流式回复', usage: '用量', vision: '看图', tools: '工具调用', reasoning: '推理字段' }
@@ -510,9 +511,13 @@ export default function SettingsPage({
           {saved ? <p className="settings-saved" role="status">已保存。{tab === 'model' ? '问答设置用于下一次提问，转写设置用于新导入的视频。' : tab === 'quiz' ? '出题偏好与学习模型设置已更新。' : null}</p> : null}
           {readonly && !['quiz', 'env'].includes(tab) ? <p className="mono-sm muted settings-readonly">模型由站点管理，本地启动后可以配置自己的 API</p> : null}
           {tab === 'quiz' ? (
-            <StudyQuizSettingsPanel ref={quizPanelRef} publicDemo={publicDemo} disabled={busy} />
+            <Suspense fallback={<p role="status">正在加载出题设置…</p>}>
+              <StudyQuizSettingsPanel ref={quizPanelRef} publicDemo={publicDemo} disabled={busy} />
+            </Suspense>
           ) : tab === 'env' ? (
-            <EnvironmentModelsPanel publicDemo={publicDemo} />
+            <Suspense fallback={<p role="status">正在加载环境与模型管理…</p>}>
+              <EnvironmentModelsPanel publicDemo={publicDemo} />
+            </Suspense>
           ) : tab === 'accounts' ? (
             <>
               {publicDemo ? <p className="mono-sm muted">绑定你自己的平台账号后，登录凭证加密保存，只用于你自己导入的视频，随时可以解除绑定</p> : null}

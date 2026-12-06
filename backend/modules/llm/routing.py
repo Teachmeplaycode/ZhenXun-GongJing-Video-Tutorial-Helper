@@ -162,6 +162,8 @@ class FallbackClient:
                 primary=self.primary.config.model,
                 fallback=self.fallback.config.model,
             )
+            usage.fallback_from = self.primary.config.model
+            usage.fallback_to = self.fallback.config.model
             async with aclosing(
                 self.fallback.stream(messages, usage, max_tokens=max_tokens, tools=tools)
             ) as deltas:
@@ -174,6 +176,21 @@ def _with_fallback(env: dict[str, str], primary: OllamaClient, fallback_builder)
         return primary
     fallback = _optional_cloud_client(fallback_builder, env)
     return FallbackClient(primary, fallback) if fallback is not None else primary
+
+
+def routing_summary(env: dict[str, str]) -> dict[str, object]:
+    """Secret-free summary of effective per-feature routing targets for health and diagnostics."""
+    targets = {task: effective_target(env, task) for task in (*TASK_SETTING, "vision")}
+    custom = [
+        task
+        for task, key in (*TASK_SETTING.items(), ("vision", "ROUTE_VISION"))
+        if env.get(key, "auto").strip().lower() in {"cloud", "local"}
+    ]
+    return {
+        **targets,
+        "fallback_cloud": env.get("ROUTE_FALLBACK_CLOUD", "on").strip().lower() != "off",
+        "custom": custom,
+    }
 
 
 def client_for_task(env: dict[str, str], task: str = "chat"):

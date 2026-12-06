@@ -370,7 +370,7 @@ export default function ChatStage({
   const panels = {
     pictures: picturePanel,
     // Phones: the frame grid lives here (the timeline is gone); a choice made in it closes the workbench.
-    ...(framesPanel ? { frames: React.cloneElement(framesPanel, { onClose: () => setBenchOpen(false) }) } : {}),
+    ...(framesPanel ? { frames: <React.Suspense fallback={null}>{React.cloneElement(framesPanel, { onClose: () => setBenchOpen(false) })}</React.Suspense> } : {}),
     chapters: <ChaptersPanel data={chapters} onSeek={onSeek} embedded active={activeChapter}
       onSelect={onChapterSelect} onHover={onChapterHover} />,
     steps: <StepsTab key={jobId} video={video} onSeek={onSeek} onBusy={(b) => setBusyTabs((t) => ({ ...t, steps: b }))}

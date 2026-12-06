@@ -29,12 +29,12 @@ cmd_check() {
     backend/tests/test_settings_api.py \
     backend/tests/test_environment_api.py
 
-  echo "==> [2/4] 运行前端单元测试"
-  npm --prefix front run test:notes
-  node --test front/test/studyVideo.test.mjs front/test/studyPrefs.test.mjs
-
-  echo "==> [3/4] 执行前端生产构建"
+  echo "==> [2/4] 执行前端生产构建"
   npm --prefix front run build
+
+  echo "==> [3/4] 运行前端单元测试（主站 + 学习工作台）"
+  npm --prefix front run test:notes
+  npm --prefix front run test:study
 
   echo "==> [4/4] 检查部署脚本语法与分支状态"
   bash -n dev.sh deploy/deploy.sh

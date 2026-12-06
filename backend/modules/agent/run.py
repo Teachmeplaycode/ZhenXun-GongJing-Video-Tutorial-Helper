@@ -813,9 +813,10 @@ async def run_agent(job: FrameJob, client: ChatClient | OllamaClient, question: 
     output_limit = min(max_output(), response_plan.SUMMARY_OUTPUT_TOKENS) if summary else max_output()
     prompt_tokens = completion_tokens = cached_tokens = 0
     usage_complete = {"prompt": True, "completion": True}
+    fallback_from = fallback_to = ""
 
-    def add_usage(prompt, completion, cached=None):
-        nonlocal prompt_tokens, completion_tokens, cached_tokens
+    def add_usage(prompt, completion, cached=None, *, used_fallback_from: str = "", used_fallback_to: str = ""):
+        nonlocal prompt_tokens, completion_tokens, cached_tokens, fallback_from, fallback_to
         cached_tokens += cached or 0
         if prompt is None:
             usage_complete["prompt"] = False
@@ -825,6 +826,18 @@ async def run_agent(job: FrameJob, client: ChatClient | OllamaClient, question: 
             usage_complete["completion"] = False
         else:
             completion_tokens += completion
+        if used_fallback_to:
+            fallback_from = used_fallback_from or fallback_from or model
+            fallback_to = used_fallback_to
+
+    def record_usage(u: Usage):
+        add_usage(
+            u.prompt_tokens,
+            u.completion_tokens,
+            u.cached_tokens,
+            used_fallback_from=u.fallback_from,
+            used_fallback_to=u.fallback_to,
+        )
 
     def total_usage():
         # Null means the authoritative total is unknown; retain partial known counts separately.
@@ -834,7 +847,7 @@ async def run_agent(job: FrameJob, client: ChatClient | OllamaClient, question: 
                 "complete": all(usage_complete.values())}
 
     for observed_usage in reading.usage:
-        add_usage(observed_usage.prompt_tokens, observed_usage.completion_tokens, observed_usage.cached_tokens)
+        record_usage(observed_usage)
 
     tool_calls = reading.tool_calls
     usage = Usage()
@@ -968,13 +981,13 @@ async def run_agent(job: FrameJob, client: ChatClient | OllamaClient, question: 
                 # The server closed the stream without a word (a busy DeepSeek does this after ~10 minutes).
                 raise LLMError("empty", "模型没有返回任何内容，请稍后重试", True)
         except LLMError as err:
-            add_usage(usage.prompt_tokens, usage.completion_tokens, usage.cached_tokens)
+            record_usage(usage)
             yield tool(call_id, "output", stderr=err.message, exit_code=1)
             yield tool(call_id, "completed", result_count=0)
             yield {"type": "run.error", "code": err.code, "message": err.message, "retryable": err.retryable,
-                   "model": model, "usage": total_usage()}
+                   "model": fallback_to or model, "usage": total_usage()}
             return
-        add_usage(usage.prompt_tokens, usage.completion_tokens, usage.cached_tokens)
+        record_usage(usage)
         asked = usage.tool_calls
         yield tool(call_id, "output", stdout=(
             f"输入 {usage.prompt_tokens} · 输出 {usage.completion_tokens} tokens\n"
@@ -1071,9 +1084,9 @@ async def run_agent(job: FrameJob, client: ChatClient | OllamaClient, question: 
                 text.append(delta)
                 yield {"type": "assistant.message.delta", "delta": delta}
         except LLMError:
-            add_usage(usage.prompt_tokens, usage.completion_tokens, usage.cached_tokens)
+            record_usage(usage)
             break  # what was written stands; the note below says it was cut off
-        add_usage(usage.prompt_tokens, usage.completion_tokens, usage.cached_tokens)
+        record_usage(usage)
 
     totals = total_usage()
     shown_prompt = totals["prompt"] if totals["prompt"] is not None else f"未知（已知 {prompt_tokens}）"
@@ -1082,6 +1095,17 @@ async def run_agent(job: FrameJob, client: ChatClient | OllamaClient, question: 
     if usage.finish_reason == "length":
         yield {"type": "assistant.message.delta", "delta": "\n\n（回答达到长度上限，已截断）"}
     extra = f" · 调用工具 {tool_calls} 次" if tool_calls else ""
-    yield {"type": "run.completed", "steps": steps, "elapsed_ms": round((time.perf_counter() - started) * 1000),
-           "model": model, "usage": total_usage(), "tool_calls": tool_calls,
-           "summary": f"分析 {len(chosen)} 帧 · {len(lines)} 行语音{extra} · {model} · {tokens}"}
+    effective_model = fallback_to or model
+    model_label = f"{fallback_from} → {fallback_to}（本地回退云端）" if fallback_to else model
+    completed = {
+        "type": "run.completed",
+        "steps": steps,
+        "elapsed_ms": round((time.perf_counter() - started) * 1000),
+        "model": effective_model,
+        "usage": totals,
+        "tool_calls": tool_calls,
+        "summary": f"分析 {len(chosen)} 帧 · {len(lines)} 行语音{extra} · {model_label} · {tokens}",
+    }
+    if fallback_to:
+        completed["fallback"] = {"from": fallback_from, "to": fallback_to}
+    yield completed

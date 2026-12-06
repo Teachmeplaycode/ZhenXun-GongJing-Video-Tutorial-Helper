@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import Glyph from './Glyph'
-import { IconBook, IconSettings, IconSparkle, IconTheme, IconUser } from './Icons'
+import { IconBook, IconSearch, IconSettings, IconSparkle, IconTheme, IconUser } from './Icons'
 import { THEME_LABEL } from '../lib/theme'
 import { animateWindowFrom, captureWindowOrigin } from '../lib/window-motion'
 import '../styles/workspace-rail.css'
@@ -22,6 +22,7 @@ export default function WorkspaceRail({
   themeChoice = 'system',
   onCycleTheme,
   onOpenDocs,
+  onOpenSearch,
   publicDemo = false,
 }) {
   const [menuOpen, setMenuOpen] = useState(false)
@@ -147,6 +148,18 @@ export default function WorkspaceRail({
         ))}
       </div>
       <div className="workspace-rail__footer">
+        {onOpenSearch ? (
+          <button
+            type="button"
+            className="workspace-rail__button workspace-rail__search"
+            title="快捷搜索 (⌘K)"
+            aria-label="快捷搜索"
+            onClick={onOpenSearch}
+          >
+            <IconSearch size={19} className="workspace-rail__icon" />
+            <span className="workspace-rail__label">搜索</span>
+          </button>
+        ) : null}
         <button
           ref={triggerRef}
           type="button"

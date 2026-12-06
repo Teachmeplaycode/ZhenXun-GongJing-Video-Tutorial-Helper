@@ -144,3 +144,32 @@ def test_folder_owner_isolation_samples_and_reassign(api, monkeypatch):  # noqa:
     assert moved == 1
     assert [f["id"] for f in store.list_folders(owner="acct:alice")] == [alice_folder["id"]]
     assert store.list_folders(owner=alice_owner) == []
+
+
+def test_session_list_uses_owner_and_updated_indexes(tmp_path):
+    store = SessionStore(tmp_path / "idx.sqlite3")
+    try:
+        indexes = {row["name"] for row in store.db.execute("PRAGMA index_list(sessions)")}
+        assert "sessions_owner_updated" in indexes
+        assert "sessions_parent_updated" in indexes
+
+        owner_plan = " ".join(
+            str(row["detail"])
+            for row in store.db.execute(
+                "EXPLAIN QUERY PLAN SELECT id FROM sessions WHERE owner = ? AND parent_id IS NULL ORDER BY updated DESC LIMIT 20",
+                ("alice",),
+            )
+        )
+        assert "sessions_owner_updated" in owner_plan
+        assert "USE TEMP B-TREE FOR ORDER BY" not in owner_plan
+
+        global_plan = " ".join(
+            str(row["detail"])
+            for row in store.db.execute(
+                "EXPLAIN QUERY PLAN SELECT id FROM sessions WHERE parent_id IS NULL ORDER BY updated DESC LIMIT 20"
+            )
+        )
+        assert "sessions_parent_updated" in global_plan
+        assert "USE TEMP B-TREE FOR ORDER BY" not in global_plan
+    finally:
+        store.close()

@@ -2,12 +2,11 @@
 // Hugeicons; `steps` may be React nodes (each rendered as given, e.g. an expandable step row);
 // `defaultOpen` and `onOpenChange`.
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { animate, useReducedMotion } from 'motion/react';
+import gsap from 'gsap';
+import { prefersReducedMotion } from '../../lib/motion';
 import { IconCheck, IconChevron } from '../Icons';
 import './ThoughtLine.css';
 
-const EASE_OUT = [0.23, 1, 0.32, 1];
-const EASE_IN_OUT = [0.77, 0, 0.175, 1];
 const GLYPH_DONE = 0.55;
 const EMPTY_STEPS = [];
 
@@ -44,7 +43,7 @@ export default function ThoughtLine({
   className = '',
   style
 }) {
-  const reduce = useReducedMotion();
+  const reduce = prefersReducedMotion();
   const [autoSettled, setAutoSettled] = useState(false);
   const [open, setOpenState] = useState(defaultOpen);
   const setOpen = next => setOpenState(v => {
@@ -85,35 +84,40 @@ export default function ThoughtLine({
     const breathEl = breathRef.current;
     if (!breathEl) return undefined;
     const s = settleDuration / 1000;
+    const half = period / 2;
     const loop = (el, delay) =>
-      animate(el, { opacity: [trough, 1, trough] }, { duration: period, ease: EASE_IN_OUT, repeat: Infinity, delay });
+      gsap.fromTo(el, { opacity: trough }, { opacity: 1, duration: half, ease: 'sine.inOut', repeat: -1, yoyo: true, delay });
     let cancelled = false;
     const running = [];
     if (isWorking) {
       if (depth > 0) {
-        if (sheen) running.push(animate(breathEl, { opacity: 1 }, { duration: 0.2, ease: EASE_OUT }));
+        if (sheen) running.push(gsap.to(breathEl, { opacity: 1, duration: 0.2, ease: 'power3.out' }));
         if (glyphEl) {
-          const lead = animate(glyphEl, { opacity: trough }, { duration: 0.2, ease: EASE_OUT });
-          running.push(lead);
-          lead.then(() => {
-            if (cancelled) return;
-            running.push(loop(glyphEl, 0));
-            if (!sheen) running.push(loop(breathEl, 0.14));
+          const lead = gsap.to(glyphEl, {
+            opacity: trough,
+            duration: 0.2,
+            ease: 'power3.out',
+            onComplete: () => {
+              if (cancelled) return;
+              running.push(loop(glyphEl, 0));
+              if (!sheen) running.push(loop(breathEl, 0.14));
+            },
           });
+          running.push(lead);
         } else if (!sheen) {
           running.push(loop(breathEl, 0.14));
         }
       } else {
-        if (glyphEl) running.push(animate(glyphEl, { opacity: 1 }, { duration: 0.2, ease: EASE_OUT }));
-        running.push(animate(breathEl, { opacity: 1 }, { duration: 0.2, ease: EASE_OUT }));
+        if (glyphEl) running.push(gsap.to(glyphEl, { opacity: 1, duration: 0.2, ease: 'power3.out' }));
+        running.push(gsap.to(breathEl, { opacity: 1, duration: 0.2, ease: 'power3.out' }));
       }
     } else {
-      if (glyphEl) running.push(animate(glyphEl, { opacity: GLYPH_DONE }, { duration: s, ease: EASE_OUT }));
-      running.push(animate(breathEl, { opacity: 1 }, { duration: s, ease: EASE_OUT }));
+      if (glyphEl) running.push(gsap.to(glyphEl, { opacity: GLYPH_DONE, duration: s, ease: 'power3.out' }));
+      running.push(gsap.to(breathEl, { opacity: 1, duration: s, ease: 'power3.out' }));
     }
     return () => {
       cancelled = true;
-      running.forEach(a => a.stop());
+      running.forEach(a => a.kill());
     };
   }, [isWorking, period, depth, trough, settleDuration, glyph, sheen]);
 

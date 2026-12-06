@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 from modules import settings as settings_module
 from modules.llm import ChatClient, LLMError, OllamaClient, Usage
-from modules.llm.routing import FallbackClient, client_for_task, effective_target
+from modules.llm.routing import FallbackClient, client_for_task, effective_target, routing_summary
 from modules.llm.vision import VisionRouter
 
 
@@ -133,20 +133,26 @@ def test_fallback_client_behavior():
 
         cloud = CloudOk()
         fc = FallbackClient(PrimaryFail(), cloud)
-        chunks = [c async for c in fc.stream([], Usage())]
+        usage = Usage()
+        chunks = [c async for c in fc.stream([], usage)]
         assert chunks == ["from-", "cloud"]
         assert cloud.calls == 1
+        assert usage.fallback_from == "local-test"
+        assert usage.fallback_to == "cloud-test"
         await fc.aclose()
         assert fc.primary.closed and cloud.closed
 
         cloud2 = CloudOk()
         fc2 = FallbackClient(PrimaryPartialFail(), cloud2)
+        usage2 = Usage()
         collected = []
         with pytest.raises(LLMError):
-            async for chunk in fc2.stream([], Usage()):
+            async for chunk in fc2.stream([], usage2):
                 collected.append(chunk)
         assert collected == ["partial "]
         assert cloud2.calls == 0
+        assert usage2.fallback_from == ""
+        assert usage2.fallback_to == ""
 
     asyncio.run(scenario())
 
@@ -195,3 +201,29 @@ def test_settings_api_persists_routing_and_resets_task_clients(isolated_env):
     assert res2.status_code == 200
     assert app.llm_clients == {}
     assert isinstance(app.get_task_llm("notes"), ChatClient)
+
+    health = client.get("/api/health").json()
+    assert health["routing"]["chat"] == "cloud"
+    assert health["routing"]["notes"] == "cloud"
+    assert health["routing"]["vision"] == "cloud"
+    assert health["routing"]["fallback_cloud"] is True
+    assert set(health["routing"]["custom"]) == {"chat", "notes", "vision"}
+
+
+def test_routing_summary_reports_targets_without_secrets():
+    summary = routing_summary({
+        "LLM_PROVIDER": "deepseek",
+        "LLM_API_KEY": "sk-secret",
+        "ROUTE_NOTES": "local",
+        "ROUTE_VISION": "cloud",
+        "ROUTE_FALLBACK_CLOUD": "off",
+    })
+    assert summary == {
+        "chat": "cloud",
+        "notes": "local",
+        "quiz": "cloud",
+        "light": "cloud",
+        "vision": "cloud",
+        "fallback_cloud": False,
+        "custom": ["notes", "vision"],
+    }

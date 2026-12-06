@@ -198,6 +198,7 @@
 
   .workspace-rail__nav,
   .workspace-rail__footer { display: contents; }
+  .workspace-rail__search { display: none; }
   .workspace-rail__liquid { display: none; }
   .workspace-rail__nav .workspace-rail__button[aria-current='page'] {
     background: var(--workspace-rail-active);

@@ -51,11 +51,12 @@ from modules.settings import overlay as settings_overlay, vault as settings_vaul
 from modules import cv_compat as cv_io, local_config
 from modules.local_config import SettingsUpdate
 from modules.llm.vision import VisionRouter, answer_client
-from modules.llm.routing import TASK_SETTING, client_for_task, effective_target
+from modules.llm.routing import TASK_SETTING, client_for_task, effective_target, routing_summary
 from modules.llm import probe as llm_probe
 from modules.screentext import DISABLED_MESSAGE, ScreenText, run_screentext
 from modules.screentext.hybrid import ClientOCRService
 from modules.factcheck.api import create_router as create_factcheck_router
+from modules.session_routes import create_router as create_session_router
 from modules.transcript import Transcript, run_transcript
 from modules.antifraud.router import create_router as antifraud_router
 from modules.video_source import ResolveError, ResolvedVideo, Stream, default_registry
@@ -536,9 +537,12 @@ async def health(request: Request, deep: int = 0):
     platforms = [r.platform for r in registry.resolvers]
     if visitors.enabled():
         platforms = [p for p in platforms if p in visitors.platforms()]
-    return {"ok": True, "version": VERSION, "platforms": platforms, "ffmpeg": bool(shutil.which("ffmpeg")),
-            "model": model, "vision": vision_enabled(),
-            "public": visitors.enabled(), **(member_service.status() if visitors.enabled() else {})}
+    payload = {"ok": True, "version": VERSION, "platforms": platforms, "ffmpeg": bool(shutil.which("ffmpeg")),
+               "model": model, "vision": vision_enabled(),
+               "public": visitors.enabled(), **(member_service.status() if visitors.enabled() else {})}
+    if not visitors.enabled():
+        payload["routing"] = routing_summary(all_settings())
+    return payload
 
 
 @app.get("/api/internal/busy")
@@ -1370,7 +1374,7 @@ async def job_related(job_id: str):
         return {"status": "failed", "items": [], "message": exc.message}
     mine_words = locate.words(job.video.title)
     # The comparison picker can select recent standalone sessions and sources of this conversation.
-    history = (await list_sessions())["sessions"]
+    history = store.list(50, owner=visitors.current.get() if visitors.enabled() else None)
     have = {s["video_id"] for s in history if s["kind"] != "images"}
     root_id = store.conversation_id(job_id) or job_id
     if mine(root_id):
@@ -2113,129 +2117,21 @@ async def logout(platform: str, request: Request):
     return await accounts.status(platform)
 
 
-class FolderRequest(BaseModel):
-    name: str = Field(..., min_length=1, max_length=80)
-
-
-class MoveSessionFolderRequest(BaseModel):
-    folder_id: str | None = None
-
-
-def _folder_name(raw: str) -> str:
-    name = raw.strip()
-    if not name or len(name) > 40:
-        raise HTTPException(422, "文件夹名称需为 1-40 个字符")
-    return name
-
-
-def _session_owner() -> tuple[str, str | None]:
-    if visitors.enabled():
-        owner = visitors.current.get()
-        return owner, owner
-    return "", None
-
-
-@app.get("/api/sessions")
-async def list_sessions(limit: int = 50):
-    """Saved sessions, most recently used first, along with custom folders."""
-    owner = visitors.current.get() if visitors.enabled() else None
-    return {"sessions": store.list(limit, owner=owner), "folders": store.list_folders(owner=owner)}
-
-
-@app.get("/api/session-folders")
-async def list_session_folders():
-    """List custom session folders for the current owner."""
-    _, owner_filter = _session_owner()
-    return {"folders": store.list_folders(owner=owner_filter)}
-
-
-@app.post("/api/session-folders")
-async def create_session_folder(body: FolderRequest):
-    """Create a custom folder in the session sidebar."""
-    owner_write, _ = _session_owner()
-    return {"folder": store.create_folder(_folder_name(body.name), owner=owner_write)}
-
-
-@app.patch("/api/session-folders/{folder_id}")
-async def rename_session_folder(folder_id: str, body: FolderRequest):
-    """Rename a custom session folder."""
-    _, owner_filter = _session_owner()
-    folder = store.rename_folder(folder_id, _folder_name(body.name), owner=owner_filter)
-    if folder is None:
-        raise HTTPException(404, "文件夹不存在")
-    return {"folder": folder}
-
-
-@app.delete("/api/session-folders/{folder_id}")
-async def delete_session_folder(folder_id: str):
-    """Delete a custom folder while keeping its sessions uncategorized."""
-    _, owner_filter = _session_owner()
-    if not store.delete_folder(folder_id, owner=owner_filter):
-        raise HTTPException(404, "文件夹不存在")
-    return {"ok": True}
-
-
-@app.patch("/api/sessions/{session_id}/folder")
-async def move_session_folder(session_id: str, body: MoveSessionFolderRequest):
-    """Move a conversation into a custom folder or back to uncategorized."""
-    root_id = store.conversation_id(session_id)
-    if root_id is None:
-        raise HTTPException(404, "会话不存在")
-    if not mine(root_id):
-        raise HTTPException(403, "示例视频不能移动分类")
-    _, owner_filter = _session_owner()
-    folder_id = (body.folder_id or "").strip() or None
-    if folder_id is not None and store.get_folder(folder_id, owner=owner_filter) is None:
-        raise HTTPException(404, "文件夹不存在")
-    if not store.move_session(root_id, folder_id, owner=owner_filter):
-        raise HTTPException(404, "会话不存在")
-    return {"ok": True, "session_id": root_id, "folder_id": folder_id}
-
-
-@app.get("/api/sessions/{session_id}")
-async def get_session(session_id: str):
-    """Everything needed to reopen a session: the job snapshot plus its conversation."""
-    job = get_job(session_id)
-    root_id = store.conversation_id(session_id) or session_id
-    keep = mine(root_id)  # a sample opens clean for everyone but its owner
-    sources = [snapshot(source) for i in [root_id, *store.children(root_id)] if (source := find_job(i))] if keep else []
-    return {**snapshot(job), "session_id": root_id if keep else session_id, "sources": sources,
-            "task": store.get(root_id)["task"] if keep else "",
-            "messages": store.conversation_messages(root_id) if keep else [],
-            "active_runs": agent_runs.active_answers(visitors.owner(), root_id) if keep else [],
-            "sample": session_id in samples()}
-
-
-@app.get("/api/samples")
-async def list_samples():
-    """The sample sessions (finished tutorials anyone may open), in the order SAMPLE_SESSIONS names them."""
-    wanted = samples()
-    found = {s["id"]: s for s in store.list(500, include_attached=True) if s["id"] in wanted}
-    return {"samples": [{k: found[i][k] for k in ("id", "title", "author", "platform", "duration", "kind", "frames_ok", "cover_index")}
-                        for i in wanted if i in found]}
-
+app.include_router(create_session_router(
+    get_store=lambda: store,
+    get_jobs=lambda: jobs,
+    get_data_dir=lambda: DATA_DIR,
+    get_job=lambda session_id: get_job(session_id),
+    find_job=lambda session_id: find_job(session_id),
+    snapshot=lambda job: snapshot(job),
+    is_mine=lambda session_id: mine(session_id),
+    is_busy=lambda job: busy(job),
+    get_samples=lambda: samples(),
+    get_agent_runs=lambda: agent_runs,
+    get_chapter_service=lambda: chapter_service,
+    get_media_retrying=lambda: media_retrying,
+    get_answering_sessions=lambda: answering_sessions,
+    source_prefix=SOURCE,
+))
 
 app.include_router(create_export_router(store=store, get_job=get_job, data_dir=DATA_DIR, can_read_history=mine))
-
-
-@app.delete("/api/sessions/{session_id}")
-async def delete_session(session_id: str):
-    job = find_job(session_id)
-    if job is None:
-        raise HTTPException(404, "会话不存在")
-    if not mine(session_id):
-        raise HTTPException(403, "示例视频不能删除")
-    if store.conversation_id(session_id) != session_id:
-        raise HTTPException(409, "这是会话中的视频，请从会话管理")
-    source_ids = [session_id, *store.children(session_id)]
-    if (any(i in media_retrying or busy(get_job(i)) for i in source_ids)
-            or any(i in source_ids for i in answering_sessions.values())):
-        raise HTTPException(409, "仍在抓取或回答中，请稍后再删除")
-    store.delete(session_id)
-    for source_id in source_ids:
-        chapter_service.remove(source_id)
-        jobs.pop(source_id, None)
-        archive.remove_job(DATA_DIR / source_id, f"{SOURCE}.*")
-        archive.remove_job(DATA_DIR / source_id, "clips/*")  # cut GIFs / MP4s kept in the bucket
-        shutil.rmtree(DATA_DIR / source_id, ignore_errors=True)
-    return {"ok": True}
