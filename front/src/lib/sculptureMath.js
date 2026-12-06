@@ -10,9 +10,8 @@ export const SHEET = { width: 3.2, height: 6.8, thickness: 0.065 }
 export const SCULPTURE_VIEW = { x: 0.14, y: -0.12, z: -0.06 }
 const ROCK_SPEED = { x: 0.07, y: 0.09, z: 0.04 }
 const ROCK_AMOUNT = { x: 0.12, y: 0.18, z: 0.045 }
-export const TWIST_SPEED = 0 // rad/s (keep slats aligned to ribbon twist rather than spinning independently)
-export const BREATH = { amplitude: 0.42, period: 5.2 }
-export const WAVE_SPEED = 0.22 // cycles/s gliding strictly in order along curve parameter u
+export const TWIST_SPEED = 0.15 // rad/s
+export const BREATH = { amplitude: 0.22, period: 8 }
 
 const CONTROL_POINTS = 24
 const LOBE_X = 11.2
@@ -41,39 +40,23 @@ export function buildCurve() {
 
 // Twist of a cross-section. Integer turn count keeps it continuous across the loop seam,
 // so slat normals never flip abruptly.
-export function twistAngle(u, _time = 0) {
-  return TAU * u + 0.28 * Math.sin(TAU * 2 * u)
+export function twistAngle(u, time) {
+  return TAU * u + TWIST_SPEED * time + 0.55 * Math.sin(TAU * 2 * u - TWIST_SPEED * 2 * time)
 }
 
-export function globalBreath(time) {
-  const phase = (TAU * time) / BREATH.period
-  return 0.8 * Math.sin(phase) + 0.2 * Math.sin(2 * phase - 0.45)
-}
-
-// Strictly curve-ordered travelling ripple wave (two symmetric smooth crests gliding along u).
-export function curveWave(u, time) {
-  const phase = TAU * (u - time * WAVE_SPEED)
-  const primary = Math.pow(0.5 + 0.5 * Math.cos(phase), 6)
-  const secondary = 0.58 * Math.pow(0.5 + 0.5 * Math.cos(phase + Math.PI), 8)
-  return Math.min(1, primary + secondary)
-}
-
-// Keep a substantial cross-section while letting a smooth ordered breath wave glide along u.
+// Keep a substantial cross-section even at the narrowest point of the wave.
 export function bandScale(u, time) {
-  return 0.95 + 0.08 * globalBreath(time) + 0.14 * curveWave(u, time)
+  return 0.96 + 0.14 * Math.sin(TAU * 2 * u + 0.6 + 0.12 * time)
 }
 
 export function breathOffset(u, time) {
-  return BREATH.amplitude * Math.sin(TAU * (u - time * WAVE_SPEED))
+  return BREATH.amplitude * Math.sin((TAU * time) / BREATH.period + TAU * 2 * u)
 }
 
-// Smooth sequential swell along the curve.
+// A travelling wave where slats fan out of the band and scatter, then fold back in.
 export function fanAmount(u, time) {
-  return Math.pow(0.5 + 0.5 * Math.cos(TAU * (u - time * WAVE_SPEED) - 0.35), 4)
-}
-
-export function frameHop(sheet, time) {
-  return curveWave(sheet.u, time)
+  const s = Math.sin(TAU * u - 0.11 * time)
+  return s > 0 ? s ** 8 : 0
 }
 
 // Precompute positions + rotation-minimizing frames (three's computeFrenetFrames does
@@ -137,26 +120,21 @@ export function composeSheetMatrix(sheet, time, animated, out, spread = 0, shape
   _p.copy(sheet.position)
 
   if (animated) {
-    const breath = globalBreath(time)
-    _p.multiplyScalar(1 + 0.036 * breath)
     _p.addScaledVector(sheet.normal, breathOffset(u, time))
-    const wave = curveWave(u, time)
-    if (wave > 0.001) {
-      // Uniform sequential domino nod gliding forward along the curve.
-      const phi = 0.2 * wave
+    const fan = fanAmount(u, time)
+    if (fan > 0.001) {
+      // rotate the slat about its across-band axis and push it out of the band
+      const phi = fan * (0.32 + 0.12 * sheet.jitter)
       const cp = Math.cos(phi)
       const sp = Math.sin(phi)
       _tmp.copy(_t)
       _t.multiplyScalar(cp).addScaledVector(_e, sp)
       _e.multiplyScalar(cp).addScaledVector(_tmp, -sp)
-      _p.addScaledVector(_e, 0.95 * wave)
-      _p.addScaledVector(sheet.normal, 0.45 * wave)
+      _p.addScaledVector(_e, fan * (0.4 + 0.35 * sheet.jitter))
+      _p.addScaledVector(_a, fan * (sheet.jitter - 0.5) * 0.5)
     }
-    _a.multiplyScalar(bandScale(u, time))
-    _e.multiplyScalar(1 + 0.22 * wave)
-  } else {
-    _a.multiplyScalar(1)
   }
+  _a.multiplyScalar(animated ? bandScale(u, time) : 1)
   out.makeBasis(_e, _a, _t)
   out.setPosition(_p)
   return scatterMatrix(sheet, time, animated, out, spread, wordIndex)
