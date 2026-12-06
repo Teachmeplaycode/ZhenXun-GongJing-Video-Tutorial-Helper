@@ -4,6 +4,7 @@ import StreamingText from './StreamingText'
 import StepGroup, { SkillBlock } from './StepGroup'
 import { Replay, ViewFrames } from './StepDetail'
 import Glyph from './Glyph'
+import MathText from './MathText'
 import { IconArrowRight, IconBook, IconCheck, IconCopy, IconRefresh } from './Icons'
 import { fmtElapsed, fmtTime, frameNo } from '../lib/format'
 import { host, isVisibleStep, stepKind } from '../lib/steps'
@@ -103,10 +104,10 @@ function VideoQuiz({ quiz, onOpen }) {
   }
   return (
     <section className="video-quiz" aria-label="视频练习题">
-      <header className="video-quiz__head"><IconBook size={18} /><strong>{quiz.title}</strong><span>{quiz.count} 道题</span></header>
+      <header className="video-quiz__head"><IconBook size={18} /><strong><MathText text={quiz.title} /></strong><span>{quiz.count} 道题</span></header>
       {quiz.preview.length ? (
         <ol className="video-quiz__preview" aria-label="题目预览">
-          {quiz.preview.map((stem, i) => <li key={i}>{stem}</li>)}
+          {quiz.preview.map((stem, i) => <li key={i}><MathText text={stem} /></li>)}
         </ol>
       ) : null}
       {onOpen ? <button className="btn btn--dark" type="button" disabled={opening} onClick={open}>
@@ -212,7 +213,7 @@ export default function MessageBubble({ message, onStop, onTime = null, duration
           ) : null}
           {message.text ? <div className={command ? 'message-command__input' : undefined}>
             {command ? <span className="message-command__input-label">补充问题</span> : null}
-            <div className="bubble__text">{message.text}</div>
+            <div className="bubble__text"><MathText text={message.text} /></div>
           </div> : null}
           {message.options && (message.options.web === false || message.options.papers === false) ? (
             <div className="bubble__options mono-sm">

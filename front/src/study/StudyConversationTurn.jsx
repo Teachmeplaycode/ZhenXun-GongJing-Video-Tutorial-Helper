@@ -80,7 +80,7 @@ export default function StudyConversationTurn({ turn, busy, progress, onOpenBank
   return (
     <article className="study-chat__turn">
       <div className="study-chat__user">
-        <p>{turn.message}</p>
+        <p><MathText text={turn.message} /></p>
         {turn.label ? <small><IconLink size={13} />{turn.label}</small> : null}
       </div>
       {bankId || steps.length > 0 || observations.length > 0 || summary || progress || error || stopped ? (
