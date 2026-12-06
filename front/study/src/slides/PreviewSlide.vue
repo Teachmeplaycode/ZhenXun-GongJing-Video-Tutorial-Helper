@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { ArrowLeft, ArrowRight, CheckCircle2, Loader2, Network, Save, SlidersHorizontal, Sparkles } from 'lucide-vue-next'
 import ImportOrganizationStatus from '../components/ImportOrganizationStatus.vue'
 import OcrPageInspector from '../components/OcrPageInspector.vue'
@@ -25,6 +25,8 @@ const selectedSourceSection = ref('')
 const formulaReport = ref<{ checked: number; formulaFields: number; issues: FormulaIssue[] } | null>(null)
 const aiExplainingId = ref('')
 const aiActionNote = ref('')
+const jumpTrackRef = ref<HTMLElement | null>(null)
+const jumpInput = ref('')
 
 function checkFormulas() {
   formulaReport.value = validateQuestionBankFormulas(questions.value)
@@ -119,6 +121,12 @@ const visibleQuestions = computed(() => {
   if (!section || !sourceSections.value.some(({ label }) => label === section)) return questionsByStatus.value
   return questionsByStatus.value.filter((question) => sectionForQuestion(question) === section)
 })
+const selectedVisibleIndex = computed(() => visibleQuestions.value.findIndex((q) => q.id === selectedQuestionId.value))
+const currentPositionLabel = computed(() => {
+  if (!visibleQuestions.value.length) return '00 / 00'
+  const idx = selectedVisibleIndex.value >= 0 ? selectedVisibleIndex.value : 0
+  return `${String(idx + 1).padStart(2, '0')} / ${String(visibleQuestions.value.length).padStart(2, '0')}`
+})
 
 const isBackfillingAnswers = computed(() => Boolean(store.currentSet?.id && store.answerBackfillBankId === store.currentSet.id))
 
@@ -178,6 +186,33 @@ function selectQuestion(question: ParsedQuestion | string, scroll = false) {
     document.getElementById(`preview-q-${item.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   }
 }
+
+function stepVisible(delta: number) {
+  if (!visibleQuestions.value.length) return
+  const base = selectedVisibleIndex.value >= 0 ? selectedVisibleIndex.value : 0
+  const nextIdx = Math.min(visibleQuestions.value.length - 1, Math.max(0, base + delta))
+  const target = visibleQuestions.value[nextIdx]
+  if (target) selectQuestion(target, true)
+}
+
+function jumpToNumber() {
+  const targetNum = Number(jumpInput.value)
+  if (!Number.isInteger(targetNum) || targetNum < 1) return
+  const byDisplayIndex = visibleQuestions.value.find((q) => questionIndex(q) + 1 === targetNum)
+  const target = byDisplayIndex ?? visibleQuestions.value[Math.min(visibleQuestions.value.length, targetNum) - 1]
+  if (target) {
+    selectQuestion(target, true)
+    jumpInput.value = ''
+  }
+}
+
+watch(selectedQuestionId, async (id) => {
+  if (!id) return
+  await nextTick()
+  const track = jumpTrackRef.value
+  const activeBtn = track?.querySelector<HTMLElement>(`[data-jump-id="${CSS.escape(id)}"]`)
+  activeBtn?.scrollIntoView({ behavior: 'smooth', inline: 'nearest', block: 'nearest' })
+})
 
 function selectPage(pageNumber: number) {
   selectedPageNumber.value = pageNumber
@@ -318,15 +353,36 @@ const missingTypeOptions = [{ value: 'short', label: '简答题' }, { value: 'bl
     </div>
 
     <div v-if="visibleQuestions.length > 3" class="question-jump-bar" role="navigation" aria-label="快速跳转题目">
-      <span class="question-jump-bar__label">快速跳转</span>
-      <button
-        v-for="question in visibleQuestions"
-        :key="question.id"
-        type="button"
-        class="question-jump-bar__item"
-        :class="{ active: selectedQuestionId === question.id }"
-        @click="selectQuestion(question, true)"
-      >{{ String(questionIndex(question) + 1).padStart(2, '0') }}</button>
+      <div class="question-jump-bar__meta">
+        <span class="question-jump-bar__label">快速跳转</span>
+        <span class="question-jump-bar__counter">{{ currentPositionLabel }}</span>
+      </div>
+      <div ref="jumpTrackRef" class="question-jump-bar__track">
+        <button
+          v-for="question in visibleQuestions"
+          :key="question.id"
+          type="button"
+          class="question-jump-bar__item"
+          :class="{ active: selectedQuestionId === question.id }"
+          :data-jump-id="question.id"
+          @click="selectQuestion(question, true)"
+        >{{ String(questionIndex(question) + 1).padStart(2, '0') }}</button>
+      </div>
+      <div class="question-jump-bar__controls">
+        <button type="button" class="question-jump-bar__step" aria-label="上一题" :disabled="selectedVisibleIndex <= 0" @click="stepVisible(-1)">‹</button>
+        <button type="button" class="question-jump-bar__step" aria-label="下一题" :disabled="selectedVisibleIndex >= visibleQuestions.length - 1" @click="stepVisible(1)">›</button>
+        <form v-if="visibleQuestions.length > 10" class="question-jump-bar__direct" @submit.prevent="jumpToNumber">
+          <input
+            v-model="jumpInput"
+            type="number"
+            inputmode="numeric"
+            :min="1"
+            :max="questions.length"
+            placeholder="题号"
+            aria-label="输入题号跳转"
+          />
+        </form>
+      </div>
     </div>
 
     <div class="bank-body">
@@ -444,33 +500,64 @@ const missingTypeOptions = [{ value: 'short', label: '简答题' }, { value: 'bl
 }
 
 .question-jump-bar {
-  display: flex;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
+  gap: 10px;
   margin: -4px 0 14px;
-  padding: 8px 12px;
+  padding: 6px 10px;
   border-radius: 10px;
   border: 1px solid var(--line);
   background: var(--soft, rgba(24, 24, 27, 0.02));
 }
 
+.question-jump-bar__meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
 .question-jump-bar__label {
   font-size: 12px;
   color: var(--muted);
-  margin-right: 4px;
+}
+
+.question-jump-bar__counter {
+  font-size: 12px;
+  font-family: var(--mono, monospace);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+.question-jump-bar__track {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 4px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding: 1px 2px;
+}
+
+.question-jump-bar__track::-webkit-scrollbar {
+  display: none;
 }
 
 .question-jump-bar__item {
-  min-width: 30px;
+  flex-shrink: 0;
+  min-width: 28px;
   height: 26px;
-  padding: 0 7px;
-  border-radius: 999px;
+  padding: 0 6px;
+  border-radius: 6px;
   border: 1px solid var(--line);
   background: var(--panel-solid, #fff);
   color: var(--ink);
   font-size: 12px;
   font-family: var(--mono, monospace);
+  font-variant-numeric: tabular-nums;
   cursor: pointer;
 }
 
@@ -478,5 +565,50 @@ const missingTypeOptions = [{ value: 'short', label: '简答题' }, { value: 'bl
   background: var(--ink);
   color: var(--paper);
   border-color: var(--ink);
+}
+
+.question-jump-bar__controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.question-jump-bar__step {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--panel-solid, #fff);
+  color: var(--ink);
+  font-size: 14px;
+  line-height: 1;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.question-jump-bar__step:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.question-jump-bar__direct input {
+  width: 52px;
+  height: 26px;
+  padding: 0 6px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--panel-solid, #fff);
+  color: var(--ink);
+  font-size: 12px;
+  font-family: var(--mono, monospace);
+  text-align: center;
+  appearance: textfield;
+}
+
+.question-jump-bar__direct input::-webkit-inner-spin-button {
+  appearance: none;
 }
 </style>

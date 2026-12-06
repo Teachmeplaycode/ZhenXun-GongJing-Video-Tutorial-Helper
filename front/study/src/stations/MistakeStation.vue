@@ -18,7 +18,9 @@ const store = useReviewStore()
 const status = ref<StatusFilter>('open')
 const reason = ref<MistakeReason | 'none' | ''>('')
 const type = ref<QuestionType | ''>('')
+const KNOWLEDGE_PREVIEW_LIMIT = 6
 const knowledge = ref('')
+const showAllKnowledge = ref(false)
 const notes = ref<Record<string, string>>({})
 let noteTimers: Record<string, ReturnType<typeof setTimeout>> = {}
 
@@ -52,6 +54,15 @@ const typeCounts = computed(() => countBy((_, question) => question.type))
 const knowledgeCounts = computed(() => countBy((_, question) => question.knowledgeIds ?? []))
 const knowledgeOptions = computed(() => store.knowledgePoints.filter((point) => knowledgeCounts.value.has(point.id))
   .sort((a, b) => (knowledgeCounts.value.get(b.id) ?? 0) - (knowledgeCounts.value.get(a.id) ?? 0)))
+const visibleKnowledgeOptions = computed(() => {
+  if (showAllKnowledge.value || knowledgeOptions.value.length <= KNOWLEDGE_PREVIEW_LIMIT) {
+    return knowledgeOptions.value
+  }
+  const head = knowledgeOptions.value.slice(0, KNOWLEDGE_PREVIEW_LIMIT)
+  if (!knowledge.value || head.some((item) => item.id === knowledge.value)) return head
+  const selected = knowledgeOptions.value.find((item) => item.id === knowledge.value)
+  return selected ? [...head.slice(0, KNOWLEDGE_PREVIEW_LIMIT - 1), selected] : head
+})
 const reasonBars = computed(() => {
   const rows = [...MISTAKE_REASONS.map((item) => ({ id: item.id as string, label: item.label })), { id: 'none', label: '还没标注' }]
     .map((row) => ({ ...row, count: reasonCounts.value.get(row.id as MistakeReason) ?? 0 }))
@@ -161,20 +172,27 @@ function resetFilters() {
 
         <div v-if="typeOptions.length > 1" class="filter-block">
           <p class="section-label">题型</p>
-          <div class="chips">
-            <button v-for="option in typeOptions" :key="option.value" type="button" class="chip" :aria-pressed="type === option.value" @click="type = type === option.value ? '' : option.value">
-              {{ option.label }}<span class="chip-count">{{ option.count }}</span>
+          <div class="filter-grid">
+            <button v-for="option in typeOptions" :key="option.value" type="button" class="filter-tile" :aria-pressed="type === option.value" @click="type = type === option.value ? '' : option.value">
+              <span class="filter-tile__label">{{ option.label }}</span>
+              <span class="filter-tile__count">{{ option.count }}</span>
             </button>
           </div>
         </div>
 
         <div v-if="knowledgeOptions.length" class="filter-block">
           <p class="section-label">知识点</p>
-          <div class="chips">
-            <button v-for="point in knowledgeOptions" :key="point.id" type="button" class="chip" :aria-pressed="knowledge === point.id" @click="knowledge = knowledge === point.id ? '' : point.id">
-              {{ point.title }}<span class="chip-count">{{ knowledgeCounts.get(point.id) }}</span>
-            </button>
-          </div>
+          <ul class="filter-list">
+            <li v-for="point in visibleKnowledgeOptions" :key="point.id">
+              <button type="button" class="filter-list__item" :aria-pressed="knowledge === point.id" :title="point.title" @click="knowledge = knowledge === point.id ? '' : point.id">
+                <span class="filter-list__label">{{ point.title }}</span>
+                <span class="filter-list__count">{{ knowledgeCounts.get(point.id) }}</span>
+              </button>
+            </li>
+          </ul>
+          <button v-if="knowledgeOptions.length > KNOWLEDGE_PREVIEW_LIMIT" type="button" class="filter-list__more" @click="showAllKnowledge = !showAllKnowledge">
+            {{ showAllKnowledge ? '收起部分知识点' : `展开其余 ${knowledgeOptions.length - visibleKnowledgeOptions.length} 项` }}
+          </button>
         </div>
 
         <button v-if="reason || type || knowledge" type="button" class="btn-ghost" @click="resetFilters"><RotateCcw :size="14" /> 清除筛选</button>

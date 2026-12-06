@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { ArrowLeft, BookOpen, BrainCircuit, ChevronDown, ChevronRight, Download, Network, Swords } from 'lucide-vue-next'
 import MathText from '../components/MathText.vue'
 import QuestionFigures from '../components/QuestionFigures.vue'
@@ -20,6 +20,7 @@ interface TutorialSection {
 
 const store = useReviewStore()
 const expandedAnswers = ref(new Set<string>())
+const activeSectionId = ref('')
 
 const sections = computed<TutorialSection[]>(() => {
   const set = store.currentSet
@@ -101,6 +102,21 @@ function scrollTop() {
   window.scrollTo({ top: 0, behavior: 'smooth' })
 }
 
+watch(sections, (list) => {
+  if (!list.length) {
+    activeSectionId.value = ''
+    return
+  }
+  if (!list.some((item) => item.id === activeSectionId.value)) {
+    activeSectionId.value = list[0].id
+  }
+}, { immediate: true })
+
+function jumpToSection(id: string) {
+  activeSectionId.value = id
+  document.getElementById(`tutorial-sec-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+}
+
 function exportMarkdown() {
   const set = store.currentSet
   if (!set) return
@@ -170,15 +186,48 @@ function exportMarkdown() {
       </div>
     </header>
 
-    <nav v-if="sections.length > 1" class="tutorial-toc card" aria-label="教程目录">
-      <span class="tutorial-toc__label">目录</span>
-      <a v-for="(section, idx) in sections" :key="section.id" :href="`#tutorial-sec-${section.id}`">
-        <span>{{ String(idx + 1).padStart(2, '0') }}</span>
-        <MathText :text="section.title" :infer="false" />
-      </a>
-    </nav>
+    <div v-if="sections.length" class="tutorial-body" :class="{ 'tutorial-body--with-toc': sections.length > 1 }">
+      <aside v-if="sections.length > 1" class="tutorial-toc" aria-label="教程目录">
+        <div class="tutorial-toc__head">
+          <span>目录</span>
+          <span>{{ sections.length }} 节</span>
+        </div>
+        <ol class="tutorial-toc__list">
+          <li v-for="(section, idx) in sections" :key="section.id">
+            <button
+              type="button"
+              class="tutorial-toc__link"
+              :class="{ active: activeSectionId === section.id }"
+              :title="section.title"
+              @click="jumpToSection(section.id)"
+            >
+              <span class="tutorial-toc__idx">{{ String(idx + 1).padStart(2, '0') }}</span>
+              <span class="tutorial-toc__title"><MathText :text="section.title" :infer="false" /></span>
+            </button>
+          </li>
+        </ol>
+      </aside>
 
-    <div v-if="sections.length" class="tutorial-sections">
+      <div class="tutorial-main">
+        <details v-if="sections.length > 1" class="tutorial-toc-mobile card">
+          <summary>目录 · 共 {{ sections.length }} 节</summary>
+          <ol class="tutorial-toc-mobile__list">
+            <li v-for="(section, idx) in sections" :key="section.id">
+              <button
+                type="button"
+                class="tutorial-toc__link"
+                :class="{ active: activeSectionId === section.id }"
+                :title="section.title"
+                @click="jumpToSection(section.id)"
+              >
+                <span class="tutorial-toc__idx">{{ String(idx + 1).padStart(2, '0') }}</span>
+                <span class="tutorial-toc__title"><MathText :text="section.title" :infer="false" /></span>
+              </button>
+            </li>
+          </ol>
+        </details>
+
+        <div class="tutorial-sections">
       <article v-for="(section, idx) in sections" :id="`tutorial-sec-${section.id}`" :key="section.id" class="tutorial-section card">
         <header class="tutorial-section__head">
           <div>
@@ -241,6 +290,8 @@ function exportMarkdown() {
           </button>
         </footer>
       </article>
+        </div>
+      </div>
     </div>
 
     <div v-else class="empty-panel card">
@@ -256,10 +307,138 @@ function exportMarkdown() {
 
 <style scoped>
 .tutorial-page {
-  max-width: 960px;
+  max-width: 1120px;
   margin: 0 auto;
   display: grid;
   gap: 18px;
+}
+
+.tutorial-body--with-toc {
+  display: grid;
+  grid-template-columns: 224px minmax(0, 1fr);
+  align-items: start;
+  gap: 22px;
+}
+
+.tutorial-main {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+
+.tutorial-toc {
+  position: sticky;
+  top: calc(var(--header-height, 64px) + 16px);
+  max-height: calc(100vh - 110px);
+  overflow-y: auto;
+  padding: 12px 10px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--panel-solid, #fff);
+}
+
+.tutorial-toc__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 8px 8px;
+  margin-bottom: 6px;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.tutorial-toc__list,
+.tutorial-toc-mobile__list {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.tutorial-toc__link {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr);
+  align-items: baseline;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-left: 2px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.tutorial-toc__link:hover {
+  background: var(--soft);
+  color: var(--ink);
+}
+
+.tutorial-toc__link.active {
+  background: var(--soft);
+  color: var(--ink);
+  font-weight: 500;
+  border-left-color: var(--ink);
+}
+
+.tutorial-toc__idx {
+  font-size: 11px;
+  font-family: var(--mono, monospace);
+  font-variant-numeric: tabular-nums;
+  opacity: 0.7;
+}
+
+.tutorial-toc__title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tutorial-toc-mobile {
+  display: none;
+}
+
+.tutorial-toc-mobile summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.tutorial-toc-mobile__list {
+  margin-top: 8px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+}
+
+@media (max-width: 900px) {
+  .tutorial-body--with-toc {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .tutorial-toc {
+    display: none;
+  }
+
+  .tutorial-toc-mobile {
+    display: block;
+    padding: 10px 14px;
+  }
+}
+
+.tutorial-section {
+  scroll-margin-top: 84px;
+  padding: 22px 24px;
+  display: grid;
+  gap: 14px;
 }
 
 .tutorial-head-icon {
@@ -284,51 +463,9 @@ function exportMarkdown() {
   bottom: 16px;
 }
 
-.tutorial-toc {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 14px;
-  padding: 12px 16px;
-}
-
-.tutorial-toc__label {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--muted);
-}
-
-.tutorial-toc a {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 6px;
-  color: var(--ink);
-  text-decoration: none;
-  font-size: 14px;
-  padding: 3px 8px;
-  border-radius: 999px;
-  border: 1px solid var(--line);
-}
-
-.tutorial-toc a:hover {
-  background: var(--soft);
-}
-
-.tutorial-toc a > span:first-child {
-  font-size: 11px;
-  color: var(--muted);
-  font-family: var(--mono, monospace);
-}
-
 .tutorial-sections {
   display: grid;
   gap: 18px;
-}
-
-.tutorial-section {
-  padding: 22px 24px;
-  display: grid;
-  gap: 14px;
 }
 
 .tutorial-section__head {

@@ -1,7 +1,17 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import * as THREE from 'three'
-import { BREATH, composeSheetMatrix, fanAmount, frameHop, globalBreath, sampleSheets } from '../src/lib/sculptureMath.js'
+import {
+  BREATH,
+  WAVE_SPEED,
+  composeSheetMatrix,
+  curveWave,
+  fanAmount,
+  frameHop,
+  globalBreath,
+  sampleSheets,
+  twistAngle,
+} from '../src/lib/sculptureMath.js'
 
 test('globalBreath oscillates across a cycle with bounded amplitude', () => {
   const samples = [0, 0.25, 0.5, 0.75].map((fraction) => globalBreath(fraction * BREATH.period))
@@ -12,14 +22,23 @@ test('globalBreath oscillates across a cycle with bounded amplitude', () => {
   }
 })
 
-test('frameHop stays in [0, 1] and gives adjacent sheets distinct hopping impulses', () => {
-  const sheets = sampleSheets(48)
-  const hops = sheets.map((sheet) => frameHop(sheet, 2.7))
-  for (const hop of hops) {
-    assert.ok(Number.isFinite(hop) && hop >= 0 && hop <= 1, `hop out of bounds: ${hop}`)
+test('twistAngle does not spin slats chaotically over time', () => {
+  for (const u of [0, 0.17, 0.43, 0.89]) {
+    assert.equal(twistAngle(u, 0), twistAngle(u, 4.2))
   }
-  assert.ok(Math.max(...hops) > 0.2, 'expected active hop impulse on some sheets')
-  assert.ok(Math.min(...hops) < 0.05, 'expected non-uniform resting sheets')
+})
+
+test('curveWave / frameHop is smooth and glides sequentially along the curve', () => {
+  const sheets = sampleSheets(120)
+  const waves = sheets.map((sheet) => frameHop(sheet, 1.4))
+  for (let i = 0; i < waves.length; i += 1) {
+    const val = waves[i]
+    assert.ok(Number.isFinite(val) && val >= 0 && val <= 1, `wave out of bounds: ${val}`)
+    const next = waves[(i + 1) % waves.length]
+    assert.ok(Math.abs(val - next) < 0.15, `adjacent curve sheets jumped abruptly: ${val} -> ${next}`)
+  }
+  assert.ok(curveWave(0, 0) > 0.99, 'primary crest starts cleanly at u=0 for t=0')
+  assert.ok(curveWave(0.25, 0.25 / WAVE_SPEED) > 0.99, 'crest advances strictly with u = t * WAVE_SPEED')
   assert.ok(fanAmount(0.125, 0) >= 0)
 })
 
@@ -40,5 +59,5 @@ test('composeSheetMatrix produces finite matrices and visible animated displacem
     animPos.setFromMatrixPosition(animMat)
     maxDelta = Math.max(maxDelta, staticPos.distanceTo(animPos))
   }
-  assert.ok(maxDelta > 0.6, `expected distinct breathing/hop displacement, got ${maxDelta}`)
+  assert.ok(maxDelta > 0.6, `expected distinct breathing/wave displacement, got ${maxDelta}`)
 })
