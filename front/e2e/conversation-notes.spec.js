@@ -88,7 +88,7 @@ test('selected conversations create a reviewable revision while the original not
   await expect(page.locator('.preview-dialog')).toHaveCount(0)
   await expect(page.locator('.notes-tab__title')).toHaveText('镜头与转场分析')
   expect(getState().board.blocks[0].text).toBe('手动批注保持原样')
-  await page.locator('.notes-history summary').click()
+  await page.locator('.notes-history:not(.notes-qa-fold) summary').click()
   await page.getByRole('button', { name: '恢复', exact: true }).click()
   await expect(page.locator('.notes-tab__title')).toHaveText('我整理过的笔记')
   expect(requests.find((r) => r.path.endsWith('/restore')).body).toEqual({ base_revision: 'applied2' })
@@ -144,6 +144,7 @@ test('an old editor stops autosaving after a revision conflict', async ({ page }
     return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ status: 'done', note: lectureNote(), revision: 'base1', board: { blocks: [{ id: 'sec-s1', type: 'section', title: '分镜', points: ['原内容'], x: 0, y: 0, w: 500 }], viewport: { x: 40, y: 40, zoom: 1 } } }) })
   })
   await page.goto('/#/notes/job1')
+  await page.getByRole('tab', { name: '自由画布', exact: true }).click()
   await expect(page.locator('[data-block="sec-s1"]')).toBeVisible()
   conflict = true
   await page.locator('[data-block="sec-s1"]').dblclick()

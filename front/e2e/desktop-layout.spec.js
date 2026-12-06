@@ -61,8 +61,9 @@ test('desktop switches an existing conversation without a page wipe', async ({ p
 test('desktop sidebar opens settings over the conversation and starts a fresh composer', async ({ page }) => {
   const mock = await openDesktopConversation(page)
   const sidebar = page.getByRole('complementary', { name: '会话侧栏' })
-  const settingsButton = sidebar.getByRole('button', { name: '设置', exact: true })
+  const settingsButton = page.locator('.workspace-rail__settings')
   await settingsButton.click()
+  await page.getByRole('menu', { name: '设置菜单' }).getByRole('menuitem', { name: '设置', exact: true }).click()
   await expect(page).toHaveURL(/#\/settings\/model$/)
   await expect(page.getByRole('dialog', { name: '设置', exact: true })).toBeVisible()
   await expect(page.locator('#desktop-conversations')).toBeVisible()

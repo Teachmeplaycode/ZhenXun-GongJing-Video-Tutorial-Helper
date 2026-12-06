@@ -733,13 +733,17 @@ test('Recall keeps Word source sections and automatically suggests an answer wit
   })
 
   const categories = embed.getByRole('group', { name: '按原文题型筛选' })
+  const cards = embed.locator('article')
   const titleInputs = embed.getByRole('textbox', { name: '题干', exact: true })
   await expect(categories.getByRole('button')).toHaveText(['全部题型', '选择题 1', '填空题 1', '简答题 1', '应用题 1'])
-  await expect(titleInputs).toHaveCount(4)
-  expect(await titleInputs.evaluateAll((inputs) => inputs.map((input) => input.value))).toEqual([choice, blank, short, application])
+  await expect(cards).toHaveCount(4)
+  await expect(titleInputs).toHaveCount(3)
+  expect(await titleInputs.evaluateAll((inputs) => inputs.map((input) => input.value))).toEqual([choice, blank, short])
+  await expect(cards.nth(3)).toContainText(application)
 
   await categories.getByRole('button', { name: '应用题 1', exact: true }).click()
-  await expect(titleInputs).toHaveValue(application)
+  await expect(cards).toHaveCount(1)
+  await expect(cards.first()).toContainText(application)
   await expect(embed.getByRole('combobox', { name: '题型', exact: true })).toHaveText('计算题')
 
   await categories.getByRole('button', { name: '填空题 1', exact: true }).click()

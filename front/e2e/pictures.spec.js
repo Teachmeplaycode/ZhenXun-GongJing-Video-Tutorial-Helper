@@ -79,7 +79,7 @@ test('pictures: pick a picture as an attachment; 第 n 张 in an answer shows th
   await expect(page.getByRole('tab', { name: '图文' })).toHaveAttribute('aria-selected', 'true')
   await page.getByRole('button', { name: '下一张' }).click()
   await page.getByRole('button', { name: '选第 2 张作附件' }).click()
-  await expect(page.locator('.composer__scope')).toContainText('已选 1 张')
+  await expect(page.locator('.composer__attach')).toContainText('第 2 张')
   await page.locator('.composer__input').fill('这张写了什么')
   await page.locator('.composer__input').press('Enter')
   await expect.poll(() => mock.runsSent()[0]?.scope).toEqual({ type: 'frames', frames: [1] })

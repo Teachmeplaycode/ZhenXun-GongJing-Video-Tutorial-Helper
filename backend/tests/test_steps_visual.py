@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 
 from modules import step_marks, steps, steps_pipeline, steps_review
 from modules.screentext import ScreenText
+from modules.store import SessionStore
 from modules.transcript import Transcript
 from tests.test_replay import job_for
 
@@ -95,13 +96,20 @@ def test_retry_automatic_steps_replaces_legacy_empty_result_with_frame_cards(tmp
 
     monkeypatch.setattr(app, "all_settings", lambda: {"VISION_MODE": "same"})
     monkeypatch.setattr(app, "get_llm", lambda: Model())
-    with TestClient(app.app) as client:
-        first = client.post(f"/api/link-jobs/{job.id}/steps/auto")
-        assert first.status_code == 200
-        deadline = time.monotonic() + 5
-        while (state := client.get(f"/api/link-jobs/{job.id}/steps/auto").json())["run"]["stage"] not in (
-                "done", "failed") and time.monotonic() < deadline:
-            time.sleep(0.03)
+    test_store = SessionStore(tmp_path / "sessions.sqlite3")
+    monkeypatch.setattr(app, "store", test_store)
+    monkeypatch.setattr(app, "DATA_ROOT", tmp_path)
+    monkeypatch.setattr(app, "DATA_DIR", tmp_path / "jobs")
+    try:
+        with TestClient(app.app) as client:
+            first = client.post(f"/api/link-jobs/{job.id}/steps/auto")
+            assert first.status_code == 200
+            deadline = time.monotonic() + 5
+            while (state := client.get(f"/api/link-jobs/{job.id}/steps/auto").json())["run"]["stage"] not in (
+                    "done", "failed") and time.monotonic() < deadline:
+                time.sleep(0.03)
+    finally:
+        test_store.close()
 
     assert state["steps"]["status"] == "done"
     assert [(step["time"], step["frame"]) for step in state["steps"]["steps"]] == [(12.2, 0), (40.7, 1)]

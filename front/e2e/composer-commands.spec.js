@@ -89,7 +89,7 @@ test('commands: a skill can run without pretending its instruction was user-writ
 
 test('commands: the menu entries select a task without injecting their templates', async ({ page }) => {
   await chat(page)
-  for (const key of ['总结', '时间线', '卡点', '科普核查', '反诈识别', '出题', '核实', '论文', '细看', '慢放', 'GIF']) {
+  for (const key of ['总结', '时间线', '卡点', '科普核查', '出题', '核实', '论文', '细看', '慢放', 'GIF']) {
     await pick(page, key)
     await expect(command(page)).toHaveAttribute('data-command', key)
     await expect(page.locator('.composer__input')).toHaveValue('')

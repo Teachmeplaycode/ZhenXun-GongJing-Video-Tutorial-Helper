@@ -126,7 +126,7 @@ test('the homepage stacks when the workspace is narrower than the browser', asyn
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.addStyleTag({ content: '.app--idle { max-width: 1024px }' })
   await expectStack()
-  const input = page.getByRole('textbox', { name: '教程链接或问题' })
+  const input = page.getByRole('textbox', { name: '视频链接或问题' })
   await input.fill('这一步怎么操作？')
   await expect(input).toHaveValue('这一步怎么操作？')
 })

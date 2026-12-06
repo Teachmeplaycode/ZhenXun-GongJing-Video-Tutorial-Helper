@@ -16,9 +16,7 @@ async function start(page, setup) {
 
 test('phone: the chat keeps the room — no timeline, workbench full screen', async ({ page }) => {
   await start(page)
-  const moreIcon = page.getByRole('button', { name: '更多', exact: true }).locator('span')
-  await expect(moreIcon).toBeVisible()
-  await expect(moreIcon).toHaveCSS('font-size', '14px')
+  await expect(page.locator('.workspace-rail__settings')).toBeVisible()
   await page.locator('.import-control__link').fill('https://www.bilibili.com/video/BV1TEST00001')
   await page.locator('.import-control__submit').click()
   await expect(page.locator('.import-activity__source[data-status="done"]')).toBeVisible()

@@ -106,9 +106,11 @@ export function replayAnswer() {
 }
 
 /** Open the workbench sidebar on a tab ('章节' | '反诈' | '科普' | '笔记'). */
-/** Open a 「更多」 menu (components/MoreMenu.jsx) unless it is open: the top bar's, or another by its label. */
+/** Open the workspace rail settings menu or a scoped 「更多」 menu (e.g. step card actions). */
 export async function openMore(page, label = '更多') {
-  const button = page.getByRole('button', { name: label, exact: true }).first()
+  const button = label === '更多'
+    ? page.locator('.workspace-rail__settings')
+    : page.getByRole('button', { name: label, exact: true }).first()
   if ((await button.getAttribute('aria-expanded')) !== 'true') await button.click()
 }
 
@@ -648,6 +650,7 @@ export class MockApi {
       return json({ values: this.settingsValues })
     }
     if (path === '/api/accounts') return json({ accounts: this.accounts })
+    if (path === '/api/study/recall/api/ai/ollama') return json({ available: false, url: 'http://127.0.0.1:11434', version: '', models: [] })
     m = path.match(/^\/api\/accounts\/(\w+)\/login$/)
     if (m && req.method() === 'POST') {
       return json({ id: `login-${m[1]}`, platform: m[1], state: 'waiting', message: '', user: '', expires_in: 180,

@@ -19,6 +19,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from . import visitors
+from .settings import settings
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 PROJECT_ROOT = BACKEND_DIR.parent
@@ -60,9 +61,10 @@ def _has_playwright_browser() -> bool:
 
 
 def _has_alcedo() -> bool:
-    if os.environ.get("ALCEDO_URL"):
+    conf = settings()
+    if conf.get("ALCEDO_URL", "").strip():
         return True
-    configured = os.environ.get("ALCEDO_BIN")
+    configured = conf.get("ALCEDO_BIN", "").strip()
     if configured and Path(configured).is_file():
         return True
     if shutil.which("alcedo"):

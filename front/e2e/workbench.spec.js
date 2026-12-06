@@ -51,11 +51,14 @@ test('the workbench folds out from the right edge with its tabs, and remembers w
 test('notes: generate, then open the editor; the Q&A export moved into the tab', async ({ page, context }) => {
   const mock = await enterChat(page)
   await openBench(page, '笔记')
+  const fold = page.locator('.notes-qa-fold')
+  if ((await fold.getAttribute('open')) === null) await fold.locator('summary').click()
   await expect(page.getByRole('button', { name: '导出问答记录' })).toBeEnabled()
   await page.getByRole('button', { name: '整理整段视频' }).click()
   await expect(page.getByText('正在整理笔记…')).toBeVisible()
   await expect(page.locator('.notes-tab__title')).toHaveText('柚子与药物笔记', { timeout: 10_000 })
-  await expect(page.locator('.notes-tab__done')).toContainText('2 节 · 1 张配图')
+  await expect(page.locator('.notes-tab__done')).toContainText('2 节')
+  await expect(page.locator('.notes-tab__done')).toContainText('1 张配图')
   expect(mock.requests.filter((r) => r.path.endsWith('/notes') && r.method === 'POST')).toHaveLength(1)
 
   const [editor] = await Promise.all([context.waitForEvent('page'), page.getByRole('button', { name: '打开笔记编辑器' }).click()])
@@ -70,6 +73,7 @@ async function openEditor(page, board = null) {
   await mock.install()
   await page.goto('/#/notes/job1')
   await expect(page.locator('.nb-bar strong')).toHaveText('柚子与药物笔记')
+  await page.getByRole('tab', { name: '自由画布', exact: true }).click()
   return mock
 }
 

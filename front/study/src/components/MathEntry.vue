@@ -119,6 +119,7 @@ const issue = ref('')
 const editingMath = ref(false)
 let editor: EditorView | undefined
 let active: MathfieldElement | null = null
+const leftAt = new WeakMap<MathfieldElement, number>()
 // Keep the fonts and the touchscreen keyboard usable inside the embedded study page.
 MathfieldElement.fontsDirectory = null
 MathfieldElement.soundsDirectory = null
@@ -138,17 +139,27 @@ function inlineMath(node: DocNode, view: EditorView, getPos: () => number | unde
   field.readOnly = !!props.disabled
   field.value = node.attrs.latex
   dom.append(field)
+  dom.addEventListener('pointerdown', () => leftAt.delete(field), true)
 
   function leave(before = false) {
     syncValue()
     const pos = getPos()
     if (pos === undefined) return
+    leftAt.set(field, performance.now())
     active = null
     editingMath.value = false
+    field.blur()
     view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, pos + (before ? 0 : 1))))
     view.focus()
   }
   field.addEventListener('focus', () => {
+    const exited = leftAt.get(field)
+    if (exited && performance.now() - exited < 120) {
+      field.blur()
+      view.focus()
+      return
+    }
+    leftAt.delete(field)
     active = field
     editingMath.value = true
   })
@@ -198,6 +209,7 @@ function inlineMath(node: DocNode, view: EditorView, getPos: () => number | unde
 }
 
 function focusField(field: MathfieldElement) {
+  leftAt.delete(field)
   HTMLElement.prototype.focus.call(field, { preventScroll: true })
   field.focus()
 }
@@ -250,8 +262,13 @@ function insert(input: string) {
 
 function returnToText() {
   if (!active || !editor) return
-  const math = active.closest('.answer-formula')
+  const field = active
+  const math = field.closest('.answer-formula')
   if (!math) return
+  leftAt.set(field, performance.now())
+  active = null
+  editingMath.value = false
+  field.blur()
   const pos = editor.posAtDOM(math.parentNode!, Array.prototype.indexOf.call(math.parentNode!.childNodes, math) + 1)
   editor.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, pos)))
   editor.focus()

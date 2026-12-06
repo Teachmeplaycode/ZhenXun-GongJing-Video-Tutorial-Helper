@@ -27,6 +27,8 @@ function savedMessages() {
 // The Q&A export lives in the 笔记 tab of the workbench.
 async function openExport(page) {
   await openBench(page, '笔记')
+  const fold = page.locator('.notes-qa-fold')
+  if ((await fold.getAttribute('open')) === null) await fold.locator('summary').click()
   await page.getByRole('button', { name: '导出问答记录' }).click()
   // The boxes show unticked (and disabled) until the saved ids load; uncheck() on an unticked box
   // does nothing, so wait for the load before touching them.

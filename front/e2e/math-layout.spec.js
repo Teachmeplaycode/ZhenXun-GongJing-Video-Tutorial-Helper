@@ -78,7 +78,7 @@ test('math: note editor renders formulas in prose and legacy wrapped formula fie
   }] } }
   await mock.install()
   await page.goto('/#/notes/math1')
-  const board = page.locator('.nb-world')
+  const board = page.locator('.nb-doc-paper')
   await expect(board.locator('.katex')).toHaveCount(5)
   await expect(board.locator('.katex-error')).toHaveCount(0)
   await expect(board.locator('.nb-formula .katex-display')).toHaveCount(2)

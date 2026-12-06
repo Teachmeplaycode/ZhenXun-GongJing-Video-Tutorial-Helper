@@ -3,7 +3,8 @@ import { join } from 'node:path'
 import { test, expect } from '@playwright/test'
 import { MockApi, openMore } from './mock-api.js'
 
-const SETTINGS_BTN = 'button[title="设置：模型、平台账号、本地运行"]'
+const SETTINGS_BTN = '.workspace-rail__menu [role="menuitem"]:has-text("设置"):not(:has-text("出题设置"))'
+const RAIL_SETTINGS_TRIGGER = '.workspace-rail__settings'
 
 async function start(page) {
   await page.addInitScript(() => localStorage.setItem('zhenxun.guide.v1', '1'))
@@ -52,7 +53,7 @@ test('点击设置弹窗外侧会关闭并恢复入口焦点', async ({ page }) 
   await expect(settings).toBeVisible()
   await page.mouse.click(4, 4)
   await expect(settings).toHaveCount(0)
-  await expect(page.locator('.btn--more').first()).toBeFocused()
+  await expect(page.locator(RAIL_SETTINGS_TRIGGER)).toBeFocused()
 })
 test('本地运行默认使用独立复核，用户可改回渐进观看', async ({ page }) => {
   const mock = await start(page)
@@ -217,7 +218,7 @@ test('关闭后丢弃未保存密钥和 Cookie，焦点回到入口', async ({ p
   await page.locator(SETTINGS_BTN).click()
   await page.locator('#set-LLM_API_KEY').fill('unsubmitted-test-secret')
   await page.keyboard.press('Escape')
-  await expect(page.locator('.btn--more').first()).toBeFocused() // back to 「更多」, which opened it
+  await expect(page.locator(RAIL_SETTINGS_TRIGGER)).toBeFocused() // back to 「更多」, which opened it
   await openMore(page)
   await page.locator(SETTINGS_BTN).click()
   await expect(page.locator('#set-LLM_API_KEY')).toHaveValue('')
@@ -278,7 +279,7 @@ test('公开站点不显示服务端配置，键盘可以切换分类', async ({
   await expect(page.locator('#set-LLM_API_KEY')).toHaveCount(0)
   await page.getByRole('tab', { name: '模型与 API' }).focus()
   await page.keyboard.press('ArrowRight')
-  await expect(page.getByRole('tab', { name: '平台账号' })).toHaveAttribute('aria-selected', 'true')
+  await expect(page.getByRole('tab', { name: '出题与练习' })).toHaveAttribute('aria-selected', 'true')
   await page.keyboard.press('Home')
   await expect(page.getByRole('tab', { name: '模型与 API' })).toBeFocused()
   await expect(page).toHaveURL(/#\/settings\/model$/)
@@ -313,9 +314,9 @@ test.describe('设置面板正常动画', () => {
     const close = page.getByRole('dialog', { name: '设置', exact: true }).getByRole('button', { name: '关闭设置', exact: true })
     await expect(close).toBeFocused()
     await page.keyboard.press('Shift+Tab')
-    await expect(page.getByRole('tab', { name: '模型与 API' })).toBeFocused()
+    await expect(page.getByRole('dialog', { name: '设置', exact: true }).getByRole('button', { name: '使用文档', exact: true })).toBeFocused()
     await page.keyboard.press('Escape')
-    await expect(page.locator('.btn--more').first()).toBeFocused() // back to 「更多」, which opened it
+    await expect(page.locator(RAIL_SETTINGS_TRIGGER)).toBeFocused() // back to 「更多」, which opened it
   })
 })
 

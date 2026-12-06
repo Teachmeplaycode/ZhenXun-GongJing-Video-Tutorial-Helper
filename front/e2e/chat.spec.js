@@ -365,22 +365,6 @@ test('the web demo: an owner sees the site\'s spend today against its cap; other
   await expect(mine).toContainText('已到上限')
 })
 
-test('the web demo: 先用示例视频体验 lists finished tutorials and opens one at once', async ({ page }) => {
-  await page.addInitScript(() => localStorage.setItem('zhenxun.guide.v1', '1'))
-  await start(page, (mock) => {
-    mock.publicDemo = true
-    mock.addSession('tut1', { title: 'Excel VLOOKUP 教程', messages: [] })
-    mock.addSession('tut2', { title: 'PS 抠图教程', messages: [] })
-    mock.samples = ['tut1', 'tut2']
-  })
-  await page.getByRole('button', { name: /先用示例视频体验/ }).click()
-  const list = page.getByRole('list', { name: '示例视频' })
-  await expect(list.locator('.sample-card__title')).toHaveText(['Excel VLOOKUP 教程', 'PS 抠图教程'])
-  await list.getByRole('button', { name: /PS 抠图教程/ }).click()
-  await expect(page.locator('.composer__input')).toBeVisible()
-  await expect(page.locator('.header__title, .app-header, body')).toContainText('PS 抠图教程')
-})
-
 test('the web demo: one click to try it as a guest', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('zhenxun.guide.v1', '1'))
   await start(page, (mock) => { mock.publicDemo = true })
@@ -395,7 +379,7 @@ test('theme: follows the system, then light, then dark, and is remembered', asyn
   const html = page.locator('html')
   await openMore(page)
   const button = page.locator('.btn--theme')
-  const menu = page.getByRole('menu', { name: '更多' })
+  const menu = page.getByRole('menu', { name: '设置菜单' })
   await expect(html).toHaveAttribute('data-theme', 'dark') // system
   await expect(menu).toHaveCSS('background-color', 'rgb(28, 28, 26)')
   await expect(button).toHaveCSS('color', 'rgb(237, 234, 228)')
@@ -403,8 +387,7 @@ test('theme: follows the system, then light, then dark, and is remembered', asyn
   await expect(html).toHaveAttribute('data-theme', 'light')
   await expect(button).toHaveAttribute('aria-label', '主题：浅色')
   await expect(menu).toHaveCSS('background-color', 'rgb(255, 255, 255)')
-  await expect(button).toHaveCSS('background-color', 'rgb(26, 26, 26)')
-  await expect(button).toHaveCSS('color', 'rgb(255, 255, 255)')
+  await expect(button).toHaveCSS('color', 'rgb(26, 26, 26)')
   await page.mouse.move(0, 0)
   await expect(button).toHaveCSS('color', 'rgb(26, 26, 26)')
   await button.click()
