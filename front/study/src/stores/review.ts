@@ -17,6 +17,7 @@ import type {
   QuizQuestion,
   ReviewMode,
   StudySet,
+  StudySetAiOrganization,
   UserAnswer,
 } from '../types'
 import {
@@ -43,6 +44,7 @@ import {
   saveSnapshot,
 } from '../services/db/indexedDb'
 import { applyLanguageReview, canSelfAssessResult, gradeQuestion, gradeQuiz, isManualAssessment, isScoreIncluded, summarizeScore, usesRuleBasedScore } from '../services/grading/grader'
+import { normalizeAnswer } from '../services/grading/normalize'
 import { PRACTICE_QUESTION_TYPES } from '../types'
 import { defaultCodeLanguage, runCode } from '../services/judge/codeJudge'
 import { rescanPageWithBrowserOcr } from '../services/importers/browserOcr'
@@ -50,7 +52,8 @@ import { fetchOcrUpdate, importStudyFile } from '../services/importers/fileImpor
 import { buildQuestionsFromImport, buildQuestionsFromOcrPages } from '../services/importers/importedQuestions'
 import { importedAssetsToStudyAssets } from '../services/importers/ocrVisuals'
 import { createManualVisualQuestion } from '../services/questions/manualVisualQuestion'
-import { canConfirmQuestionAnswer, canConfirmSuggestedAnswer, isPracticeQuestion, needsReadingPassage } from '../services/questions/questionTypes'
+import { canConfirmQuestionAnswer, canConfirmSuggestedAnswer, hasCompleteChoiceOptions, isPracticeQuestion, needsReadingPassage } from '../services/questions/questionTypes'
+import { isChoiceQuestion } from '../services/questions/visualQuestion'
 import { restoreLegacyWriting } from '../services/questions/legacyWriting'
 import { buildQuizSession } from '../services/quiz/session'
 import { aiRequest, getAiSettings, PENDING_IMPORT_KEY, startAiImport, startKnowledgeImport, waitForAiImport } from '../services/importers/aiImporter'
@@ -79,6 +82,32 @@ const PENDING_KNOWLEDGE_SET_KEY = 'review.pending-knowledge-set'
 let ocrPollTimer: ReturnType<typeof setTimeout> | null = null
 let ocrPollGeneration = 0
 let fileImportController: AbortController | null = null
+const retryingOrganizations = new Set<string>()
+
+function canonicalChoiceKey(answer: string): string {
+  return [...new Set(normalizeAnswer(answer).toUpperCase())].join('')
+}
+
+function validateIntakeQuestion(question: ParsedQuestion) {
+  const partialLanguageOptions = ['reading', 'passage_cloze'].includes(question.type) && question.options.length === 1
+  if (!isChoiceQuestion(question) && !partialLanguageOptions) return
+  const completeOptions = hasCompleteChoiceOptions(question.options)
+  if (completeOptions && canConfirmQuestionAnswer(question)) {
+    question.answer = canonicalChoiceKey(question.answer)
+    return
+  }
+
+  const originalAnswer = question.answer.trim()
+  const detail = originalAnswer ? `本地读到的答案为「${originalAnswer.slice(0, 60)}」。` : ''
+  const warning = !completeOptions
+    ? `选择项不完整或重复：${detail}请对照原文核对。`
+    : `答案与选项不匹配：${detail || '未读到标准答案。'}请对照原文核对。`
+  question.answer = ''
+  question.answerSource = 'missing'
+  question.answerNeedsReview = true
+  if (!completeOptions) question.optionNeedsReview = true
+  question.warnings = [warning, ...question.warnings]
+}
 
 export const useReviewStore = defineStore('review', {
   state: createReviewState,
@@ -173,7 +202,7 @@ export const useReviewStore = defineStore('review', {
       }
       const { origin, questions } = this.currentSet
       if (!this.enabledQuestions.length && questions.some((question) =>
-        !question.ignored && (question.answerNeedsReview || needsReadingPassage(question, origin)))) {
+        !question.ignored && (question.answerNeedsReview || question.optionNeedsReview || needsReadingPassage(question, origin)))) {
         this.goTo(1)
         return
       }
@@ -258,8 +287,10 @@ export const useReviewStore = defineStore('review', {
           try {
             const file = this.importBatchFiles[item.id]
             if (file.size > 25 * 1024 * 1024) throw new Error('文件不能超过 25MB')
-            let imported: ImportedText
-            if (settings.useAi) {
+            let set: StudySet
+            if (settings.mode === 'questions' && settings.useAi) {
+              set = await this.intakeQuestionBank(file, settings.textOcr, signal)
+            } else if (settings.useAi) {
               if (!item.jobId) {
                 this.aiJob = await startAiImport(file, settings.mode, settings.mode === 'material' ? settings.material : undefined)
                 item.jobId = this.aiJob.id
@@ -267,13 +298,16 @@ export const useReviewStore = defineStore('review', {
                 writeLocal(PENDING_IMPORT_KEY, item.jobId)
               }
               signal.throwIfAborted()
-              imported = await waitForAiImport(item.jobId, (job) => { this.aiJob = job }, signal)
+              const imported = await waitForAiImport(item.jobId, (job) => { this.aiJob = job }, signal)
+              signal.throwIfAborted()
+              set = await this.persistImportedFile(imported, item.jobId)
             } else {
-              imported = await importStudyFile(file, { textOcrEnabled: settings.textOcr }, signal)
+              let imported = await importStudyFile(file, { textOcrEnabled: settings.textOcr }, signal)
               if (multiFile) imported = await this.collectOcrImport(imported, signal)
+              signal.throwIfAborted()
+              set = await this.persistImportedFile(imported, item.jobId,
+                settings.mode === 'questions' ? { file, organize: false } : undefined)
             }
-            signal.throwIfAborted()
-            const set = await this.persistImportedFile(imported, item.jobId)
             item.studySetId = set.id
             item.importWarnings = set.importWarnings
             item.status = 'complete'
@@ -308,6 +342,42 @@ export const useReviewStore = defineStore('review', {
         fileImportController = null
         this.importing = false
         this.importCancelRequested = false
+      }
+    },
+
+    async intakeQuestionBank(file: File, textOcrEnabled: boolean, signal: AbortSignal) {
+      let imported: ImportedText = {
+        title: file.name.replace(/\.[^.]+$/, '') || file.name,
+        sourceFile: file.name,
+        text: '',
+      }
+      // Initial intake uses browser parsing only. PDF and other OCR-based formats
+      // go straight into the bank for independent background organization.
+      if (/\.(?:docx|txt|md|markdown)$/i.test(file.name)) {
+        try {
+          imported = await importStudyFile(file, { textOcrEnabled }, signal)
+        } catch {
+          signal.throwIfAborted()
+          imported.importWarnings = ['本地读取失败，原文件已保留，等待 AI 整理。']
+        }
+      }
+      signal.throwIfAborted()
+      return this.persistImportedFile(imported, undefined, { file, organize: true })
+    },
+
+    async retryAiOrganization(setId: string) {
+      const saved = this.recentSets.find((set) => set.id === setId)
+      if (!saved?.sourceAssetId || saved.aiOrganization?.status !== 'failed' || retryingOrganizations.has(setId)) return
+      retryingOrganizations.add(setId)
+      const aiOrganization: StudySetAiOrganization = { status: 'queued', requestId: crypto.randomUUID() }
+      try {
+        await saveStudySet({ ...saved, aiOrganization })
+        this.recentSets = this.recentSets.map((set) => set.id === setId ? { ...set, aiOrganization } : set)
+        if (this.currentSet?.id === setId) this.currentSet.aiOrganization = aiOrganization
+      } catch (error) {
+        this.error = error instanceof Error ? error.message : 'AI 整理重试保存失败'
+      } finally {
+        retryingOrganizations.delete(setId)
       }
     },
 
@@ -361,18 +431,22 @@ export const useReviewStore = defineStore('review', {
       return { ...imported, text, ocr: { ...ocr, assets: [...assets.values()] } }
     },
 
-    async persistImportedFile(imported: ImportedText, jobId?: string): Promise<StudySet> {
+    async persistImportedFile(imported: ImportedText, jobId?: string, source?: { file: File; organize: boolean }): Promise<StudySet> {
       const id = jobId ? `set_${jobId}` : createId('set')
       const existing = this.recentSets.find((set) => set.id === id)
       if (existing) return existing
       const questions = buildQuestionsFromImport(imported)
       const knowledge = imported.knowledge?.length ? imported.knowledge : undefined
-      if (!questions.length && !knowledge && !imported.ocr?.pages.length) throw new Error('没有识别到题目，请检查文件内容或使用 AI 整理')
+      if (!questions.length && !knowledge && !imported.ocr?.pages.length && !source?.organize) {
+        throw new Error('没有识别到题目，请检查文件内容或使用 AI 整理')
+      }
       const now = Date.now()
+      const sourceAssetId = source ? `${id}_source` : undefined
       const figureAssets = imported.figureAssets ?? []
       const figureIds = new Set(figureAssets.map(({ id }) => id))
       const pendingFigures = new Set(imported.unassignedFigureAssetIds)
       for (const question of questions) {
+        if (source?.organize) validateIntakeQuestion(question)
         if (!question.figureAssetIds) continue
         question.figureAssetIds = [...new Set(question.figureAssetIds.filter((id) => figureIds.has(id) && !pendingFigures.has(id)))]
       }
@@ -382,6 +456,8 @@ export const useReviewStore = defineStore('review', {
         id,
         title: imported.title,
         sourceFile: imported.sourceFile,
+        ...(sourceAssetId ? { sourceAssetId } : {}),
+        ...(source?.organize ? { aiOrganization: { status: 'queued' as const, requestId: crypto.randomUUID() } } : {}),
         questions,
         knowledge,
         origin: knowledge ? 'material' : 'questions',
@@ -405,6 +481,15 @@ export const useReviewStore = defineStore('review', {
         updatedAt: now,
       }
       const assets = importedAssetsToStudyAssets([...(imported.ocr?.assets ?? []), ...figureAssets], id, now)
+      if (source && sourceAssetId) assets.push({
+        id: sourceAssetId,
+        studySetId: id,
+        mimeType: source.file.type || 'application/octet-stream',
+        width: 0,
+        height: 0,
+        blob: source.file,
+        createdAt: now,
+      })
       await saveImportedStudySet(studySet, assets)
       this.recentSets = [studySet, ...this.recentSets]
       return studySet
@@ -558,9 +643,10 @@ export const useReviewStore = defineStore('review', {
 
     confirmQuestionAnswer(id: string, useSuggestion = false) {
       const question = this.currentSet?.questions.find((item) => item.id === id)
-      if (!question?.answerNeedsReview) return
+      if (!question || !(question.answerNeedsReview || question.optionNeedsReview)) return
       if (useSuggestion) {
         if (!question.suggestedAnswer || !canConfirmSuggestedAnswer(question)) return
+        if (question.suggestedOptions) question.options = question.suggestedOptions.map((option) => ({ ...option }))
         question.answer = question.suggestedAnswer
         question.answerSource = 'ai'
       } else {
@@ -568,11 +654,15 @@ export const useReviewStore = defineStore('review', {
         if (question.answerSource === 'missing') delete question.answerSource
       }
       delete question.answerNeedsReview
+      delete question.optionNeedsReview
       delete question.suggestedAnswer
+      delete question.suggestedOptions
       delete question.answerRepairNote
       question.warnings = question.warnings.filter((warning) =>
-        !warning.startsWith('答案与选项不匹配') && warning !== '未确定标准答案，提交后需自评',
+        !['答案与选项不匹配', '选择项不完整或重复', '选项格式无效'].some((prefix) => warning.startsWith(prefix))
+        && warning !== '未确定标准答案，提交后需自评' && warning !== '未识别到标准答案',
       )
+      if (isChoiceQuestion(question)) question.answer = canonicalChoiceKey(question.answer)
       this.touchCurrentSet()
       this.clampQuizCount()
     },
@@ -894,7 +984,8 @@ export const useReviewStore = defineStore('review', {
       const assets = await listStudyAssets(studySetId)
       if (this.currentSet?.id !== studySetId) return
       const urls = typeof URL.createObjectURL === 'function'
-        ? Object.fromEntries(assets.map((asset) => [asset.id, URL.createObjectURL(asset.blob)]))
+        ? Object.fromEntries(assets.filter((asset) => asset.id !== this.currentSet?.sourceAssetId)
+          .map((asset) => [asset.id, URL.createObjectURL(asset.blob)]))
         : {}
       this.replaceAssetUrls(urls)
     },

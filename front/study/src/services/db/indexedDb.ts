@@ -188,7 +188,54 @@ const studySetRecordStores = ['attempts', 'reviewStats', 'assets', 'knowledgeSta
 
 export async function saveStudySet(studySet: StudySet): Promise<void> {
   const db = await getDb()
-  await db.put('studySets', cloneForDb(studySet))
+  if (!studySet.aiOrganization) {
+    await db.put('studySets', cloneForDb(studySet))
+    return
+  }
+  const tx = db.transaction('studySets', 'readwrite')
+  const saved = await tx.store.get(studySet.id)
+  const sameRequest = saved?.aiOrganization?.requestId === studySet.aiOrganization.requestId
+  const next = sameRequest ? { ...studySet, aiOrganization: saved?.aiOrganization } : studySet
+  if (sameRequest && saved?.aiOrganization?.status === 'complete' && studySet.aiOrganization.status !== 'complete' && !next.questions.length) {
+    next.questions = saved.questions
+    next.unassignedFigureAssetIds = saved.unassignedFigureAssetIds
+  }
+  await tx.store.put(cloneForDb(next))
+  await tx.done
+}
+
+export async function getStoredStudySet(id: string): Promise<StudySet | undefined> {
+  return (await getDb()).get('studySets', id)
+}
+
+export async function updateOrganizingStudySet(
+  id: string,
+  requestId: string,
+  update: (set: StudySet) => void,
+  assets: StudyAsset[] = [],
+): Promise<StudySet | undefined> {
+  const db = await getDb()
+  const tx = db.transaction(['studySets', 'assets'], 'readwrite')
+  const sets = tx.objectStore('studySets')
+  const set = await sets.get(id)
+  const organization = set?.aiOrganization
+  if (!set || organization?.requestId !== requestId || !['queued', 'processing'].includes(organization.status)) {
+    await tx.done
+    return
+  }
+  try {
+    update(set)
+    await Promise.all([
+      tx.done,
+      sets.put(cloneForDb(set)),
+      ...assets.map((asset) => tx.objectStore('assets').put(asset)),
+    ])
+    return set
+  } catch (error) {
+    try { tx.abort() } catch { /* Already aborted or closed. */ }
+    await tx.done.catch(() => {})
+    throw error
+  }
 }
 
 export async function saveImportedStudySet(studySet: StudySet, assets: readonly StudyAsset[]): Promise<void> {

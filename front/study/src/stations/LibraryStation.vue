@@ -2,6 +2,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { BookOpen, BrainCircuit, ChartNoAxesCombined, Network, Search, SquarePen, Swords, Trash2, Upload, X } from 'lucide-vue-next'
 import ImportNotices from '../components/ImportNotices.vue'
+import ImportOrganizationStatus from '../components/ImportOrganizationStatus.vue'
 import { isPracticeQuestion } from '../services/questions/questionTypes'
 import { QUESTION_TYPE_LABELS } from '../services/questions/visualQuestion'
 import { useReviewStore } from '../stores/review'
@@ -191,9 +192,10 @@ async function submitEdit() {
           </div>
 
           <ImportNotices :warnings="set.importWarnings" />
+          <ImportOrganizationStatus v-if="set.aiOrganization" :organization="set.aiOrganization" @retry="store.retryAiOrganization(set.id)" />
 
           <div class="library-bank__actions">
-            <button v-if="set.questions.length || set.ocr?.pages.length" type="button" class="btn-ghost" :disabled="locked" @click="openBank(set, 'preview')">查看题目</button>
+            <button v-if="set.questions.length || set.ocr?.pages.length || set.aiOrganization" type="button" class="btn-ghost" :disabled="locked" @click="openBank(set, 'preview')">查看题目</button>
             <button v-if="set.knowledge?.length && (requestPractice || (!set.questions.length && !set.ocr?.pages.length))" type="button" class="btn-ghost" :disabled="locked" @click="openBank(set, 'graph')">
               <Network v-if="requestPractice" :size="15" aria-hidden="true" /> {{ requestPractice ? '知识图谱' : '打开图谱' }}
             </button>

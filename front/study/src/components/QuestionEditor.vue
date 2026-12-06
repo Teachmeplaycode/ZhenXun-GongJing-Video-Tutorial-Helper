@@ -135,11 +135,12 @@ function patchOption(optionIndex: number, field: keyof QuestionOption, event: Ev
         <label v-for="(option, optionIndex) in question.options" :key="`${question.id}-${optionIndex}`">
           <input
             class="option-label"
+            :aria-label="`选项 ${optionIndex + 1} 标号`"
             :value="option.label"
             maxlength="2"
             @input="patchOption(optionIndex, 'label', $event)"
           />
-          <input :value="option.text" @input="patchOption(optionIndex, 'text', $event)" />
+          <input :aria-label="`选项 ${optionIndex + 1} 内容`" :value="option.text" @input="patchOption(optionIndex, 'text', $event)" />
           <button type="button" title="删除选项" @click="emit('removeOption', question.id, optionIndex)">
             <Trash2 :size="15" />
           </button>
@@ -153,14 +154,22 @@ function patchOption(optionIndex: number, field: keyof QuestionOption, event: Ev
         <span>标准答案</span>
         <textarea :value="question.answer" rows="3" @input="patchText('answer', $event)" />
       </label>
-      <template v-if="question.answerNeedsReview">
-        <div v-if="question.suggestedAnswer" class="type-review-note">
-          <strong>AI 建议答案：{{ question.suggestedAnswer }}</strong>
+      <template v-if="question.answerNeedsReview || question.optionNeedsReview">
+        <div v-if="question.suggestedOptions?.length">
+          <strong>AI 建议选项</strong>
+          <ul aria-label="AI 建议选项">
+            <li v-for="option in question.suggestedOptions" :key="option.label">{{ option.label }}. {{ option.text }}</li>
+          </ul>
+        </div>
+        <div v-if="question.suggestedAnswer || question.answerRepairNote" class="type-review-note">
+          <strong v-if="question.suggestedAnswer">AI 建议答案：{{ question.suggestedAnswer }}</strong>
           <small v-if="question.answerRepairNote" class="muted">{{ question.answerRepairNote }}</small>
-          <button v-if="!question.answer.trim()" type="button" class="mini-command" :disabled="!canConfirmSuggestedAnswer(question)" @click="emit('confirmAnswer', question.id, true)">确认 AI 建议</button>
+          <button v-if="question.suggestedAnswer && !question.answer.trim()" type="button" class="mini-command" :disabled="!canConfirmSuggestedAnswer(question)" @click="emit('confirmAnswer', question.id, true)">确认 AI 建议</button>
         </div>
         <div class="type-review-note">
-          <small class="warning">核对原文并确认答案后，这道题才能进入练习。</small>
+          <small class="warning">{{ question.optionNeedsReview
+            ? '核对选项和答案后确认，这道题才能进入练习。'
+            : '核对原文并确认答案后，这道题才能进入练习。' }}</small>
           <button type="button" class="mini-command" :disabled="!canConfirmQuestionAnswer(question)" @click="emit('confirmAnswer', question.id)">确认答案</button>
         </div>
       </template>

@@ -1,6 +1,6 @@
 import { recallApiUrl } from '../recallApi'
 import type { AiImportJob, AiSettings, ImportedText, ImportMode, ParsedQuestion, QuestionType } from '../../types'
-import { removeLocal, writeLocal } from '../db/browserStorage'
+import { readLocal, removeLocal, writeLocal } from '../db/browserStorage'
 
 export const PENDING_IMPORT_KEY = 'review.pending-ai-import'
 
@@ -19,7 +19,12 @@ export function getAiSettings(): Promise<AiSettings> {
 
 export type MaterialOptions = { perPoint: number; types: QuestionType[]; search: boolean }
 
-export async function startAiImport(file: File, mode: ImportMode = 'questions', options?: MaterialOptions): Promise<AiImportJob> {
+export async function startAiImport(
+  file: File,
+  mode: ImportMode = 'questions',
+  options?: MaterialOptions,
+  background?: { requestId: string; signal: AbortSignal },
+): Promise<AiImportJob> {
   if (file.size > 25 * 1024 * 1024) throw new Error('文件不能超过 25MB')
   const body = new FormData()
   body.append('file', file)
@@ -29,24 +34,25 @@ export async function startAiImport(file: File, mode: ImportMode = 'questions', 
     body.append('types', options.types.join(','))
   }
   if (mode === 'material') body.append('search', String(options?.search ?? false))
-  const job = await aiRequest<AiImportJob>('/imports', { method: 'POST', body })
-  writeLocal(PENDING_IMPORT_KEY, job.id)
+  if (background) body.append('request_id', background.requestId)
+  const job = await aiRequest<AiImportJob>('/imports', { method: 'POST', body, signal: background?.signal })
+  if (!background) writeLocal(PENDING_IMPORT_KEY, job.id)
   return job
 }
 
-export async function waitForAiImport(id: string, onProgress: (job: AiImportJob) => void, signal?: AbortSignal): Promise<ImportedText> {
+export async function waitForAiImport(id: string, onProgress: (job: AiImportJob) => void | Promise<void>, signal?: AbortSignal): Promise<ImportedText> {
   while (true) {
     let job: AiImportJob
     try {
       job = await aiRequest<AiImportJob>(`/imports/${encodeURIComponent(id)}`, { signal })
     } catch (error) {
-      if (error instanceof Error && 'status' in error && error.status === 404) removeLocal(PENDING_IMPORT_KEY)
+      if (error instanceof Error && 'status' in error && error.status === 404 && readLocal(PENDING_IMPORT_KEY) === id) removeLocal(PENDING_IMPORT_KEY)
       throw error
     }
-    onProgress(job)
+    await onProgress(job)
     if (job.status === 'complete' && job.result) return job.result
     if (job.status === 'failed' || job.status === 'cancelled') {
-      removeLocal(PENDING_IMPORT_KEY)
+      if (readLocal(PENDING_IMPORT_KEY) === id) removeLocal(PENDING_IMPORT_KEY)
       throw new Error(job.error || '已取消导入')
     }
     await new Promise((resolve) => setTimeout(resolve, 1400))

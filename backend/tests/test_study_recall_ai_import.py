@@ -2,6 +2,7 @@ import asyncio
 import io
 import json
 import zipfile
+from xml.sax.saxutils import escape
 
 import httpx
 import pytest
@@ -23,6 +24,70 @@ def choice(number, answer="B", texts=("计划", "协作", "反馈")):
 
 def serialize(questions):
     return json.dumps({"questions": questions, "hasMore": False}, ensure_ascii=False)
+
+
+def upload_docx(tmp_path, paragraphs, upstream, *, request_id=None):
+    docx = io.BytesIO()
+    body = "".join(f"<w:p><w:r><w:t>{escape(text)}</w:t></w:r></w:p>" for text in paragraphs)
+    with zipfile.ZipFile(docx, "w") as archive:
+        archive.writestr("word/document.xml", (
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            f"<w:body>{body}</w:body></w:document>"
+        ))
+
+    service = AiImportService(tmp_path / "ai.sqlite", transport=httpx.MockTransport(upstream))
+    service.store.save({
+        "provider": "openai",
+        "generator": "api",
+        "baseUrl": "https://model.test/v1",
+        "model": "mock-model",
+        "apiKey": "mock-api-key",
+    })
+    app = FastAPI()
+    app.include_router(create_ai_router(service))
+
+    async def upload():
+        files = {
+            "file": ("test-bank.docx", docx.getvalue(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+        }
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
+            if request_id is None:
+                response = await client.post("/api/ai/imports", files=files)
+            else:
+                async def submit():
+                    return await client.post("/api/ai/imports", data={"request_id": request_id}, files=files)
+                response, repeated = await asyncio.gather(submit(), submit())
+                assert repeated.status_code == 202
+                assert response.json()["id"] == repeated.json()["id"] == request_id
+            assert response.status_code == 202
+            job_id = response.json()["id"]
+            if task := service.tasks.get(job_id):
+                await task
+            response = await client.get(f"/api/ai/imports/{job_id}")
+            assert response.status_code == 200
+            return response.json()
+
+    return asyncio.run(upload())
+
+
+def model_response(content):
+    return httpx.Response(200, json={
+        "choices": [{"finish_reason": "stop", "message": {"content": content}}],
+    })
+
+
+def test_repeated_docx_upload_with_request_id_runs_model_once(tmp_path):
+    requests = []
+    request_id = "51a70509-faaa-41aa-89e6-639767e32a4e"
+
+    def upstream(request):
+        requests.append(request)
+        return model_response(serialize([choice(1)]))
+
+    job = upload_docx(tmp_path, ["可保留的题干"], upstream, request_id=request_id)
+    assert job["status"] == "complete", job["error"]
+    assert job["id"] == request_id
+    assert len(requests) == 1
 
 
 @pytest.mark.parametrize(("answer", "expected"), [("Ｂ", "B"), ("Ａ、Ｃ", "AC"), ("协作", "B")])
@@ -59,16 +124,40 @@ def test_newly_generated_choice_still_rejects_a_conflicting_answer():
         normalize_batch(serialize([choice(1, "D")]), generated=True)
 
 
+@pytest.mark.parametrize(("options", "readable_texts"), [
+    pytest.param([], [], id="no-options"),
+    pytest.param([{"label": "A", "text": "计划"}], ["计划"], id="one-option"),
+    pytest.param(
+        [{"label": "A", "text": "计划"}, {"label": "A", "text": "协作"}],
+        ["计划", "协作"],
+        id="duplicate-label",
+    ),
+    pytest.param(
+        [{"label": "A", "text": "计划"}, {"label": "B", "text": None}, None, {"label": "C", "text": "反馈"}],
+        ["计划", "反馈"],
+        id="malformed-options",
+    ),
+])
+def test_existing_bank_keeps_siblings_and_readable_options_for_review(options, readable_texts):
+    originals = [choice(1), {**choice(2), "options": options}, choice(3)]
+    raw = serialize(originals)
+    questions = normalize_batch(raw)["questions"]
+
+    assert [row["stem"] for row in questions] == [row["stem"] for row in originals]
+    assert [row["sourceLabel"] for row in questions] == [row["sourceLabel"] for row in originals]
+    assert [row["answer"] for row in questions] == ["B", "", "B"]
+    assert [row["answerSource"] for row in questions] == ["source", "missing", "source"]
+    assert [row["sourceLabel"] for row in questions if row.get("optionNeedsReview")] == ["选择题 2"]
+    assert [row["sourceLabel"] for row in questions if row.get("answerNeedsReview")] == ["选择题 2"]
+    assert [option["text"] for option in questions[1]["options"]] == readable_texts
+    assert [questions[index]["options"] for index in (0, 2)] == [originals[index]["options"] for index in (0, 2)]
+    with pytest.raises(ValueError, match="第 2 题"):
+        normalize_batch(raw, generated=True)
+
+
 @pytest.mark.parametrize("repair_outcome", ["suggested", "invalid", "upstream_error", "not_needed"])
 def test_recall_docx_import_rechecks_only_conflicting_answers(tmp_path, repair_outcome):
     source = "选择题库。第 68 题原文参考答案为 B。"
-    docx = io.BytesIO()
-    with zipfile.ZipFile(docx, "w") as archive:
-        archive.writestr("word/document.xml", (
-            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
-            f"<w:body><w:p><w:r><w:t>{source}</w:t></w:r></w:p></w:body></w:document>"
-        ))
-
     upstream_calls = []
     has_conflict = repair_outcome != "not_needed"
     originals = [choice(number, "D" if has_conflict and number == 68 else "B") for number in range(1, 70)]
@@ -93,35 +182,9 @@ def test_recall_docx_import_rechecks_only_conflicting_answers(tmp_path, repair_o
             content = json.dumps({"repairs": [{
                 "id": target["id"], "answer": "B" if repair_outcome == "suggested" else "D", "note": repair_note,
             }]}, ensure_ascii=False)
-        return httpx.Response(200, json={
-            "choices": [{"finish_reason": "stop", "message": {"content": content}}],
-        })
+        return model_response(content)
 
-    service = AiImportService(tmp_path / "ai.sqlite", transport=httpx.MockTransport(upstream))
-    service.store.save({
-        "provider": "openai",
-        "generator": "api",
-        "baseUrl": "https://model.test/v1",
-        "model": "mock-model",
-        "apiKey": "mock-api-key",
-    })
-    app = FastAPI()
-    app.include_router(create_ai_router(service))
-
-    async def upload():
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
-            response = await client.post("/api/ai/imports", files={
-                "file": ("test-bank.docx", docx.getvalue(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
-            })
-            assert response.status_code == 202
-            job_id = response.json()["id"]
-            if task := service.tasks.get(job_id):
-                await task
-            response = await client.get(f"/api/ai/imports/{job_id}")
-            assert response.status_code == 200
-            return response.json()
-
-    job = asyncio.run(upload())
+    job = upload_docx(tmp_path, [source], upstream)
     assert job["status"] == "complete", job["error"]
     assert job["questionCount"] == 69
     assert job["completedBatches"] == 1
@@ -149,3 +212,76 @@ def test_recall_docx_import_rechecks_only_conflicting_answers(tmp_path, repair_o
     else:
         assert not job["result"].get("importWarnings")
     assert len(upstream_calls) == (2 if has_conflict else 1)
+
+
+@pytest.mark.parametrize("repair_outcome", ["usable", "duplicate_labels", "invalid_answer"])
+def test_recall_repairs_only_deficient_choices_without_replacing_source_options(tmp_path, repair_outcome):
+    # The first paragraph crosses the chunk target. The next numbered item starts a new batch.
+    chapters = ["1. 第一批。" + "正文" * 3400, "2. 第二批。原文列出 A. 计划 B. 协作 C. 反馈。"]
+    deficient = [{"label": "A", "text": "计划"}, {"label": "A", "text": "协作"}]
+    originals = [choice(1), choice(2), {**choice(3), "options": deficient}, choice(4)]
+    repaired = choice(3)["options"]
+    proposal_options = deficient if repair_outcome == "duplicate_labels" else repaired
+    proposal_answer = "D" if repair_outcome == "invalid_answer" else "B"
+    requests = []
+
+    def upstream(request):
+        requests.append(request)
+        assert request.url.path == "/v1/chat/completions"
+        parts = json.loads(request.content)["messages"][1]["content"]
+        if parts[0]["text"] == chapters[0]:
+            return model_response(serialize(originals[:1]))
+        assert parts[0]["text"] == chapters[1]
+        if len(parts) == 2:
+            return model_response(serialize(originals[1:]))
+        [target] = json.loads(parts[-2]["text"])
+        assert target["sourceLabel"] == originals[2]["sourceLabel"]
+        assert target["stem"] == originals[2]["stem"]
+        assert [option["text"] for option in target["options"]] == ["计划", "协作"]
+        return model_response(json.dumps({"repairs": [{
+            "id": target["id"], "answer": proposal_answer, "options": proposal_options, "note": "按原文件的选项恢复",
+        }]}, ensure_ascii=False))
+
+    job = upload_docx(tmp_path, chapters, upstream)
+    assert job["status"] == "complete", job["error"]
+    assert job["completedBatches"] == 2
+    assert job["questionCount"] == 4
+    questions = job["result"]["questions"]
+    assert [row["stem"] for row in questions] == [row["stem"] for row in originals]
+    assert [row["answer"] for row in questions] == ["B", "B", "", "B"]
+    assert [row["sourceLabel"] for row in questions if row.get("optionNeedsReview")] == ["选择题 3"]
+    assert [row["sourceLabel"] for row in questions if row.get("answerNeedsReview")] == ["选择题 3"]
+    assert [option["text"] for option in questions[2]["options"]] == ["计划", "协作"]
+    if repair_outcome == "usable":
+        assert questions[2]["suggestedOptions"] == repaired
+        assert questions[2]["suggestedAnswer"] == "B"
+    else:
+        assert not questions[2].get("suggestedOptions")
+        assert not questions[2].get("suggestedAnswer")
+    assert len(requests) == 3
+
+
+def test_recall_docx_keeps_readable_rows_when_a_later_batch_fails_validation(tmp_path):
+    chapters = ["1. 第一批。" + "正文" * 3400, "2. 无法解析。" + "正文" * 3400, "3. 第三批。"]
+    requested = []
+
+    def upstream(request):
+        parts = json.loads(request.content)["messages"][1]["content"]
+        chapter = chapters.index(parts[0]["text"])
+        requested.append(chapter)
+        if chapter == 0:
+            return model_response(serialize([choice(1), None]))
+        if chapter == 1:
+            return model_response(serialize([{}]))
+        return model_response(json.dumps({"questions": [choice(3)], "hasMore": True}, ensure_ascii=False))
+
+    job = upload_docx(tmp_path, chapters, upstream)
+    assert job["status"] == "complete", job["error"]
+    assert job["totalBatches"] == 3
+    assert job["completedBatches"] == 1
+    assert job["questionCount"] == 2
+    assert [row["sourceLabel"] for row in job["result"]["questions"]] == ["选择题 1", "选择题 3"]
+    batch_warning, row_warning = job["result"]["importWarnings"]
+    assert "第 2、3 批未完整整理" in batch_warning
+    assert "1 个整理结果缺少可用题目字段" in row_warning
+    assert requested == [0, 1, 1, 2]

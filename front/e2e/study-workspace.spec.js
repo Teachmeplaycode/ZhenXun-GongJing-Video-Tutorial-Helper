@@ -129,6 +129,12 @@ test('direct Recall import opens a saved bank for practice and preserves the cha
   const mock = new MockApi(page)
   await mock.install()
   const requests = await captureQuestions(page)
+  const aiImports = []
+  page.on('request', (request) => {
+    if (request.method() === 'POST' && new URL(request.url()).pathname.endsWith('/api/study/recall/api/ai/imports')) {
+      aiImports.push(request)
+    }
+  })
   await page.goto('/')
   const { rail, study, embed } = await openPractice(page)
   const prompt = study.getByLabel('练习要求')
@@ -152,6 +158,7 @@ test('direct Recall import opens a saved bank for practice and preserves the cha
   await embed.getByRole('button', { name: '开始作答' }).click()
   await expect(embed.getByText('三加二等于几？', { exact: true })).toBeVisible()
   expect(requests).toHaveLength(0)
+  expect(aiImports).toHaveLength(0)
 
   await study.getByRole('button', { name: '返回练习对话' }).click()
   await expect(prompt).toHaveValue('稍后根据视频调整题目')
@@ -159,6 +166,100 @@ test('direct Recall import opens a saved bank for practice and preserves the cha
   await page.reload()
   await rail.getByRole('button', { name: '个人知识库' }).click()
   await expect(embed.getByRole('heading', { name: /直导练习题库/ })).toBeVisible()
+})
+
+test('Recall saves the original bank before AI responds and retries from the saved file after reload', async ({ page }) => {
+  const mock = new MockApi(page)
+  await mock.install()
+  await captureQuestions(page)
+  const title = '先保存的原始题库'
+  const sourceFile = `${title}.txt`
+  const stem = '三加二等于几？'
+  const source = `1. ${stem}\nA. 4\nB. 5\nC. 6\n答案：B\n`
+  const calls = []
+  let releaseFirstUpload
+  const firstUploadGate = new Promise((resolve) => { releaseFirstUpload = resolve })
+  const job = {
+    id: 'organize-first', status: 'processing', stage: '正在识别题库', mode: 'questions',
+    completedBatches: 0, totalBatches: 1, questionCount: 0, sourceFile, error: '',
+  }
+  await page.route('**/api/study/recall/api/ai/imports', async (route) => {
+    calls.push(route.request().postData() ?? '')
+    if (calls.length === 1) {
+      await firstUploadGate
+      await route.fulfill({ status: 202, json: job })
+      return
+    }
+    await route.fulfill({ status: 202, json: { ...job, id: 'organize-retry' } })
+  })
+  await page.route('**/api/study/recall/api/ai/imports/organize-first', (route) => route.fulfill({
+    json: { ...job, status: 'failed', error: '模拟模型服务不可用' },
+  }))
+  await page.route('**/api/study/recall/api/ai/imports/organize-retry', (route) => route.fulfill({
+    json: {
+      ...job, id: 'organize-retry', status: 'complete', stage: '已完成', questionCount: 1,
+      result: { title, sourceFile, text: source, questions: [{
+        id: 'ai-retry-result', type: 'choice', stem, raw: stem, enabled: true,
+        options: [{ label: 'A', text: '4' }, { label: 'B', text: '5' }, { label: 'C', text: '6' }],
+        answer: 'B', answerSource: 'source', confidence: 0.85, warnings: [],
+      }] },
+    },
+  }))
+
+  await page.goto('/')
+  const { rail, study, embed } = await openPractice(page)
+  const knowledge = rail.getByRole('button', { name: '个人知识库' })
+  const bank = embed.getByRole('listitem').filter({ hasText: title })
+  await study.getByRole('button', { name: '导入资料出题', exact: true }).click()
+  await embed.getByRole('radio', { name: '现成题库' }).click()
+  await embed.getByRole('checkbox', { name: '用 AI 整理题干、选项和答案' }).check()
+  try {
+    await embed.getByLabel('选择题库文件').setInputFiles({ name: sourceFile, mimeType: 'text/plain', buffer: Buffer.from(source) })
+    await expect.poll(() => calls.length).toBe(1)
+    await expect(embed.getByText('题库已保存，AI 正在后台整理', { exact: true })).toBeVisible()
+    await expect(embed.getByRole('textbox', { name: '题干' })).toHaveValue(stem)
+    const savedSource = await embed.locator('html').evaluate(async (_root, filename) => {
+      const read = (request) => new Promise((resolve, reject) => {
+        request.onsuccess = () => resolve(request.result)
+        request.onerror = () => reject(request.error)
+      })
+      const db = await read(indexedDB.open('review-slide-tool'))
+      try {
+        const banks = await read(db.transaction('studySets').objectStore('studySets').getAll())
+        const bank = banks.find((candidate) => candidate.sourceFile === filename)
+        if (!bank?.sourceAssetId) return null
+        const asset = await read(db.transaction('assets').objectStore('assets').get(bank.sourceAssetId))
+        return asset?.blob?.text()
+      } finally {
+        db.close()
+      }
+    }, sourceFile)
+    expect(savedSource).toBe(source)
+    await embed.getByRole('button', { name: '保存并练习' }).click()
+    await expect(embed.getByRole('slider', { name: '题量' })).toHaveAttribute('max', '1')
+    await knowledge.click()
+    await expect(bank.getByText('题库已保存，AI 正在后台整理', { exact: true })).toBeVisible()
+    await page.screenshot({ path: test.info().outputPath('recall-bank-before-ai.png'), animations: 'disabled' })
+  } finally {
+    releaseFirstUpload()
+  }
+
+  await expect(bank.getByText('AI 整理未完成，题库已保留', { exact: true })).toBeVisible()
+  await expect(bank.getByText('模拟模型服务不可用', { exact: true })).toBeVisible()
+  await page.reload()
+  await knowledge.click()
+  await expect(bank.getByRole('button', { name: '重试 AI 整理', exact: true })).toBeVisible()
+  await bank.getByRole('button', { name: '查看题目', exact: true }).click()
+  await expect(embed.getByRole('textbox', { name: '标准答案' })).toHaveValue('B')
+  await page.screenshot({ path: test.info().outputPath('recall-bank-ai-failed.png'), animations: 'disabled' })
+  await embed.getByRole('button', { name: '重试 AI 整理', exact: true }).click()
+  await expect(embed.getByText(/^AI 整理完成/)).toBeVisible()
+  expect(calls).toHaveLength(2)
+  expect(calls[0]).toContain(source)
+  expect(calls[1]).toContain(source)
+  await expect(embed.getByRole('textbox', { name: '题干' })).toHaveValue(stem)
+  await embed.getByRole('navigation', { name: '工作区' }).getByRole('button', { name: '题库', exact: true }).click()
+  await expect(bank).toHaveCount(1)
 })
 
 test('direct Recall material import submits the chosen per-point count and question type', async ({ page }) => {
@@ -263,6 +364,7 @@ test('Recall shows imported Word figures on the right questions and preserves ma
   await page.screenshot({ path: test.info().outputPath('recall-word-figures-preview.png'), animations: 'disabled' })
 
   await embed.getByRole('button', { name: '保存并练习' }).click()
+  await expect(embed.getByRole('slider', { name: '题量' })).toHaveValue('2')
   await embed.getByRole('button', { name: '开始作答' }).click()
   const quiz = embed.locator('.quiz-page')
   const quizHeading = quiz.getByRole('heading', { level: 2 })
@@ -301,11 +403,17 @@ test('Recall shows imported Word figures on the right questions and preserves ma
   await expect.poll(() => secondFigures.first().evaluate((image) => image.naturalWidth)).toBe(160)
 })
 
-test('Recall keeps conflicting keys out of practice until suggested or manual answers are confirmed', async ({ page }) => {
+test('Recall keeps conflicting keys and incomplete choices out of practice until confirmed', async ({ page }) => {
   const mock = new MockApi(page)
   await mock.install()
   await captureQuestions(page)
-  const stems = ['第一题：哪一项是进程状态？', '第二题：哪一项是内存管理策略？', '第三题：哪一项是调度算法？', '第四题：哪一项是文件系统？']
+  const stems = [
+    '第一题：哪一项是进程状态？',
+    '第二题：哪一项是内存管理策略？',
+    '第三题：哪一项是调度算法？',
+    '第四题：哪一项是文件系统？',
+    '第五题：哪一项是常见调度策略？',
+  ]
   const questions = stems.map((stem, index) => ({
     id: `import-${index + 1}`, type: 'choice', stem, raw: stem, enabled: true,
     options: [{ label: 'A', text: '选项甲' }, { label: 'B', text: '选项乙' }],
@@ -320,7 +428,14 @@ test('Recall keeps conflicting keys out of practice until suggested or manual an
     answer: '', answerSource: 'missing', answerNeedsReview: true,
     warnings: ['答案与选项不匹配：整理结果为「E」，请对照原文确认标准答案'],
   })
-  const sourceFile = '待核对答案的题库.txt'
+  Object.assign(questions[4], {
+    options: [{ label: 'A', text: '原文选项甲' }],
+    answer: '', answerSource: 'missing', answerNeedsReview: true, optionNeedsReview: true,
+    suggestedOptions: [{ label: 'A', text: '原文选项甲' }, { label: 'B', text: '找回的原文选项乙' }],
+    suggestedAnswer: 'B', answerRepairNote: '原文列出了两个选项，参考答案为 B',
+    warnings: ['选项不完整或重复，请对照原文核对选项'],
+  })
+  const sourceFile = '待核对答案的题库.docx'
   const job = {
     id: 'recall-answer-conflict', status: 'complete', stage: '已完成', mode: 'questions',
     completedBatches: 1, totalBatches: 1, questionCount: questions.length, sourceFile, error: '',
@@ -335,19 +450,23 @@ test('Recall keeps conflicting keys out of practice until suggested or manual an
   await embed.getByRole('radio', { name: '现成题库' }).click()
   await embed.getByRole('checkbox', { name: '用 AI 整理题干、选项和答案' }).check()
   await embed.getByLabel('选择题库文件').setInputFiles({
-    name: sourceFile, mimeType: 'text/plain', buffer: Buffer.from(stems.join('\n')),
+    name: sourceFile,
+    mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    buffer: Buffer.from('Unreadable Word file for the mocked AI fallback'),
   })
 
   const stemInputs = embed.getByRole('textbox', { name: '题干' })
-  await expect(stemInputs).toHaveCount(4)
+  await expect(stemInputs).toHaveCount(5)
   expect(await stemInputs.evaluateAll((inputs) => inputs.map((input) => input.value))).toEqual(stems)
-  await expect(embed.getByText(/4 题 · 启用 2/)).toBeVisible()
+  await embed.getByRole('button', { name: '批量', exact: true }).click()
+  await embed.getByRole('button', { name: '全部启用', exact: true }).click()
+  await expect(embed.getByText(/5 题 · 启用 2/)).toBeVisible()
   await embed.getByRole('button', { name: '保存并练习' }).click()
   await expect(embed.getByRole('slider', { name: '题量' })).toHaveAttribute('max', '2')
   await embed.getByRole('button', { name: '核对题目', exact: true }).click()
 
-  await embed.getByRole('button', { name: '待确认 2' }).click()
-  await expect(stemInputs).toHaveCount(2)
+  await embed.getByRole('button', { name: '待确认 3' }).click()
+  await expect(stemInputs).toHaveCount(3)
   await expect(stemInputs.first()).toHaveValue(stems[1])
   const suggested = embed.locator('.question-editor').filter({ hasText: /答案与选项不匹配.*D/ })
   await expect(suggested.getByText(/AI 建议答案[：:]\s*B/)).toBeVisible()
@@ -359,23 +478,41 @@ test('Recall keeps conflicting keys out of practice until suggested or manual an
   await suggestedAnswer.fill('D')
   await expect(suggested.getByRole('button', { name: '确认答案', exact: true })).toBeDisabled()
   await suggestedAnswer.fill('')
-  await expect(embed.getByText(/4 题 · 启用 2/)).toBeVisible()
+  await expect(embed.getByText(/5 题 · 启用 2/)).toBeVisible()
   await confirmSuggestion.click()
-  await expect(embed.getByRole('button', { name: '待确认 1' })).toBeVisible()
-  await expect(embed.getByText(/4 题 · 启用 3/)).toBeVisible()
+  await expect(embed.getByRole('button', { name: '待确认 2' })).toBeVisible()
+  await expect(embed.getByText(/5 题 · 启用 3/)).toBeVisible()
 
-  const manualAnswer = embed.getByRole('textbox', { name: '标准答案' })
-  await expect(stemInputs.first()).toHaveValue(stems[3])
+  const manual = embed.locator('.question-editor').filter({ hasText: /答案与选项不匹配.*E/ })
+  const manualAnswer = manual.getByRole('textbox', { name: '标准答案' })
+  await expect(manual.getByRole('textbox', { name: '题干' })).toHaveValue(stems[3])
   await expect(manualAnswer).toHaveValue('')
-  await expect(embed.getByRole('button', { name: '确认 AI 建议', exact: true })).toHaveCount(0)
+  await expect(manual.getByRole('button', { name: '确认 AI 建议', exact: true })).toHaveCount(0)
   await manualAnswer.fill('A')
-  await embed.getByRole('button', { name: '确认答案', exact: true }).click()
+  await manual.getByRole('button', { name: '确认答案', exact: true }).click()
+  await expect(embed.getByRole('button', { name: '待确认 1' })).toBeVisible()
+  await expect(embed.getByText(/5 题 · 启用 4/)).toBeVisible()
+
+  const incomplete = embed.locator('.question-editor')
+  await expect(incomplete.getByRole('textbox', { name: '题干' })).toHaveValue(stems[4])
+  await expect(incomplete.getByRole('textbox', { name: '选项 1 内容' })).toHaveValue('原文选项甲')
+  await expect(incomplete.getByRole('textbox', { name: '选项 2 内容' })).toHaveCount(0)
+  await expect(incomplete.getByRole('textbox', { name: '标准答案' })).toHaveValue('')
+  await expect(incomplete.getByRole('list', { name: 'AI 建议选项' })).toContainText('找回的原文选项乙')
+  await expect(incomplete.getByText(/AI 建议答案[：:]\s*B/)).toBeVisible()
+  await expect(incomplete.getByText('原文列出了两个选项，参考答案为 B')).toBeVisible()
+  await page.screenshot({ path: test.info().outputPath('recall-incomplete-options.png'), animations: 'disabled' })
+  await incomplete.getByRole('button', { name: '确认 AI 建议', exact: true }).click()
   await expect(embed.getByRole('button', { name: '待确认 0' })).toBeVisible()
-  await expect(embed.getByText(/4 题 · 启用 4/)).toBeVisible()
-  await embed.getByRole('button', { name: '全部 4' }).click()
+  await expect(embed.getByText(/5 题 · 启用 5/)).toBeVisible()
+  await embed.getByRole('button', { name: '全部 5' }).click()
   await expect(embed.getByRole('textbox', { name: '标准答案' }).nth(1)).toHaveValue('B')
+  const repaired = embed.locator('.question-editor').nth(4)
+  await expect(repaired.getByRole('textbox', { name: '选项 2 标号' })).toHaveValue('B')
+  await expect(repaired.getByRole('textbox', { name: '选项 2 内容' })).toHaveValue('找回的原文选项乙')
+  await expect(repaired.getByRole('textbox', { name: '标准答案' })).toHaveValue('B')
   await embed.getByRole('button', { name: '保存并练习' }).click()
-  await expect(embed.getByRole('slider', { name: '题量' })).toHaveAttribute('max', '4')
+  await expect(embed.getByRole('slider', { name: '题量' })).toHaveAttribute('max', '5')
 })
 
 test('lecture notes generate questions and a new topic can search the web', async ({ page }) => {

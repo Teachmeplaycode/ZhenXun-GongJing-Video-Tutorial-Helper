@@ -130,6 +130,46 @@ describe('review store recent study sets', () => {
     expect(store.enabledQuestions.map(({ id }) => id)).toEqual(['q_1', 'q_2', 'q_3'])
   })
 
+  it('releases option conflicts only after confirming complete options and a matching key', async () => {
+    const store = useReviewStore()
+    const studySet = makeStudySet()
+    const brokenOptions = [{ label: 'A', text: '甲' }, { label: 'A', text: '乙' }]
+    const repairedOptions = [{ label: 'A', text: '甲' }, { label: 'B', text: '乙' }]
+    const questionable = {
+      ...studySet.questions[0],
+      id: 'q_2',
+      options: brokenOptions,
+      answer: '',
+      answerSource: 'missing' as const,
+      answerNeedsReview: true,
+      optionNeedsReview: true,
+      suggestedOptions: repairedOptions,
+      suggestedAnswer: 'B',
+      warnings: ['选择项不完整或重复：标号重复', '未确定标准答案，提交后需自评'],
+    }
+    studySet.questions.push(questionable, { ...questionable, id: 'q_3', suggestedOptions: brokenOptions, enabled: false })
+    await store.loadStudySet(studySet)
+
+    expect(store.enabledQuestions.map(({ id }) => id)).toEqual(['q_1'])
+    expect(store.currentSet?.questions[1]).toMatchObject({ options: brokenOptions, answer: '' })
+    store.confirmQuestionAnswer('q_2', true)
+    expect(store.currentSet?.questions[1]).toMatchObject({ options: repairedOptions, answer: 'B', answerSource: 'ai', warnings: [] })
+    expect(store.currentSet?.questions[1]).not.toHaveProperty('optionNeedsReview')
+    expect(store.currentSet?.questions[1]).not.toHaveProperty('suggestedOptions')
+
+    store.confirmQuestionAnswer('q_3', true)
+    store.updateQuestion('q_3', { answer: 'A' })
+    store.confirmQuestionAnswer('q_3')
+    expect(store.currentSet?.questions[2]).toMatchObject({ options: brokenOptions, answer: 'A', optionNeedsReview: true })
+
+    store.updateOption('q_3', 1, { label: 'B' })
+    store.confirmQuestionAnswer('q_3')
+    expect(store.currentSet?.questions[2]).toMatchObject({ options: repairedOptions, answer: 'A', enabled: false, warnings: [] })
+    expect(store.currentSet?.questions[2]).not.toHaveProperty('optionNeedsReview')
+    expect(store.currentSet?.questions[2]).not.toHaveProperty('answerNeedsReview')
+    expect(store.enabledQuestions.map(({ id }) => id)).toEqual(['q_1', 'q_2'])
+  })
+
   it('does not turn a manually disabled question on when confirming its answer', async () => {
     const store = useReviewStore()
     const studySet = makeStudySet()
@@ -175,6 +215,53 @@ describe('review store recent study sets', () => {
     expect(store.recentSets.map((set) => set.sourceFile)).toEqual(['补充练习.md', '操作系统.txt'])
     expect(store.currentSet?.id).toBe(current.id)
     expect(saveImportedStudySet).toHaveBeenCalledTimes(2)
+  })
+
+  it('commits an empty PDF bank and its original bytes without waiting for the model', async () => {
+    const store = useReviewStore()
+    store.importMode = 'questions'
+    store.aiImportEnabled = true
+    const file = new File(['%PDF-1.7 scanned source'], '扫描题库.pdf', { type: 'application/pdf' })
+    const network = vi.spyOn(globalThis, 'fetch')
+    try {
+      await store.importFiles([file])
+
+      const set = store.recentSets[0]
+      expect(network).not.toHaveBeenCalled()
+      expect(set).toMatchObject({ sourceFile: file.name, questions: [], aiOrganization: { status: 'queued', requestId: expect.any(String) } })
+      expect(store.importBatch[0]).toMatchObject({ status: 'complete', studySetId: set.id })
+      expect(store.currentSet?.id).toBe(set.id)
+      expect(saveImportedStudySet).toHaveBeenCalledWith(set, [
+        expect.objectContaining({ id: set.sourceAssetId, mimeType: file.type, blob: file }),
+      ])
+    } finally {
+      network.mockRestore()
+    }
+  })
+
+  it('retains locally parsed choices and queues a failed organization with a fresh request ID', async () => {
+    const store = useReviewStore()
+    store.importMode = 'questions'
+    store.aiImportEnabled = true
+    const text = '一、选择题\n1. 已有正确答案？\nA. 甲\nB. 乙\n答案：B\n2. 不匹配的答案？\nA. 甲\nB. 乙\n答案：D'
+    await store.importFiles([new File([text], '题库.txt')])
+
+    const set = store.recentSets[0]
+    expect(set.questions).toEqual([
+      expect.objectContaining({ stem: '已有正确答案？', answer: 'B' }),
+      expect.objectContaining({ stem: '不匹配的答案？', answer: '', answerNeedsReview: true }),
+    ])
+    expect(store.enabledQuestions.map(({ stem }) => stem)).toEqual(['已有正确答案？'])
+    const requestId = set.aiOrganization!.requestId
+    set.aiOrganization = { status: 'failed', requestId, jobId: 'failed-job', error: '模拟上游失败' }
+    await store.retryAiOrganization(set.id)
+
+    const retried = store.recentSets[0]
+    expect(retried.sourceAssetId).toBe(set.sourceAssetId)
+    expect(retried.questions).toEqual(set.questions)
+    expect(retried.aiOrganization).toEqual({ status: 'queued', requestId: expect.any(String) })
+    expect(retried.aiOrganization?.requestId).not.toBe(requestId)
+    expect(saveStudySet).toHaveBeenLastCalledWith(retried)
   })
 
   it('saves original figures with the bank and persists an explicit association', async () => {

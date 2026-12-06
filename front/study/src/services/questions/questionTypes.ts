@@ -1,4 +1,4 @@
-import { READING_WRITING_QUESTION_TYPES, type ImportMode, type ParsedQuestion, type QuestionType, type ReadingWritingQuestionType } from '../../types'
+import { READING_WRITING_QUESTION_TYPES, type ImportMode, type ParsedQuestion, type QuestionOption, type QuestionType, type ReadingWritingQuestionType } from '../../types'
 import { normalizeAnswer } from '../grading/normalize'
 import { isChoiceQuestion, isVisualOnlyQuestion } from './visualQuestion'
 
@@ -31,25 +31,32 @@ export function needsReadingPassage(question: ParsedQuestion, origin?: ImportMod
 }
 
 export function isPracticeQuestion(question: ParsedQuestion, origin?: ImportMode): boolean {
-  return question.enabled && !question.ignored && !question.answerNeedsReview && !needsReadingPassage(question, origin)
+  return question.enabled && !question.ignored && !question.answerNeedsReview && !question.optionNeedsReview
+    && !needsReadingPassage(question, origin)
 }
 
 export function canConfirmQuestionAnswer(question: ParsedQuestion): boolean {
   const answer = normalizeAnswer(question.answer).toUpperCase()
   if (isChoiceQuestion(question)) {
-    const labels = question.options.map((option) => option.label.trim().toUpperCase())
-    return labels.length >= 2 && new Set(labels).size === labels.length
-      && labels.every((label, index) => /^[A-H]$/.test(label) && question.options[index].text.trim())
-      && /^[A-H]+$/.test(answer) && [...answer].every((label) => labels.includes(label))
+    return hasCompleteChoiceOptions(question.options) && /^[A-H]+$/.test(answer)
+      && [...answer].every((label) => question.options.some((option) => option.label.trim().toUpperCase() === label))
   }
+  if (question.optionNeedsReview) return false
   if (question.type === 'true_false') return /^(?:√|×|TRUE|FALSE|T|F|对|错|正确|错误)$/.test(answer)
   return Boolean(question.answer.trim())
 }
 
+export function hasCompleteChoiceOptions(options: QuestionOption[]): boolean {
+  const labels = options.map((option) => option.label.trim().toUpperCase())
+  return labels.length >= 2 && new Set(labels).size === labels.length
+    && labels.every((label, index) => /^[A-H]$/.test(label) && options[index].text.trim())
+}
+
 export function canConfirmSuggestedAnswer(question: ParsedQuestion): boolean {
   const answer = question.suggestedAnswer
-  return Boolean(question.answerNeedsReview && answer && !question.answer.trim() && isChoiceQuestion(question)
-    && canConfirmQuestionAnswer({ ...question, answer }))
+  if (!(question.answerNeedsReview || question.optionNeedsReview) || !answer || question.answer.trim()) return false
+  const proposal = { ...question, options: question.suggestedOptions ?? question.options, answer }
+  return isChoiceQuestion(proposal) && canConfirmQuestionAnswer(proposal)
 }
 
 // Keep banks and in-progress rounds created with the early grouped type usable.

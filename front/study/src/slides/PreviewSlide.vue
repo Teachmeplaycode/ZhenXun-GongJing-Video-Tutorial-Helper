@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { ArrowRight, Loader2, Network, Save, SlidersHorizontal } from 'lucide-vue-next'
+import ImportOrganizationStatus from '../components/ImportOrganizationStatus.vue'
 import OcrPageInspector from '../components/OcrPageInspector.vue'
 import QuestionEditor from '../components/QuestionEditor.vue'
 import { needsReadingPassage } from '../services/questions/questionTypes'
@@ -27,7 +28,8 @@ const missingPassageIds = computed(() => new Set(
   questions.value.filter((question) => needsReadingPassage(question, store.currentSet?.origin)).map((question) => question.id),
 ))
 const pendingReview = computed(() => questions.value.filter((question) =>
-  !question.ignored && (question.answerNeedsReview || question.suggestedType || question.ocrReviewState === 'needs_review' || missingPassageIds.value.has(question.id)),
+  !question.ignored && (question.answerNeedsReview || question.optionNeedsReview || question.suggestedType
+    || question.ocrReviewState === 'needs_review' || missingPassageIds.value.has(question.id)),
 ))
 const typeReviewText = computed(() => {
   const review = store.currentSet?.typeReview
@@ -193,7 +195,12 @@ async function attachFigure(assetId: string) {
       </div>
     </header>
 
-    <div v-if="ocrProgressText || typeReviewText || (store.importing && store.aiJob) || store.error || store.browserOcrMessage" class="banners">
+    <div v-if="store.currentSet?.aiOrganization || ocrProgressText || typeReviewText || (store.importing && store.aiJob) || store.error || store.browserOcrMessage" class="banners">
+      <ImportOrganizationStatus
+        v-if="store.currentSet?.aiOrganization"
+        :organization="store.currentSet.aiOrganization"
+        @retry="store.currentSet && store.retryAiOrganization(store.currentSet.id)"
+      />
       <p v-if="store.importing && store.aiJob" class="banner" role="status"><Loader2 :size="15" class="spin" /> {{ store.aiJob.stage }}</p>
       <p v-if="ocrProgressText" class="banner" :class="{ 'banner--error': store.currentSet?.ocr?.status === 'failed' }">{{ ocrProgressText }}</p>
       <p v-if="typeReviewText" class="banner" role="status">{{ typeReviewText }}</p>

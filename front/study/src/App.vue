@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useFrameSeekBridge } from './frameSeekBridge'
+import { useBankOrganization } from './services/importers/bankOrganization'
 import AppHeader from './components/AppHeader.vue'
 import AsciiField from './components/AsciiField.vue'
 import SlideDeck from './components/SlideDeck.vue'
@@ -18,6 +19,7 @@ import LibraryStation from './stations/LibraryStation.vue'
 import MemoryStation from './stations/MemoryStation.vue'
 
 const store = useReviewStore()
+useBankOrganization(store)
 const embedded = window.parent !== window
 const view = computed(() => store.station ?? ([embedded ? 'library' : 'home', 'bank', 'setup', 'quiz', 'result'][store.slideIndex] ?? 'home'))
 const viewIndex = computed(() => ['home', 'bank', 'setup', 'quiz', 'result', 'graph', 'recite', 'mistakes', 'library', 'memory'].indexOf(view.value === 'import' ? 'home' : view.value))

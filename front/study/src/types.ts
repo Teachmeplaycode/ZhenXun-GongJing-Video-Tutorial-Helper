@@ -96,7 +96,9 @@ export type ParsedQuestion = {
   reference?: QuestionReference
   answerSource?: 'source' | 'ai' | 'missing'
   answerNeedsReview?: boolean
+  optionNeedsReview?: boolean
   suggestedAnswer?: string
+  suggestedOptions?: QuestionOption[]
   answerRepairNote?: string
   sourceLabel?: string
   blankAnswers?: string[][]
@@ -112,10 +114,24 @@ export type ParsedQuestion = {
   figureAssetIds?: string[]
 }
 
+export type StudySetAiOrganization = {
+  status: 'queued' | 'processing' | 'complete' | 'failed'
+  requestId: string
+  jobId?: string
+  stage?: string
+  completedBatches?: number
+  totalBatches?: number
+  suggestedCount?: number
+  warning?: string
+  error?: string
+}
+
 export type StudySet = {
   id: string
   title: string
   sourceFile: string
+  sourceAssetId?: string
+  aiOrganization?: StudySetAiOrganization
   questions: ParsedQuestion[]
   knowledge?: KnowledgePoint[]
   origin?: ImportMode
