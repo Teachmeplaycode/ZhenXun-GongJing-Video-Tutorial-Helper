@@ -10,7 +10,6 @@ export const COMMANDS = [
   { key: '卡点', glyph: 'compass', hint: '拆解关键过程、衔接与卡点', text: '结合我的问题和实际素材，按顺序拆解视频中的关键过程、前后衔接和容易卡住的地方，每项注明时间点。软件讲操作，课程讲推导，影视讲镜头与剪辑表达。' },
   { key: QUIZ_COMMAND, glyph: 'clover', kind: 'skill', hint: '从当前视频出题，可指定题数和题型', text: '根据当前视频的画面、转写和对话证据生成练习，默认 8 道题。可补充题数、题型和考查重点。' },
   { key: '科普核查', glyph: SKILL_GLYPHS['skill.factcheck'], kind: 'skill', hint: '技能：逐条核查视频里的说法', text: '用科普核查技能，逐条核查这个视频里的健康和科学说法。' },
-  { key: '反诈识别', glyph: SKILL_GLYPHS['skill.antifraud'], kind: 'skill', hint: '技能：识别诈骗与引流风险', text: '用反诈识别技能，看看这个视频有没有诈骗或引流风险。' },
   { key: '核实', glyph: 'star', hint: '查资料核实某个说法', text: '核实视频里的主要说法是否正确，请查资料并给出来源链接。' },
   { key: '论文', glyph: 'lily', hint: '找相关的学术论文', text: '找几篇和这个视频主题相关的学术论文，说明它们和视频内容的关系。' },
   { key: '细看', glyph: 'whirl', hint: '仔细看某一段画面', text: '仔细看 00:00 到 00:30 这段画面，描述具体发生了什么。' },

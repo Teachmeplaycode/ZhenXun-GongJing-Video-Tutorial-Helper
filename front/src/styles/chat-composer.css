@@ -34,6 +34,7 @@
 
 .composer__bar .composer__action {
   flex: none;
+  margin-left: auto;
   width: calc(var(--composer-cut-width) - 10px);
   min-height: 44px;
   gap: var(--sp-6);

@@ -315,8 +315,6 @@ export default function Composer({ draft, setDraft, command = null, setCommand, 
             onClick={() => { setManualMenu(!menuOpen); setDismissed(menuOpen); setActive(0); setGhost(''); inputRef.current?.focus() }} title="常用任务">
             <Glyph name="pinwheel" className="command-glyph" /> 命令
           </button>
-          {/* the scope first; what the video holds (sentences, captions…) on hover, to keep the row short */}
-          <span className="composer__scope mono-sm" title={scopeNote}>{linksToImport ? scopeNote : String(scopeNote || '').split(' · ')[0]}</span>
           {running ? (
             <button type="button" className="btn btn--dark btn--icon composer__action" onClick={onStop} disabled={stopping} aria-label="停止" title={stopping ? '正在停止' : '停止'}><IconStop /></button>
           ) : (
