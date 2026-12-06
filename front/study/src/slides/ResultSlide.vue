@@ -121,6 +121,7 @@ async function jumpToWrong() {
         :show-answer="store.showStandardAnswers"
         :assessment-pending="store.submitting"
         :asset-url="result.question.visual ? store.assetUrls[result.question.visual.assetId] : undefined"
+        :figure-urls="store.assetUrls"
         @self-assess="store.selfAssessResult"
       />
       <p v-if="!store.filteredResults.length" class="empty-panel muted">这个筛选下没有题目。</p>

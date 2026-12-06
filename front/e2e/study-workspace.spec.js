@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { expect, test } from '@playwright/test'
 import { MockApi } from './mock-api.js'
 
@@ -205,6 +206,99 @@ test('direct Recall material import submits the chosen per-point count and quest
   expect(uploaded).toContain('name="perPoint"\r\n\r\n3')
   expect(uploaded).toContain('name="types"\r\n\r\nshort')
   expect(requests).toHaveLength(0)
+})
+
+test('Recall shows imported Word figures on the right questions and preserves manual assignments after reload', async ({ page }) => {
+  const mock = new MockApi(page)
+  await mock.install()
+  await captureQuestions(page)
+  const stems = ['读题图，选择符合图示的选项。', '这一题的插图留待手动关联。']
+  const assignedIds = ['word-figure-a', 'word-figure-b']
+  const unassignedId = 'word-figure-c'
+  const jpeg = readFileSync(new URL('./fixtures/frame.jpg', import.meta.url)).toString('base64')
+  const png = readFileSync(new URL('./fixtures/ocr-course.png', import.meta.url)).toString('base64')
+  const figureAssets = [
+    { id: assignedIds[0], mimeType: 'image/jpeg', dataUrl: `data:image/jpeg;base64,${jpeg}`, width: 160, height: 90 },
+    { id: assignedIds[1], mimeType: 'image/png', dataUrl: `data:image/png;base64,${png}`, width: 960, height: 300 },
+    { id: unassignedId, mimeType: 'image/jpeg', dataUrl: `data:image/jpeg;base64,${jpeg}`, width: 160, height: 90 },
+  ]
+  const questions = stems.map((stem, index) => ({
+    id: `word-question-${index + 1}`, type: 'choice', stem, raw: stem, enabled: true,
+    options: [{ label: 'A', text: '选项甲' }, { label: 'B', text: '选项乙' }],
+    answer: 'A', answerSource: 'source', confidence: 0.85, warnings: [],
+    ...(index === 0 ? { figureAssetIds: assignedIds } : {}),
+  }))
+  const title = 'Word 配图题库'
+  const sourceFile = `${title}.docx`
+  const job = {
+    id: 'recall-word-figures', status: 'complete', stage: '已完成', mode: 'questions',
+    completedBatches: 1, totalBatches: 1, questionCount: questions.length, sourceFile, error: '',
+    result: { title, text: '', sourceFile, questions, figureAssets, unassignedFigureAssetIds: [unassignedId] },
+  }
+  await page.route('**/api/study/recall/api/ai/imports', (route) => route.fulfill({ json: job }))
+  await page.route(`**/api/study/recall/api/ai/imports/${job.id}`, (route) => route.fulfill({ json: job }))
+
+  await page.goto('/')
+  const { rail, study, embed } = await openPractice(page)
+  await study.getByRole('button', { name: '导入资料出题', exact: true }).click()
+  await embed.getByRole('radio', { name: '现成题库' }).click()
+  await embed.getByRole('checkbox', { name: '用 AI 整理题干、选项和答案' }).check()
+  await embed.getByLabel('选择题库文件').setInputFiles({
+    name: sourceFile,
+    mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    buffer: Buffer.from('DOCX upload for the mocked Recall API'),
+  })
+
+  const editors = embed.locator('.question-editor')
+  const first = editors.nth(0)
+  const second = editors.nth(1)
+  const figureName = /^题图 \d+$/
+  const firstFigures = first.getByRole('img', { name: figureName })
+  const secondFigures = second.getByRole('img', { name: figureName })
+  await expect(first.getByRole('textbox', { name: '题干' })).toHaveValue(stems[0])
+  await expect(second.getByRole('textbox', { name: '题干' })).toHaveValue(stems[1])
+  await expect(firstFigures).toHaveCount(2)
+  await expect.poll(() => firstFigures.evaluateAll((images) => images.map((image) => image.naturalWidth))).toEqual([160, 960])
+  await expect(secondFigures).toHaveCount(0)
+  await page.screenshot({ path: test.info().outputPath('recall-word-figures-preview.png'), animations: 'disabled' })
+
+  await embed.getByRole('button', { name: '保存并练习' }).click()
+  await embed.getByRole('button', { name: '开始作答' }).click()
+  const quiz = embed.locator('.quiz-page')
+  const quizHeading = quiz.getByRole('heading', { level: 2 })
+  const quizFigures = quiz.getByRole('img', { name: figureName })
+  const nextQuestion = quiz.getByRole('button', { name: '下一题', exact: true })
+  await expect(quizHeading).toBeVisible()
+  const startsWithPlainQuestion = await quizHeading.textContent() === stems[1]
+  if (startsWithPlainQuestion) {
+    await expect(quizFigures).toHaveCount(0)
+    await nextQuestion.click()
+  }
+  await expect(quizHeading).toHaveText(stems[0])
+  await expect(quizFigures).toHaveCount(2)
+  await expect.poll(() => quizFigures.evaluateAll((images) => images.map((image) => image.naturalWidth))).toEqual([160, 960])
+  await page.screenshot({ path: test.info().outputPath('recall-word-figures-quiz.png'), animations: 'disabled' })
+  if (!startsWithPlainQuestion) {
+    await nextQuestion.click()
+    await expect(quizHeading).toHaveText(stems[1])
+    await expect(quizFigures).toHaveCount(0)
+  }
+
+  await embed.getByRole('button', { name: '核对题目', exact: true }).click()
+  await second.getByRole('textbox', { name: '题干' }).click()
+  await embed.getByText('待分配题图 1 张', { exact: true }).click()
+  await expect(embed.getByRole('img', { name: '待分配题图 1' })).toBeVisible()
+  await embed.getByRole('button', { name: '关联到所选题', exact: true }).click()
+  await expect(secondFigures).toHaveCount(1)
+  await expect.poll(() => secondFigures.first().evaluate((image) => image.naturalWidth)).toBe(160)
+  await expect(embed.getByText('待分配题图 1 张', { exact: true })).toHaveCount(0)
+
+  await page.reload()
+  await rail.getByRole('button', { name: '个人知识库' }).click()
+  const bank = embed.getByRole('listitem').filter({ hasText: title })
+  await bank.getByRole('button', { name: '查看题目', exact: true }).click()
+  await expect.poll(() => firstFigures.evaluateAll((images) => images.map((image) => image.naturalWidth))).toEqual([160, 960])
+  await expect.poll(() => secondFigures.first().evaluate((image) => image.naturalWidth)).toBe(160)
 })
 
 test('Recall keeps conflicting keys out of practice until suggested or manual answers are confirmed', async ({ page }) => {

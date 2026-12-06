@@ -123,6 +123,7 @@ onBeforeUnmount(() => {
         :total="total"
         :value="store.answers[currentQuestion.id]"
         :asset-url="currentQuestion.visual ? store.assetUrls[currentQuestion.visual.assetId] : undefined"
+        :figure-urls="store.assetUrls"
         @answer="onAnswer"
         @busy="editingAnswerImage = $event"
       />

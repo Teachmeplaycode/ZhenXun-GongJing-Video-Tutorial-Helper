@@ -1,7 +1,7 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { QUESTION_TYPES, type Attempt, type OcrPage, type StudySet } from '../types'
-import { listAttempts, recordReviewStats, reviseAttemptLanguageReviews, saveAttempt, saveImportedStudySet } from '../services/db/indexedDb'
+import { listAttempts, recordReviewStats, reviseAttemptLanguageReviews, saveAttempt, saveImportedStudySet, saveStudySet } from '../services/db/indexedDb'
 import { setBrowserOcrAdapter } from '../services/importers/browserOcr'
 import { useReviewStore } from './review'
 import { judgeRequest, requestCodeReview } from '../services/judge/codeReview'
@@ -175,6 +175,48 @@ describe('review store recent study sets', () => {
     expect(store.recentSets.map((set) => set.sourceFile)).toEqual(['补充练习.md', '操作系统.txt'])
     expect(store.currentSet?.id).toBe(current.id)
     expect(saveImportedStudySet).toHaveBeenCalledTimes(2)
+  })
+
+  it('saves original figures with the bank and persists an explicit association', async () => {
+    const store = useReviewStore()
+    const studySet = makeStudySet()
+    const [question] = studySet.questions
+    const figureAssets = ['fig-linked', 'fig-pending'].map((id) => ({
+      id, mimeType: 'image/png', dataUrl: 'data:image/png;base64,AA==', width: 1, height: 1,
+    }))
+    const imported = await store.persistImportedFile({
+      title: studySet.title,
+      sourceFile: studySet.sourceFile,
+      text: '',
+      questions: [
+        { ...question, figureAssetIds: ['fig-linked', 'fig-pending', 'fig-unknown'] },
+        { ...question, id: 'q_2', stem: '第二题' },
+      ],
+      figureAssets,
+      unassignedFigureAssetIds: ['fig-pending'],
+    })
+
+    expect(imported.questions[0].figureAssetIds).toEqual(['fig-linked'])
+    expect(imported.unassignedFigureAssetIds).toEqual(['fig-pending'])
+    expect(saveImportedStudySet).toHaveBeenCalledWith(imported, figureAssets.map(({ id }) =>
+      expect.objectContaining({ id, studySetId: imported.id, mimeType: 'image/png', blob: expect.any(Blob) }),
+    ))
+    await store.loadStudySet(imported)
+
+    vi.mocked(saveStudySet).mockRejectedValueOnce(new Error('存储暂时不可用'))
+    await store.attachQuestionFigure('q_2', 'fig-pending')
+    expect(store.currentSet?.unassignedFigureAssetIds).toEqual(['fig-pending'])
+    expect(store.currentSet?.questions[1].figureAssetIds).toBeUndefined()
+
+    await store.attachQuestionFigure('q_2', 'fig-pending')
+    expect(saveStudySet).toHaveBeenLastCalledWith(expect.objectContaining({
+      unassignedFigureAssetIds: [],
+      questions: [expect.objectContaining({ id: 'q_1', figureAssetIds: ['fig-linked'] }),
+        expect.objectContaining({ id: 'q_2', figureAssetIds: ['fig-pending'] })],
+    }))
+    await store.loadStudySet(store.recentSets[0])
+    expect(store.currentSet?.questions[1].figureAssetIds).toEqual(['fig-pending'])
+    expect(store.currentSet?.unassignedFigureAssetIds).toEqual([])
   })
 
   it('cancels the active and remaining files without saving incomplete banks', async () => {

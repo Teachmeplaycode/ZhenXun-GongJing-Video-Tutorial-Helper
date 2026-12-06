@@ -7,6 +7,7 @@ import { splitExpectedAnswer } from '../services/grading/normalize'
 import { isChoiceQuestion, isVisualOnlyQuestion, visualQuestionTypeLabel } from '../services/questions/visualQuestion'
 import { isMathQuestionType } from '../services/questions/mathResponse'
 import QuestionVisualImage from './QuestionVisualImage.vue'
+import QuestionFigures from './QuestionFigures.vue'
 import ReadingPassage from './ReadingPassage.vue'
 import MathAnswerFields from './MathAnswerFields.vue'
 import AnswerAssist from './AnswerAssist.vue'
@@ -18,6 +19,7 @@ const props = defineProps<{
   total: number
   value: string | string[] | undefined
   assetUrl?: string
+  figureUrls?: Record<string, string>
 }>()
 
 const emit = defineEmits<{
@@ -143,6 +145,7 @@ function blankIndex(part: string): number {
       :visual="question.visual"
       :asset-url="assetUrl"
     />
+    <QuestionFigures :asset-ids="question.figureAssetIds" :asset-urls="figureUrls" />
 
     <p v-if="visualOnly && !assetUrl" class="error-line" role="status">题目截图暂未加载。</p>
 

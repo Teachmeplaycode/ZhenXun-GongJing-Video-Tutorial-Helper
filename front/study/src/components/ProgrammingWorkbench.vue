@@ -3,6 +3,7 @@ import { computed, defineAsyncComponent, nextTick, ref, watch } from 'vue'
 import { AlignLeft, ClipboardCheck, Loader2, Play, Send, Sparkles } from 'lucide-vue-next'
 import CodeRunPanel from './CodeRunPanel.vue'
 import CodeReviewPanel from './CodeReviewPanel.vue'
+import QuestionFigures from './QuestionFigures.vue'
 import { useReviewStore } from '../stores/review'
 import { readLocal, writeLocal } from '../services/db/browserStorage'
 import { runCode } from '../services/judge/codeJudge'
@@ -113,6 +114,7 @@ async function execute(mode: 'run' | 'submit') {
       <header><span class="mono">第 {{ index + 1 }} / {{ total }} 题</span><span class="type-pill">编程题</span></header>
       <h2>题目描述</h2>
       <p class="programming-stem">{{ question.stem }}</p>
+      <QuestionFigures :asset-ids="question.figureAssetIds" :asset-urls="store.assetUrls" />
       <section v-for="(sample, i) in samples" :key="i" class="programming-sample">
         <h3>样例 {{ i + 1 }}</h3>
         <div class="code-case-fields">

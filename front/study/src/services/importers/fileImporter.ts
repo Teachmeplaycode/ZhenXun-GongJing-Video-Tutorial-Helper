@@ -1,5 +1,7 @@
 import { recallApiUrl } from '../recallApi'
 import type { ImportedOcr, ImportedText, ImportOptions, OcrLine, OcrPage } from '../../types'
+import { bindDocxFigures, extractDocxFigures } from './docxFigures'
+import { buildQuestionsFromImport } from './importedQuestions'
 
 const TEXT_EXTENSIONS = new Set(['md', 'markdown', 'txt'])
 const IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'webp', 'bmp', 'tif', 'tiff'])
@@ -23,12 +25,28 @@ export async function importStudyFile(file: File, options: ImportOptions = { tex
     const result = await mammoth.extractRawText({ arrayBuffer })
     const text = normalizeText(result.value)
 
-    return {
+    const imported: ImportedText = {
       title: withoutExtension(file.name),
       sourceFile: file.name,
       text,
       ocr: options.textOcrEnabled ? createSyntheticTextOcr(text) : undefined,
     }
+    try {
+      const { html, figureAssets, unreadable } = await extractDocxFigures(arrayBuffer, signal)
+      const importWarnings = unreadable ? [`${unreadable} 张 Word 内嵌图片无法读取或超过导入容量。`] : []
+      if (figureAssets.length) {
+        const bindings = bindDocxFigures(html, figureAssets, buildQuestionsFromImport(imported))
+        if (bindings.unassignedFigureAssetIds.length) {
+          importWarnings.push(`${bindings.unassignedFigureAssetIds.length} 张原图需要在核对题目中手动关联。`)
+        }
+        Object.assign(imported, bindings, { figureAssets })
+      }
+      if (importWarnings.length) imported.importWarnings = importWarnings
+    } catch {
+      signal?.throwIfAborted()
+      imported.importWarnings = ['未能提取 Word 内嵌图片，已保留可读取的文字。']
+    }
+    return imported
   }
 
   if (TEXT_EXTENSIONS.has(extension)) {

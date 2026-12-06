@@ -6,6 +6,7 @@ import { isChoiceQuestion, isVisualOnlyQuestion, QUESTION_TYPE_LABELS, visualQue
 import { canConfirmQuestionAnswer, canConfirmSuggestedAnswer } from '../services/questions/questionTypes'
 import { isMathQuestionType } from '../services/questions/mathResponse'
 import QuestionVisualImage from './QuestionVisualImage.vue'
+import QuestionFigures from './QuestionFigures.vue'
 import QuestionReferenceLink from './QuestionReferenceLink.vue'
 import CodeTestEditor from './CodeTestEditor.vue'
 
@@ -15,6 +16,7 @@ const props = defineProps<{
   canMergeNext: boolean
   selected?: boolean
   assetUrl?: string
+  figureUrls?: Record<string, string>
   passageMissing?: boolean
 }>()
 
@@ -104,6 +106,7 @@ function patchOption(optionIndex: number, field: keyof QuestionOption, event: Ev
       :visual="question.visual"
       :asset-url="assetUrl"
     />
+    <QuestionFigures :asset-ids="question.figureAssetIds" :asset-urls="figureUrls" />
 
     <p v-if="visualOnly" class="visual-editor-note">
       交卷时，视觉模型会结合当前题图和作答评分。可以选择计算题、作图题或证明题以使用对应的作答方式。

@@ -109,6 +109,7 @@ export type ParsedQuestion = {
   ignored?: boolean
   ocrReviewState?: OcrReviewState
   visual?: QuestionVisual
+  figureAssetIds?: string[]
 }
 
 export type StudySet = {
@@ -120,6 +121,7 @@ export type StudySet = {
   origin?: ImportMode
   typeReview?: QuestionTypeReview
   importWarnings?: string[]
+  unassignedFigureAssetIds?: string[]
   ocr?: {
     enabled: boolean
     mode: OcrImportMode
@@ -265,6 +267,8 @@ export type ImportedText = {
   typeReview?: QuestionTypeReview
   importWarnings?: string[]
   ocr?: ImportedOcr
+  figureAssets?: ImportedOcrAsset[]
+  unassignedFigureAssetIds?: string[]
 }
 
 export type ImportBatchItem = {

@@ -7,6 +7,7 @@ import { isChoiceQuestion, isVisualOnlyQuestion } from '../services/questions/vi
 import { isMathQuestionType } from '../services/questions/mathResponse'
 import { canSelfAssessResult, isScoreIncluded, usesRuleBasedScore } from '../services/grading/grader'
 import QuestionVisualImage from './QuestionVisualImage.vue'
+import QuestionFigures from './QuestionFigures.vue'
 import ReadingPassage from './ReadingPassage.vue'
 import MathAnswerView from './MathAnswerView.vue'
 import QuestionReferenceLink from './QuestionReferenceLink.vue'
@@ -19,6 +20,7 @@ const props = defineProps<{
   showAnswer: boolean
   assessmentPending?: boolean
   assetUrl?: string
+  figureUrls?: Record<string, string>
 }>()
 
 const emit = defineEmits<{
@@ -138,6 +140,7 @@ function isExpectedOption(label: string): boolean {
       :visual="props.result.question.visual"
       :asset-url="props.assetUrl"
     />
+    <QuestionFigures :asset-ids="result.question.figureAssetIds" :asset-urls="figureUrls" />
 
     <div v-if="canSelfAssess && !gradePending" class="self-assess-panel">
       <p>{{ selfAssessmentText }}</p>

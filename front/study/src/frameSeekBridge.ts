@@ -82,9 +82,16 @@ function isStructuredQuestion(question: ParsedQuestion, hasSection: boolean) {
 }
 
 function existingQuestionBank(imported: ImportedText): ImportedText | undefined {
-  if (imported.questions?.length) return imported
+  if (imported.questions?.length && !imported.figureAssets?.length) return imported
   const hasSection = imported.text.split('\n').some((line) => QUESTION_SECTION.test(line.trim()))
     || hasAnnotatedSections(imported.text)
+  if (imported.questions?.length && imported.figureAssets?.length) {
+    const questions = imported.questions.filter((question) => isStructuredQuestion(question, hasSection))
+    if (!questions.length) return undefined
+    const attached = new Set(questions.flatMap((question) => question.figureAssetIds ?? []))
+    const unassignedFigureAssetIds = imported.figureAssets.filter(({ id }) => !attached.has(id)).map(({ id }) => id)
+    return { ...imported, questions, unassignedFigureAssetIds }
+  }
   const ocr = imported.ocr
   const candidates = ocr?.pages.flatMap((page) => (page.candidates ?? []).map((candidate) => ({
     id: `q_${page.pageNumber}_${candidate.id}`,

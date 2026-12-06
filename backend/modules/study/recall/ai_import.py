@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import io
 import json
 import os
 import re
@@ -12,15 +11,14 @@ import sqlite3
 import time
 import unicodedata
 import uuid
-import zipfile
 from pathlib import Path
 from typing import Optional
-from xml.etree import ElementTree
 
 import httpx
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
+from .docx_import import FIGURE_INSTRUCTION, FIGURE_MARKER, bind_docx_figures, extract_docx_figures, extract_docx_text
 from .ocr_core import RUNTIME_ROOT
 from .question_type_review import QUESTION_TYPE_NAMES, classify_question, question_type_data, SYSTEM_PROMPT as TYPE_REVIEW_PROMPT, parse_type_review
 from .settings_store import SettingsStore, api_status, ollama_status, resolve_role_model, set_default_store
@@ -247,18 +245,25 @@ class AiImportService:
                     return
                 filename = job["sourceFile"]
                 extension = Path(filename).suffix.lower()
+                docx = extract_docx_figures(content) if extension == ".docx" and isinstance(content, bytes) else None
                 if isinstance(content, str) or extension in TEXT_EXTENSIONS or (text_pdf and extension == ".pdf"):
-                    text = content if isinstance(content, str) else extract_text(content, extension)
+                    text = docx.text if docx else content if isinstance(content, str) else extract_text(content, extension)
                     chunks = chunk_text(text)
                     job["totalBatches"] = len(chunks)
                     questions = []
                     for index, chunk in enumerate(chunks):
                         job.update(stage=f"整理第 {index + 1}/{len(chunks)} 批题目")
                         self.put_job(job)
-                        batch = await self.generate(job, client, settings, [{"type": "text", "text": chunk}],
-                                                    "整理下面这一批的全部题目，hasMore 必须为 false。")
+                        instruction = "整理下面这一批的全部题目，hasMore 必须为 false。"
+                        has_figures = bool(docx and FIGURE_MARKER.search(chunk))
+                        if has_figures:
+                            instruction += FIGURE_INSTRUCTION
+                        batch = await self.generate(job, client, settings, [{"type": "text", "text": chunk}], instruction,
+                                                    allow_figures=has_figures)
                         if batch["hasMore"]:
                             raise ValueError("当前批次未完整返回，请缩小文件后重试")
+                        if docx:
+                            bind_docx_figures(batch["questions"], chunk, docx.question_refs)
                         questions.extend(batch["questions"])
                         job.update(completedBatches=index + 1, questionCount=len(questions))
                         self.put_job(job)
@@ -289,9 +294,22 @@ class AiImportService:
                     raise ValueError("没有识别到题目，请检查文件是否包含清晰的题目内容")
                 normalize_source_labels(questions)
                 result = {"title": Path(filename).stem, "sourceFile": filename, "text": "", "questions": questions}
+                notices = []
                 conflicts = sum(bool(question.get("answerNeedsReview")) for question in questions)
                 if conflicts:
-                    result["importWarnings"] = [f"{conflicts} 道题的答案与选项不匹配，已保留题目，请到「核对题目」确认答案。"]
+                    notices.append(f"{conflicts} 道题的答案与选项不匹配，已保留题目，请到「核对题目」确认答案。")
+                if docx:
+                    if docx.assets:
+                        result["figureAssets"] = docx.assets
+                        attached = {asset_id for question in questions for asset_id in question.get("figureAssetIds", [])}
+                        unassigned = [asset["id"] for asset in docx.assets if asset["id"] not in attached]
+                        if unassigned:
+                            result["unassignedFigureAssetIds"] = unassigned
+                            notices.append(f"{len(unassigned)} 张图片未自动关联题目，可在「核对题目」检查原图并添加。")
+                    if docx.missing:
+                        notices.append(f"{docx.missing} 个内嵌图片引用无法读取，建议核对原文。")
+                if notices:
+                    result["importWarnings"] = notices
                 if settings["localTypeReview"]:
                     result["typeReview"] = await self.review_types(job, questions)
                 job.update(status="complete", stage="题库整理完成", result=result)
@@ -458,8 +476,9 @@ class AiImportService:
         job.update(status="complete", stage=stage, questionCount=len(questions), knowledgeCount=len(points), result=result)
         return remote_file
 
-    async def generate(self, job, client, settings, parts, instruction):
-        batch = await self.chat(client, settings, SYSTEM_PROMPT, parts, instruction, normalize_batch)
+    async def generate(self, job, client, settings, parts, instruction, *, allow_figures=False):
+        batch = await self.chat(client, settings, SYSTEM_PROMPT, parts, instruction,
+                                lambda raw: normalize_batch(raw, allow_figures=allow_figures))
         pending = {question["id"]: question for question in batch["questions"] if question.get("answerNeedsReview")}
         if pending:
             job.update(stage=f"AI 复核 {len(pending)} 道答案冲突题")
@@ -629,7 +648,7 @@ def normalize_answer_repairs(raw, pending):
     return repairs
 
 
-def normalize_batch(raw, generated=False):
+def normalize_batch(raw, generated=False, *, allow_figures=False):
     payload = json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip()))
     if not isinstance(payload.get("questions"), list) or not isinstance(payload.get("hasMore"), bool):
         raise ValueError("questions 必须为数组，hasMore 必须为布尔值")
@@ -717,6 +736,9 @@ def normalize_batch(raw, generated=False):
             "raw": stem, "confidence": 0.85 if source == "source" or generated else 0.65, "warnings": warnings, "enabled": True})
         if answer_conflict:
             questions[-1]["answerNeedsReview"] = True
+        figure_refs = item.get("figureRefs")
+        if allow_figures and isinstance(figure_refs, list):
+            questions[-1]["figureRefs"] = [ref for ref in figure_refs if isinstance(ref, str) and re.fullmatch(r"F\d+", ref)]
         if kind == "writing":
             answer_language = required_writing_language(stem) or item.get("answerLanguage")
             if answer_language in ("en", "zh"):
@@ -807,16 +829,7 @@ def extract_text(content, extension):
             return content.decode("utf-8-sig")
         except UnicodeDecodeError as error:
             raise ValueError("文本文件需使用 UTF-8 编码") from error
-    try:
-        with zipfile.ZipFile(io.BytesIO(content)) as archive:
-            info = archive.getinfo("word/document.xml")
-            if info.file_size > 16 * 1024 * 1024:
-                raise ValueError("Word 解压后内容过大，请拆分文件")
-            document = ElementTree.fromstring(archive.read(info))
-    except (zipfile.BadZipFile, KeyError, ElementTree.ParseError) as error:
-        raise ValueError("无法读取 Word 文件，请确认文件为有效的 docx") from error
-    ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
-    return "\n".join("".join(node.text or "" for node in p.iter() if node.tag.endswith("}t")) for p in document.findall(".//w:body//w:p", ns))
+    return extract_docx_text(content)
 
 
 ENGLISH_SECTION_PATTERN = re.compile(
@@ -850,7 +863,8 @@ def chunk_text(text, target=6500):
         section = (re.match(r"^\s*[一二三四五六七八九十]+[、.．]\s*(?:单项选择|多项选择|选择|填空|判断|简答|编程|计算|论述)题", line)
                    or ENGLISH_SECTION_PATTERN.match(line) or SPECIALIZED_SECTION_PATTERN.match(line))
         question = re.match(r"^\s*(?:\d+[.．、)]\s*[^\d]|编程题[一二三四五六七八九十\d]+)", line)
-        unnumbered_question = objective_section and after_answer and line.strip()
+        figure_line = bool(line.strip()) and not FIGURE_MARKER.sub("", line).strip()
+        unnumbered_question = objective_section and after_answer and line.strip() and not figure_line
         # Keep a shared passage with its questions when crossing the soft batched-input limit.
         boundary = section or (ENGLISH_PASSAGE_MARKER.match(line) if passage_section else question or unnumbered_question)
         if size >= target and boundary:
@@ -861,7 +875,7 @@ def chunk_text(text, target=6500):
             heading = line
             objective_section = bool(re.search(r"选择|填空|判断|词汇|单词拼写|vocabulary|cloze", line, flags=re.I))
             passage_section = bool(ENGLISH_PASSAGE_SECTION.search(line))
-        if line.strip():
+        if line.strip() and not figure_line:
             after_answer = bool(re.match(r"^\s*(?:参考答案|答案|answer)\s*[:：]", line, flags=re.I))
         current.append(line)
         size += len(line) + 1

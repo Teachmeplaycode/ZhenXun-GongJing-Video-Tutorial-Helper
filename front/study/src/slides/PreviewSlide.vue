@@ -16,8 +16,13 @@ const showSettings = ref(false)
 const draggedQuestionId = ref('')
 const previewFilter = ref<PreviewFilter>('current')
 const missingOnly = ref(false)
+const attachingFigure = ref(false)
 
 const questions = computed(() => store.currentSet?.questions ?? [])
+const unassignedFigures = computed(() => store.currentSet?.unassignedFigureAssetIds ?? [])
+const selectedFigureQuestion = computed(() => questions.value.find((question) =>
+  question.id === selectedQuestionId.value && !question.ignored,
+))
 const missingPassageIds = computed(() => new Set(
   questions.value.filter((question) => needsReadingPassage(question, store.currentSet?.origin)).map((question) => question.id),
 ))
@@ -137,6 +142,16 @@ function questionIndex(question: ParsedQuestion): number {
 function updateMissingAnswerType(event: Event) {
   store.setMissingAnswerType((event.target as HTMLSelectElement).value as QuestionType)
 }
+
+async function attachFigure(assetId: string) {
+  if (!selectedFigureQuestion.value || attachingFigure.value) return
+  attachingFigure.value = true
+  try {
+    await store.attachQuestionFigure(selectedFigureQuestion.value.id, assetId)
+  } finally {
+    attachingFigure.value = false
+  }
+}
 </script>
 
 <template>
@@ -151,7 +166,7 @@ function updateMissingAnswerType(event: Event) {
         </p>
       </div>
       <div class="page-head__actions">
-        <button v-if="!store.hasKnowledge" type="button" class="btn-outline" :disabled="store.importing || !store.enabledQuestions.length" title="让 Agent 把这些题归入知识点，生成图谱和背诵卡" @click="store.deriveKnowledge()">
+        <button v-if="!store.hasKnowledge" type="button" class="btn-outline" :disabled="attachingFigure || store.importing || !store.enabledQuestions.length" title="让 Agent 把这些题归入知识点，生成图谱和背诵卡" @click="store.deriveKnowledge()">
           <Network :size="16" /> {{ store.importing ? '归纳中…' : '归纳知识点' }}
         </button>
         <div class="menu-wrap">
@@ -173,8 +188,8 @@ function updateMissingAnswerType(event: Event) {
             </label>
           </div>
         </div>
-        <button type="button" class="btn-outline" @click="store.saveCurrentSet()"><Save :size="16" /> 保存</button>
-        <button type="button" class="btn-dark" :disabled="!store.enabledQuestions.length" @click="store.finishPreview">保存并练习 <ArrowRight :size="16" /></button>
+        <button type="button" class="btn-outline" :disabled="attachingFigure" @click="store.saveCurrentSet()"><Save :size="16" /> 保存</button>
+        <button type="button" class="btn-dark" :disabled="attachingFigure || !store.enabledQuestions.length" @click="store.finishPreview">保存并练习 <ArrowRight :size="16" /></button>
       </div>
     </header>
 
@@ -198,6 +213,25 @@ function updateMissingAnswerType(event: Event) {
       </div>
       <button type="button" class="chip" :aria-pressed="missingOnly" :disabled="!missingAnswerCount" @click="missingOnly = !missingOnly">只看缺答案 {{ missingAnswerCount }}</button>
     </div>
+
+    <details v-if="unassignedFigures.length" class="unassigned-figures card">
+      <summary>待分配题图 {{ unassignedFigures.length }} 张</summary>
+      <p v-if="selectedFigureQuestion" class="muted">
+        当前选中第 {{ questionIndex(selectedFigureQuestion) + 1 }} 题 · {{ selectedFigureQuestion.stem.slice(0, 100) }}
+      </p>
+      <p v-else class="muted">先在下方选择要关联的题目。</p>
+      <div class="unassigned-figures__list">
+        <figure v-for="(id, index) in unassignedFigures" :key="id">
+          <img v-if="store.assetUrls[id]" :src="store.assetUrls[id]" :alt="`待分配题图 ${index + 1}`" loading="lazy" />
+          <button
+            type="button"
+            class="btn-outline"
+            :disabled="!selectedFigureQuestion || attachingFigure || !store.assetUrls[id]"
+            @click="attachFigure(id)"
+          >关联到所选题</button>
+        </figure>
+      </div>
+    </details>
 
     <div class="bank-body">
       <aside v-if="store.currentSet?.ocr && hasOcrPreview" class="bank-inspector">
@@ -226,6 +260,7 @@ function updateMissingAnswerType(event: Event) {
           :class="{ dragging: draggedQuestionId === question.id }"
           draggable="true"
           @click="selectQuestion(question)"
+          @focusin="selectQuestion(question)"
           @dragstart="onDragStart(question.id, $event)"
           @dragend="draggedQuestionId = ''"
           @dragover.prevent
@@ -236,6 +271,7 @@ function updateMissingAnswerType(event: Event) {
             :index="questionIndex(question)"
             :selected="selectedQuestionId === question.id"
             :asset-url="question.visual ? store.assetUrls[question.visual.assetId] : undefined"
+            :figure-urls="store.assetUrls"
             :passage-missing="missingPassageIds.has(question.id)"
             :can-merge-next="questionIndex(question) < questions.length - 1"
             @patch="store.updateQuestion"
@@ -260,3 +296,40 @@ function updateMissingAnswerType(event: Event) {
     </div>
   </section>
 </template>
+
+<style scoped>
+.unassigned-figures {
+  margin-block: 12px;
+  padding: 12px 16px;
+}
+
+.unassigned-figures summary {
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.unassigned-figures p {
+  margin: 8px 0;
+}
+
+.unassigned-figures__list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(170px, 100%), 1fr));
+  gap: 12px;
+  margin-block-start: 8px;
+}
+
+.unassigned-figures figure {
+  display: grid;
+  gap: 8px;
+  align-items: start;
+  min-width: 0;
+  margin: 0;
+}
+
+.unassigned-figures img {
+  width: 100%;
+  height: 128px;
+  object-fit: contain;
+}
+</style>

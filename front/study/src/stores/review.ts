@@ -369,6 +369,15 @@ export const useReviewStore = defineStore('review', {
       const knowledge = imported.knowledge?.length ? imported.knowledge : undefined
       if (!questions.length && !knowledge && !imported.ocr?.pages.length) throw new Error('没有识别到题目，请检查文件内容或使用 AI 整理')
       const now = Date.now()
+      const figureAssets = imported.figureAssets ?? []
+      const figureIds = new Set(figureAssets.map(({ id }) => id))
+      const pendingFigures = new Set(imported.unassignedFigureAssetIds)
+      for (const question of questions) {
+        if (!question.figureAssetIds) continue
+        question.figureAssetIds = [...new Set(question.figureAssetIds.filter((id) => figureIds.has(id) && !pendingFigures.has(id)))]
+      }
+      const assignedFigures = new Set(questions.flatMap((question) => question.figureAssetIds ?? []))
+      const unassignedFigures = [...figureIds].filter((id) => !assignedFigures.has(id))
       const studySet: StudySet = {
         id,
         title: imported.title,
@@ -378,6 +387,7 @@ export const useReviewStore = defineStore('review', {
         origin: knowledge ? 'material' : 'questions',
         typeReview: imported.typeReview,
         importWarnings: imported.importWarnings?.length ? imported.importWarnings : undefined,
+        ...(unassignedFigures.length ? { unassignedFigureAssetIds: unassignedFigures } : {}),
         ocr: imported.ocr
           ? {
             enabled: true,
@@ -394,7 +404,7 @@ export const useReviewStore = defineStore('review', {
         createdAt: now,
         updatedAt: now,
       }
-      const assets = importedAssetsToStudyAssets(imported.ocr?.assets ?? [], id, now)
+      const assets = importedAssetsToStudyAssets([...(imported.ocr?.assets ?? []), ...figureAssets], id, now)
       await saveImportedStudySet(studySet, assets)
       this.recentSets = [studySet, ...this.recentSets]
       return studySet
@@ -519,6 +529,31 @@ export const useReviewStore = defineStore('review', {
       }
       question.confidence = Math.max(question.confidence, 0.7)
       this.touchCurrentSet()
+    },
+
+    async attachQuestionFigure(questionId: string, assetId: string) {
+      const set = this.currentSet
+      const question = set?.questions.find((item) => item.id === questionId && !item.ignored)
+      if (!set || !question || !set.unassignedFigureAssetIds?.includes(assetId)) return
+      const figureAssetIds = [...new Set([...(question.figureAssetIds ?? []), assetId])]
+      const unassignedFigureAssetIds = set.unassignedFigureAssetIds.filter((id) => id !== assetId)
+      const updatedAt = Date.now()
+      const savedSet = {
+        ...set,
+        questions: set.questions.map((item) => item.id === questionId ? { ...item, figureAssetIds } : item),
+        unassignedFigureAssetIds,
+        updatedAt,
+      }
+      this.error = ''
+      try {
+        await saveStudySet(savedSet)
+        question.figureAssetIds = figureAssetIds
+        set.unassignedFigureAssetIds = unassignedFigureAssetIds
+        set.updatedAt = updatedAt
+        this.recentSets = [cloneStudySet(savedSet), ...this.recentSets.filter((item) => item.id !== set.id)]
+      } catch (error) {
+        if (this.currentSet === set) this.error = error instanceof Error ? error.message : '题图关联保存失败，请重试'
+      }
     },
 
     confirmQuestionAnswer(id: string, useSuggestion = false) {
@@ -663,6 +698,9 @@ export const useReviewStore = defineStore('review', {
       current.answer = [current.answer, next.answer].filter(Boolean).join('\n\n')
       current.raw = [current.raw, next.raw].filter(Boolean).join('\n\n')
       current.warnings = Array.from(new Set([...current.warnings, '已与下一题合并']))
+      if (next.figureAssetIds?.length) {
+        current.figureAssetIds = [...new Set([...(current.figureAssetIds ?? []), ...next.figureAssetIds])]
+      }
       questions.splice(index + 1, 1)
       this.touchCurrentSet()
     },

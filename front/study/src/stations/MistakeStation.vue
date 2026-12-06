@@ -4,6 +4,7 @@ import { Check, ChevronDown, RotateCcw, Swords, Trash2, Undo2 } from 'lucide-vue
 import { useReviewStore } from '../stores/review'
 import QuestionReferenceLink from '../components/QuestionReferenceLink.vue'
 import QuestionVisualImage from '../components/QuestionVisualImage.vue'
+import QuestionFigures from '../components/QuestionFigures.vue'
 import MathAnswerView from '../components/MathAnswerView.vue'
 import { MISTAKE_REASONS, RESOLVE_STREAK } from '../services/mistakes/mistakeBook'
 import { isChoiceQuestion, isVisualOnlyQuestion, visualQuestionTypeLabel } from '../services/questions/visualQuestion'
@@ -195,6 +196,7 @@ function resetFilters() {
             :visual="question(entry).visual!"
             :asset-url="assetUrl(entry)!"
           />
+          <QuestionFigures :asset-ids="question(entry).figureAssetIds" :asset-urls="store.assetUrls" />
 
           <ul v-if="!isVisualOnlyQuestion(question(entry)) && isChoiceQuestion(question(entry)) && question(entry).options.length" class="mistake-options">
             <li v-for="option in question(entry).options" :key="option.label" :class="{ correct: optionState(entry, option.label).correct, picked: optionState(entry, option.label).picked && !optionState(entry, option.label).correct }">
