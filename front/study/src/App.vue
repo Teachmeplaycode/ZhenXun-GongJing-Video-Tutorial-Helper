@@ -17,12 +17,13 @@ import ReciteStation from './stations/ReciteStation.vue'
 import MistakeStation from './stations/MistakeStation.vue'
 import LibraryStation from './stations/LibraryStation.vue'
 import MemoryStation from './stations/MemoryStation.vue'
+import TutorialStation from './stations/TutorialStation.vue'
 
 const store = useReviewStore()
 useBankOrganization(store)
 const embedded = window.parent !== window
 const view = computed(() => store.station ?? ([embedded ? 'library' : 'home', 'bank', 'setup', 'quiz', 'result'][store.slideIndex] ?? 'home'))
-const viewIndex = computed(() => ['home', 'bank', 'setup', 'quiz', 'result', 'graph', 'recite', 'mistakes', 'library', 'memory'].indexOf(view.value === 'import' ? 'home' : view.value))
+const viewIndex = computed(() => ['home', 'bank', 'setup', 'quiz', 'result', 'graph', 'recite', 'mistakes', 'library', 'memory', 'tutorial'].indexOf(view.value === 'import' ? 'home' : view.value))
 // The ASCII field is the home page's texture; on work screens it recedes behind the content.
 const fieldIntensity = computed(() => ({ home: 1, graph: 0.35, quiz: 0.25 } as Record<string, number>)[view.value] ?? 0.45)
 
@@ -43,6 +44,7 @@ const { requestPractice, quizSettings, applyQuizSettings, closeQuizSettings, not
       <ReciteStation v-else-if="view === 'recite'" />
       <MistakeStation v-else-if="view === 'mistakes'" />
       <MemoryStation v-else-if="view === 'memory'" />
+      <TutorialStation v-else-if="view === 'tutorial'" />
       <LibraryStation v-else-if="view === 'library'" :request-practice="embedded ? requestPractice : undefined" />
       <ImportSlide v-else-if="view === 'home' || view === 'import'" :embedded="embedded" />
       <PreviewSlide v-else-if="store.slideIndex === 1" />

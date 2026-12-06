@@ -21,6 +21,7 @@ const tabs = computed<Tab[]>(() => {
   if (!set) return props.embedded ? knowledgeTabs : [library]
   return [
     ...knowledgeTabs,
+    { id: 'tutorial', label: '图文教程', enabled: Boolean(set), active: store.station === 'tutorial', go: () => store.openStation('tutorial') },
     { id: 'recite', label: '背诵', enabled: store.hasKnowledge, active: store.station === 'recite', badge: store.hasKnowledge ? store.graphMetrics.due : 0, go: () => store.openStation('recite') },
     { id: 'bank', label: '核对题目', enabled: true, active: flow && store.slideIndex === 1, go: () => store.goTo(1) },
     { id: 'practice', label: '练习', enabled: Boolean(set?.questions.length), active: flow && (store.slideIndex === 2 || store.slideIndex === 3), go: () => store.openPractice() },

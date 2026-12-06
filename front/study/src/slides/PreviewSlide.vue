@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { ArrowRight, Loader2, Network, Save, SlidersHorizontal } from 'lucide-vue-next'
+import { ArrowRight, CheckCircle2, Loader2, Network, Save, SlidersHorizontal, Sparkles } from 'lucide-vue-next'
 import ImportOrganizationStatus from '../components/ImportOrganizationStatus.vue'
 import OcrPageInspector from '../components/OcrPageInspector.vue'
 import QuestionEditor from '../components/QuestionEditor.vue'
+import { requestAssist } from '../services/assist/answerAssist'
+import { validateQuestionBankFormulas, type FormulaIssue } from '../services/questions/mathText'
 import { needsReadingPassage } from '../services/questions/questionTypes'
 import { visualQuestionTypeLabel } from '../services/questions/visualQuestion'
 import { useReviewStore } from '../stores/review'
@@ -20,6 +22,47 @@ const draggedQuestionId = ref('')
 const previewFilter = ref<PreviewFilter>('current')
 const missingOnly = ref(false)
 const selectedSourceSection = ref('')
+const formulaReport = ref<{ checked: number; formulaFields: number; issues: FormulaIssue[] } | null>(null)
+const aiExplainingId = ref('')
+const aiActionNote = ref('')
+
+function checkFormulas() {
+  formulaReport.value = validateQuestionBankFormulas(questions.value)
+}
+
+async function generateExplanation(question: ParsedQuestion) {
+  if (aiExplainingId.value) return
+  aiExplainingId.value = question.id
+  aiActionNote.value = ''
+  try {
+    const text = await requestAssist({
+      mode: 'hint',
+      stem: `请为以下题目写出清晰、完整的解析与评分要点（数学公式请使用 $...$ 包裹）：\n${question.stem}`,
+      reference: question.answer || '',
+      userAnswer: '',
+      level: 3,
+    })
+    if (text.trim()) {
+      store.updateQuestion(question.id, { explanation: text.trim(), explanationSource: 'ai' })
+      aiActionNote.value = `已为第 ${questionIndex(question) + 1} 题补全 AI 解析。`
+    }
+  } catch (cause) {
+    aiActionNote.value = cause instanceof Error ? `AI 补解析失败：${cause.message}` : 'AI 补解析暂时不可用'
+  } finally {
+    aiExplainingId.value = ''
+  }
+}
+
+function requestRegenerate(question: ParsedQuestion) {
+  const num = questionIndex(question) + 1
+  const instruction = `请重新出第 ${num} 题（保留其余题目），换一道同考点且表述更清晰的题。`
+  if (window.parent !== window) {
+    window.parent.postMessage({ channel: 'frameseek-study', type: 'request-practice', instruction }, window.location.origin)
+    aiActionNote.value = `已向练习对话发送第 ${num} 题的重出请求。`
+  } else {
+    aiActionNote.value = `可在练习对话中输入：「${instruction}」`
+  }
+}
 
 const inspecting = computed(() => store.currentSet?.inspectedDocument && store.currentSet.aiOrganization?.status !== 'complete')
 const questions = computed(() => store.currentSet?.questions ?? [])
@@ -186,6 +229,9 @@ const missingTypeOptions = [{ value: 'short', label: '简答题' }, { value: 'bl
         <button v-if="!store.hasKnowledge" type="button" class="btn-outline" :disabled="store.importing || !store.enabledQuestions.length" title="让 Agent 把这些题归入知识点，生成图谱和背诵卡" @click="store.deriveKnowledge()">
           <Network :size="16" /> {{ store.importing ? '归纳中…' : '归纳知识点' }}
         </button>
+        <button type="button" class="btn-outline" :disabled="!questions.length" title="用 KaTeX 批量校验全库公式语法" @click="checkFormulas">
+          <CheckCircle2 :size="16" /> 校验公式
+        </button>
         <div class="menu-wrap">
           <button type="button" class="btn-outline" :aria-expanded="showSettings" @click="showSettings = !showSettings"><SlidersHorizontal :size="16" /> 批量</button>
           <div v-if="showSettings" class="menu card">
@@ -207,7 +253,24 @@ const missingTypeOptions = [{ value: 'short', label: '简答题' }, { value: 'bl
       </div>
     </header>
 
-    <div v-if="store.currentSet?.aiOrganization || ocrProgressText || typeReviewText || (store.importing && store.aiJob) || store.error || store.browserOcrMessage || isBackfillingAnswers" class="banners">
+    <div v-if="store.currentSet?.aiOrganization || ocrProgressText || typeReviewText || (store.importing && store.aiJob) || store.error || store.browserOcrMessage || isBackfillingAnswers || formulaReport || aiActionNote" class="banners">
+      <div v-if="formulaReport" class="banner" :class="{ 'banner--error': formulaReport.issues.length > 0 }" role="status">
+        <template v-if="!formulaReport.issues.length">
+          <CheckCircle2 :size="15" /> 已校验 {{ formulaReport.checked }} 题（含 {{ formulaReport.formulaFields }} 处公式），全部通过 KaTeX 语法检查。
+        </template>
+        <div v-else class="formula-report-list">
+          <strong>发现 {{ formulaReport.issues.length }} 处公式语法问题（共校验 {{ formulaReport.checked }} 题）：</strong>
+          <ul>
+            <li v-for="(issue, idx) in formulaReport.issues" :key="`${issue.questionId}-${idx}`">
+              <button type="button" class="btn-ghost" @click="selectQuestion(issue.questionId)">
+                第 {{ issue.questionIndex + 1 }} 题 · {{ issue.field }}
+              </button>
+              ：{{ issue.message }}
+            </li>
+          </ul>
+        </div>
+      </div>
+      <p v-if="aiActionNote" class="banner" role="status"><Sparkles :size="15" /> {{ aiActionNote }}</p>
       <ImportOrganizationStatus
         v-if="store.currentSet?.aiOrganization"
         :organization="store.currentSet.aiOrganization" :inspected-document="store.currentSet.inspectedDocument"
@@ -287,6 +350,7 @@ const missingTypeOptions = [{ value: 'short', label: '简答题' }, { value: 'bl
             :figure-urls="store.assetUrls"
             :passage-missing="missingPassageIds.has(question.id)"
             :can-merge-next="questionIndex(question) < questions.length - 1"
+            :ai-explaining="aiExplainingId === question.id"
             @patch="store.updateQuestion"
             @confirm-answer="store.confirmQuestionAnswer"
             @option="store.updateOption"
@@ -295,6 +359,8 @@ const missingTypeOptions = [{ value: 'short', label: '简答题' }, { value: 'bl
             @split="store.splitQuestion"
             @merge-next="store.mergeWithNext"
             @ignore="store.setQuestionIgnored"
+            @ai-explain="generateExplanation(question)"
+            @ai-regenerate="requestRegenerate(question)"
           />
         </div>
 

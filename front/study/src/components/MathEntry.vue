@@ -21,6 +21,98 @@ const templates = [
   { name: '圆周率', symbol: 'π', input: '\\pi' },
   { name: '公式', symbol: 'ƒx', input: '#0' },
 ]
+
+type SymbolItem = { name: string; symbol: string; input: string }
+type SymbolGroup = { id: string; label: string; items: SymbolItem[] }
+
+const symbolGroups: SymbolGroup[] = [
+  {
+    id: 'calculus',
+    label: '微积分',
+    items: [
+      { name: '不定积分', symbol: '∫dx', input: '\\int #0\\,\\mathrm{d}x' },
+      { name: '定积分', symbol: '∫ₐᵇ', input: '\\int_{#?}^{#?} #0\\,\\mathrm{d}x' },
+      { name: '导数', symbol: 'd/dx', input: '\\frac{\\mathrm{d}#0}{\\mathrm{d}x}' },
+      { name: '偏导数', symbol: '∂/∂x', input: '\\frac{\\partial #0}{\\partial x}' },
+      { name: '极限', symbol: 'lim', input: '\\lim_{x \\to #?} #0' },
+      { name: '求和', symbol: '∑', input: '\\sum_{i=#?}^{#?} #0' },
+      { name: '连乘', symbol: '∏', input: '\\prod_{i=#?}^{#?} #0' },
+      { name: '无穷大', symbol: '∞', input: '\\infty' },
+      { name: '微分 dx', symbol: 'dx', input: '\\,\\mathrm{d}x' },
+      { name: '定积分竖线', symbol: '|ₐᵇ', input: '\\Big|_{#?}^{#?}' },
+    ],
+  },
+  {
+    id: 'algebra',
+    label: '代数结构',
+    items: [
+      { name: '下标', symbol: 'xₙ', input: '{#0}_{#?}' },
+      { name: '上下标', symbol: 'xₙᵐ', input: '{#0}_{#?}^{#?}' },
+      { name: 'n次根号', symbol: 'ⁿ√', input: '\\sqrt[#?]{#0}' },
+      { name: '绝对值', symbol: '|x|', input: '\\left|#0\\right|' },
+      { name: '括号', symbol: '(x)', input: '\\left(#0\\right)' },
+      { name: '向量', symbol: 'x⃗', input: '\\vec{#0}' },
+      { name: '分段/方程组', symbol: '{…', input: '\\begin{cases} #0 \\\\ #? \\end{cases}' },
+      { name: '2×2 矩阵', symbol: '[∶]', input: '\\begin{pmatrix} #0 & #? \\\\ #? & #? \\end{pmatrix}' },
+      { name: '组合数', symbol: 'Cₙᵐ', input: '\\binom{#0}{#?}' },
+      { name: '对数', symbol: 'logₐ', input: '\\log_{#?}{#0}' },
+    ],
+  },
+  {
+    id: 'logic',
+    label: '关系逻辑',
+    items: [
+      { name: '不等于', symbol: '≠', input: '\\neq' },
+      { name: '小于等于', symbol: '≤', input: '\\leq' },
+      { name: '大于等于', symbol: '≥', input: '\\geq' },
+      { name: '约等于', symbol: '≈', input: '\\approx' },
+      { name: '正负号', symbol: '±', input: '\\pm' },
+      { name: '点乘', symbol: '·', input: '\\cdot' },
+      { name: '叉乘', symbol: '×', input: '\\times' },
+      { name: '推出', symbol: '⇒', input: '\\Rightarrow' },
+      { name: '等价于', symbol: '⇔', input: '\\Leftrightarrow' },
+      { name: '因为', symbol: '∵', input: '\\because' },
+      { name: '所以', symbol: '∴', input: '\\therefore' },
+      { name: '属于', symbol: '∈', input: '\\in' },
+      { name: '任意', symbol: '∀', input: '\\forall' },
+      { name: '存在', symbol: '∃', input: '\\exists' },
+    ],
+  },
+  {
+    id: 'greek',
+    label: '希腊字母',
+    items: [
+      { name: 'alpha', symbol: 'α', input: '\\alpha' },
+      { name: 'beta', symbol: 'β', input: '\\beta' },
+      { name: 'gamma', symbol: 'γ', input: '\\gamma' },
+      { name: 'delta', symbol: 'δ', input: '\\delta' },
+      { name: 'theta', symbol: 'θ', input: '\\theta' },
+      { name: 'lambda', symbol: 'λ', input: '\\lambda' },
+      { name: 'mu', symbol: 'μ', input: '\\mu' },
+      { name: 'sigma', symbol: 'σ', input: '\\sigma' },
+      { name: 'phi', symbol: 'φ', input: '\\varphi' },
+      { name: 'omega', symbol: 'ω', input: '\\omega' },
+      { name: 'Delta', symbol: 'Δ', input: '\\Delta' },
+      { name: 'Omega', symbol: 'Ω', input: '\\Omega' },
+    ],
+  },
+  {
+    id: 'functions',
+    label: '常用函数',
+    items: [
+      { name: '正弦', symbol: 'sin', input: '\\sin(#0)' },
+      { name: '余弦', symbol: 'cos', input: '\\cos(#0)' },
+      { name: '正切', symbol: 'tan', input: '\\tan(#0)' },
+      { name: '自然对数', symbol: 'ln', input: '\\ln(#0)' },
+      { name: '自然指数', symbol: 'eˣ', input: '\\mathrm{e}^{#0}' },
+      { name: '反正切', symbol: 'arctan', input: '\\arctan(#0)' },
+      { name: '度数', symbol: '°', input: '^{\\circ}' },
+    ],
+  },
+]
+
+const paletteOpen = ref(false)
+const activeGroupId = ref(symbolGroups[0].id)
 const surface = ref<HTMLElement>()
 const id = useId()
 const issue = ref('')
@@ -242,6 +334,27 @@ onBeforeUnmount(() => { editor?.destroy(); editor = undefined })
           <span v-if="item.symbol === 'fraction'" class="math-entry__fraction" aria-hidden="true"><i>a</i><i>b</i></span>
           <span v-else aria-hidden="true">{{ item.symbol }}</span>
         </button>
+        <button type="button" class="math-entry__more" :aria-expanded="paletteOpen" aria-label="更多数学符号"
+          title="展开更多数学符号" :disabled="disabled" @mousedown.prevent @click="paletteOpen = !paletteOpen">
+          更多符号<span aria-hidden="true">{{ paletteOpen ? ' ▴' : ' ▾' }}</span>
+        </button>
+      </div>
+    </div>
+    <div v-if="paletteOpen && !disabled" class="math-entry__palette" role="region" aria-label="扩展数学符号面板">
+      <div class="math-entry__tabs" role="tablist" aria-label="符号分类">
+        <button v-for="group in symbolGroups" :key="group.id" type="button" role="tab"
+          :aria-selected="activeGroupId === group.id"
+          :class="{ active: activeGroupId === group.id }"
+          @mousedown.prevent @click="activeGroupId = group.id">
+          {{ group.label }}
+        </button>
+      </div>
+      <div class="math-entry__grid">
+        <button v-for="item in symbolGroups.find(g => g.id === activeGroupId)?.items ?? []" :key="item.name"
+          type="button" :aria-label="'插入' + item.name" :title="'插入' + item.name"
+          @mousedown.prevent @click="insert(item.input)">
+          {{ item.symbol }}
+        </button>
       </div>
     </div>
     <div ref="surface" class="math-entry__surface" />
@@ -258,6 +371,14 @@ onBeforeUnmount(() => { editor?.destroy(); editor = undefined })
 .math-entry__tools { display: flex; align-items: center; flex-wrap: wrap; gap: 2px; }
 .math-entry button { color: var(--ink); border: 0; border-radius: 4px; background: transparent; cursor: pointer; transition: color 135ms, background-color 135ms; }
 .math-entry__tools button { min-width: 32px; min-height: 31px; padding: 2px 5px; font: 18px/1 Georgia, serif; }
+.math-entry__tools .math-entry__more { padding: 4px 8px; font: 500 12px/1.2 inherit; color: var(--muted); border: 1px solid var(--line); margin-left: 4px; }
+.math-entry__tools .math-entry__more[aria-expanded='true'] { color: var(--paper); background: var(--ink); border-color: var(--ink); }
+.math-entry__palette { padding: 8px 12px 10px; border-bottom: 1px solid var(--line); background: var(--soft, rgba(24, 24, 27, 0.025)); display: grid; gap: 8px; }
+.math-entry__tabs { display: flex; flex-wrap: wrap; gap: 4px; }
+.math-entry__tabs button { padding: 3px 9px; font: 500 12px/1.4 inherit; color: var(--muted); border-radius: 999px; }
+.math-entry__tabs button.active { color: var(--paper); background: var(--ink); }
+.math-entry__grid { display: flex; flex-wrap: wrap; gap: 4px; }
+.math-entry__grid button { min-width: 38px; min-height: 30px; padding: 4px 8px; font: 14px/1.2 Georgia, serif; border: 1px solid var(--line); background: var(--panel-solid); }
 .math-entry__fraction { display: inline-grid; min-width: 13px; vertical-align: middle; text-align: center; font: italic 12px/1 Georgia, serif; }
 .math-entry__fraction i:first-child { border-bottom: 1px solid currentColor; }
 .math-entry button:hover:not(:disabled), .math-entry button:focus-visible { color: var(--paper); background: var(--ink); }

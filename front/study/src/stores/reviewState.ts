@@ -24,7 +24,7 @@ import { readUiPrefs, type UiPrefs } from '../services/db/uiPrefs'
 import { PRACTICE_QUESTION_TYPES } from '../types'
 import type { MaterialOptions } from '../services/importers/aiImporter'
 
-export type Station = 'graph' | 'recite' | 'mistakes' | 'library' | 'memory' | 'import'
+export type Station = 'graph' | 'recite' | 'mistakes' | 'library' | 'memory' | 'import' | 'tutorial'
 export type SettingsTab = 'study' | 'api' | 'ollama' | 'usage' | 'judge' | 'interface'
 
 export type FileBatchSettings = {

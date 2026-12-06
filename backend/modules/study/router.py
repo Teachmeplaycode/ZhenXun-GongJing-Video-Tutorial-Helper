@@ -273,6 +273,79 @@ class StudyFigures:
             question["explanationFigureAssetIds"] = list(dict.fromkeys(answers))
 
 
+def _derive_knowledge_title(question: dict, index: int) -> str:
+    section = clean(question.get("sourceSection"), 60)
+    if section:
+        return section
+    stem = clean(question.get("stem"), 120)
+    first = re.split(r"[。？！?!\n]", stem, maxsplit=1)[0].strip()
+    return (first[:32] + "…") if len(first) > 32 else (first or f"核心知识点 {index + 1}")
+
+
+def _extract_recall_terms(text: str) -> list[str]:
+    terms: list[str] = []
+    seen: set[str] = set()
+    for match in re.finditer(r"「([^「」]{2,18})」|\$([^$\n]{2,36})\$", text):
+        token = (match.group(1) or match.group(2) or "").strip()
+        if not token or token in seen:
+            continue
+        seen.add(token)
+        terms.append(token)
+        if len(terms) >= 6:
+            break
+    return terms
+
+
+def ensure_knowledge_points(questions: list[dict], points: list[dict]) -> list[dict]:
+    """Ensure newly generated quiz banks always carry structured knowledge points for graph & recitation."""
+    if not questions:
+        return points
+    if points:
+        fallback_id = points[0]["id"]
+        for question in questions:
+            if not question.get("knowledgeIds"):
+                question["knowledgeIds"] = [fallback_id]
+        return points
+
+    grouped: dict[str, list[dict]] = {}
+    for idx, question in enumerate(questions):
+        key = _derive_knowledge_title(question, idx)
+        grouped.setdefault(key, []).append(question)
+
+    synthesized: list[dict] = []
+    for title, bucket in grouped.items():
+        pid = "k_" + uuid4().hex[:16]
+        key_points: list[str] = []
+        summaries: list[str] = []
+        for q in bucket:
+            q["knowledgeIds"] = [pid]
+            expl = clean(q.get("explanation"), 300)
+            ans = clean(q.get("answer"), 200)
+            stem = clean(q.get("stem"), 180)
+            if expl and expl not in summaries:
+                summaries.append(expl)
+            if ans:
+                kp = f"结论/答案：{ans}"
+                if kp not in key_points:
+                    key_points.append(kp)
+            elif stem and stem not in key_points:
+                key_points.append(stem)
+        summary = " ".join(summaries[:2])[:900] or clean(bucket[0].get("stem"), 400)
+        recall_text = "\n".join([summary, *key_points])
+        synthesized.append({
+            "id": pid,
+            "title": title[:80],
+            "summary": summary,
+            "chapter": clean(bucket[0].get("sourceLabel"), 80),
+            "keyPoints": key_points[:6],
+            "terms": _extract_recall_terms(recall_text),
+            "importance": 2,
+            "prerequisites": [],
+            "related": [],
+        })
+    return synthesized
+
+
 def parse_answer(raw: str, refs: dict[str, Evidence], wanted: int, allowed: set[str],
                  slots: list[int] | None = None, *, accepted_figures: StudyFigures | None = None,
                  used_stems: set[str] | None = None) -> tuple[list[dict], list[dict], list[dict]]:
@@ -306,6 +379,11 @@ def parse_answer(raw: str, refs: dict[str, Evidence], wanted: int, allowed: set[
                 raise question_agent.SlotMismatch(slots)
             rows = [keyed[key] for key in slots]
     points, point_ids = normalize_points(data.get("knowledge"))
+    if not points and not slots:
+        synth_rows = [row for row in rows[:90] if isinstance(row, dict) and clean(row.get("stem"), 2400)]
+        if synth_rows:
+            points = ensure_knowledge_points(synth_rows, [])
+            point_ids = {p["id"]: p["id"] for p in points}
     questions = []
     accepted_rows = []
     seen = set()

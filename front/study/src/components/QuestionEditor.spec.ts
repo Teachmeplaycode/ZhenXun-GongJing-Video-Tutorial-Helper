@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { mount } from '@vue/test-utils'
 import QuestionEditor from './QuestionEditor.vue'
+import { validateQuestionBankFormulas } from '../services/questions/mathText'
 import type { ParsedQuestion } from '../types'
 
 function makeQuestion(overrides: Partial<ParsedQuestion> = {}): ParsedQuestion {
@@ -79,5 +80,23 @@ describe('QuestionEditor math formula preview', () => {
 
     expect(wrapper.find('[aria-label="选项 A 公式预览"]').findAll('.katex').length).toBe(1)
     expect(wrapper.find('[aria-label="选项 B 公式预览"]').exists()).toBe(false)
+  })
+
+  it('validates bank formulas for syntax errors and unbalanced dollar delimiters', () => {
+    const valid = validateQuestionBankFormulas([makeQuestion()])
+    expect(valid.checked).toBe(1)
+    expect(valid.formulaFields).toBe(3)
+    expect(valid.issues).toEqual([])
+
+    const broken = validateQuestionBankFormulas([
+      makeQuestion({
+        id: 'q-bad',
+        stem: '求 $y = x^2 的导数',
+        answer: '$\\frac{1}{$',
+      }),
+    ])
+    expect(broken.issues.length).toBeGreaterThanOrEqual(2)
+    expect(broken.issues[0].field).toBe('题干')
+    expect(broken.issues[0].message).toContain('未闭合')
   })
 })

@@ -812,3 +812,23 @@ def test_frame_read_shows_time_stamped_observation_and_informs_next_action(setup
     assert prompts[1][-1]["content"][1]["image_url"]["url"] == jpeg
     assert detail in json.loads(prompts[2][-1]["content"])["观察结果"][0]["E2"]
     assert items[-1][0] == "result"
+
+
+def test_parse_answer_synthesizes_knowledge_and_recite_terms_when_omitted(setup):
+    _, _, job = setup
+    refs = {"E1": router.Evidence("视频 00:10", "圆盘法旋转体体积", "")}
+    raw = json.dumps({
+        "questions": [{
+            "type": "calculation",
+            "stem": "求 $y=x^2$ 绕 $x$ 轴旋转的体积 $V$。",
+            "answer": "$V=\\dfrac{\\pi}{5}$",
+            "explanation": "由「圆盘法」，微元体积 $dV=\\pi x^4\\,dx$。",
+            "evidenceId": "E1",
+        }]
+    }, ensure_ascii=False)
+    questions, points, _ = router.parse_answer(raw, refs, 1, set())
+    assert len(points) == 1
+    assert points[0]["id"] in questions[0]["knowledgeIds"]
+    assert "圆盘法" in points[0]["summary"]
+    assert points[0]["keyPoints"]
+    assert "圆盘法" in points[0]["terms"]

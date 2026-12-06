@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Combine, EyeOff, Plus, RotateCcw, Scissors, Trash2 } from 'lucide-vue-next'
+import { Combine, EyeOff, Loader2, Plus, RefreshCw, RotateCcw, Scissors, Sparkles, Trash2 } from 'lucide-vue-next'
 import type { ParsedQuestion, QuestionOption } from '../types'
 import { isChoiceQuestion, isVisualOnlyQuestion, visualQuestionTypeLabel } from '../services/questions/visualQuestion'
 import { canConfirmQuestionAnswer, canConfirmSuggestedAnswer } from '../services/questions/questionTypes'
@@ -22,6 +22,7 @@ const props = defineProps<{
   assetUrl?: string
   figureUrls?: Record<string, string>
   passageMissing?: boolean
+  aiExplaining?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -33,6 +34,8 @@ const emit = defineEmits<{
   split: [id: string]
   mergeNext: [id: string]
   ignore: [id: string, ignored: boolean]
+  aiExplain: []
+  aiRegenerate: []
 }>()
 
 const visualOnly = computed(() => isVisualOnlyQuestion(props.question))
@@ -213,6 +216,14 @@ function patchOption(optionIndex: number, field: keyof QuestionOption, event: Ev
 
     <footer>
       <template v-if="!visualOnly">
+        <button type="button" class="mini-command" :disabled="aiExplaining" @click="emit('aiExplain')">
+          <Loader2 v-if="aiExplaining" :size="14" class="spin" />
+          <Sparkles v-else :size="14" />
+          {{ aiExplaining ? '生成解析中…' : 'AI 补解析' }}
+        </button>
+        <button type="button" class="mini-command" @click="emit('aiRegenerate')">
+          <RefreshCw :size="14" /> 让 AI 重出
+        </button>
         <button type="button" class="mini-command" @click="emit('split', question.id)">
           <Scissors :size="14" /> 按空行拆分答案
         </button>
