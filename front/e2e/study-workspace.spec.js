@@ -31,12 +31,12 @@ function openPractice(page) {
   }))
 }
 
-async function captureQuestions(page) {
+async function captureQuestions(page, makeDraft = draft) {
   const requests = []
   await page.route('**/api/study/questions', async (route) => {
     const body = route.request().postDataJSON()
     requests.push(body)
-    await route.fulfill({ json: draft(body.question_count) })
+    await route.fulfill({ json: makeDraft(body.question_count) })
   })
   await page.route('**/api/study/models', (route) => route.fulfill({ json: { models: [
     { id: 'frameseek', label: '帧寻默认模型', model: 'deepseek-chat', configured: true },
@@ -120,6 +120,104 @@ test('video questions and follow-up instructions run in the same conversation', 
   await expect(embed.getByRole('heading', { name: '错题本' })).toBeVisible()
   await rail.getByRole('button', { name: '对话' }).click()
   await expect(page.locator('.composer__input')).toBeVisible()
+})
+
+test('video question frames stay with the right question through practice and reload', async ({ page }) => {
+  const mock = new MockApi(page)
+  await mock.install()
+  const title = '视频关键帧练习'
+  const pictureStem = '看图判断，应该先执行哪个操作？'
+  const plainStem = '对齐完成后应执行什么操作？'
+  const stemId = 'video-figure-stem'
+  const solutionId = 'video-figure-explanation'
+  const jpeg = readFileSync(new URL('./fixtures/frame.jpg', import.meta.url)).toString('base64')
+  const png = readFileSync(new URL('./fixtures/ocr-course.png', import.meta.url)).toString('base64')
+  const requests = await captureQuestions(page, (count) => {
+    const quiz = draft(count)
+    return {
+      ...quiz,
+      title,
+      figureAssets: [
+        { id: stemId, mimeType: 'image/jpeg', dataUrl: `data:image/jpeg;base64,${jpeg}`, width: 160, height: 90 },
+        { id: solutionId, mimeType: 'image/png', dataUrl: `data:image/png;base64,${png}`, width: 960, height: 300 },
+      ],
+      questions: quiz.questions.map((question, index) => ({
+        ...question,
+        type: 'choice',
+        options: [{ label: 'A', text: '选中物体' }, { label: 'B', text: '应用变换' }],
+        answer: index === 0 ? 'A' : 'B',
+        ...(index === 0
+          ? { stem: pictureStem, figureAssetIds: [stemId], explanationFigureAssetIds: [solutionId] }
+          : { stem: plainStem }),
+      })),
+    }
+  })
+
+  await page.goto('/')
+  await page.locator('.import-control__link').fill(VIDEO)
+  await page.locator('.import-control__submit').click()
+  await expect(page.locator('.composer__input')).toBeVisible()
+  const { rail, study, embed } = await openPractice(page)
+  const settings = await openQuestionSettings(study, embed)
+  await settings.getByRole('checkbox', { name: /测试视频：柚子与药物/ }).check()
+  await settings.getByLabel('题目数量').fill('2')
+  await settings.getByRole('button', { name: '确认', exact: true }).click()
+  await expect(settings).toBeHidden()
+  await expect(page.getByRole('dialog', { name: '学习设置窗口' })).toBeHidden()
+  await study.getByLabel('练习要求').fill('根据操作画面出题')
+  await study.getByRole('button', { name: '发送' }).click()
+  await expect(study.getByText('已生成 2 道题')).toBeVisible()
+  await expect(study.getByText(`${title} · 1 道含题图`, { exact: true })).toBeVisible()
+  expect(requests).toHaveLength(1)
+  expect(requests[0]).toMatchObject({ session_id: 'job1', question_count: 2, instruction: '根据操作画面出题' })
+  await study.locator('.study-chat__result').screenshot({ path: test.info().outputPath('video-question-summary.png'), animations: 'disabled' })
+
+  const figureName = /^题图 \d+$/
+  const explanationName = /^解析图 \d+$/
+  const editors = embed.locator('.question-editor')
+  const first = editors.nth(0)
+  const second = editors.nth(1)
+  const stemFigure = first.locator('.question-stem-block').getByRole('img', { name: figureName })
+  const solutionFigure = first.locator('.question-explanation-block').getByRole('img', { name: explanationName })
+  await study.getByRole('button', { name: '打开题库' }).click()
+  await expect(first.getByRole('textbox', { name: '题干' })).toHaveValue(pictureStem)
+  await expect(second.getByRole('textbox', { name: '题干' })).toHaveValue(plainStem)
+  await expect.poll(() => stemFigure.evaluate((image) => image.naturalWidth)).toBe(160)
+  await expect.poll(() => solutionFigure.evaluate((image) => image.naturalWidth)).toBe(960)
+  await expect(second.getByRole('img', { name: /^(题图|解析图) \d+$/ })).toHaveCount(0)
+
+  await embed.getByRole('button', { name: '保存并练习' }).click()
+  await expect(embed.getByRole('slider', { name: '题量' })).toHaveValue('2')
+  await embed.getByRole('button', { name: '开始作答' }).click()
+  const quiz = embed.locator('.quiz-page')
+  const heading = quiz.getByRole('heading', { level: 2 })
+  await expect(heading).toBeVisible()
+  if (await heading.textContent() === plainStem) {
+    await expect(quiz.getByRole('img', { name: figureName })).toHaveCount(0)
+    await quiz.getByRole('button', { name: '下一题', exact: true }).click()
+  }
+  await expect(heading).toHaveText(pictureStem)
+  await expect.poll(() => quiz.getByRole('img', { name: figureName }).evaluate((image) => image.naturalWidth)).toBe(160)
+  await expect(quiz.getByRole('img', { name: explanationName })).toHaveCount(0)
+  await page.screenshot({ path: test.info().outputPath('video-frame-question.png'), animations: 'disabled' })
+
+  await quiz.getByRole('button', { name: '交卷', exact: true }).click()
+  await quiz.getByRole('button', { name: '仍然交卷', exact: true }).click()
+  const result = embed.locator('.result-review').filter({ hasText: pictureStem })
+  const resultSolution = result.locator('.answer-explanation').getByRole('img', { name: explanationName })
+  await expect.poll(() => resultSolution.evaluate((image) => image.naturalWidth)).toBe(960)
+  await result.screenshot({ path: test.info().outputPath('video-frame-review.png'), animations: 'disabled' })
+  await embed.getByRole('button', { name: '隐藏答案', exact: true }).click()
+  await expect(resultSolution).toHaveCount(0)
+  await expect(result.getByRole('img', { name: figureName })).toHaveCount(1)
+
+  await page.reload()
+  await rail.getByRole('button', { name: '个人知识库' }).click()
+  await embed.getByRole('navigation', { name: '工作区' }).getByRole('button', { name: '题库', exact: true }).click()
+  await embed.getByRole('listitem').filter({ hasText: title }).getByRole('button', { name: '查看题目', exact: true }).click()
+  await expect.poll(() => stemFigure.evaluate((image) => image.naturalWidth)).toBe(160)
+  await expect.poll(() => solutionFigure.evaluate((image) => image.naturalWidth)).toBe(960)
+  await expect(second.getByRole('img', { name: /^(题图|解析图) \d+$/ })).toHaveCount(0)
 })
 
 test('an uploaded question bank retains the original questions', async ({ page }) => {

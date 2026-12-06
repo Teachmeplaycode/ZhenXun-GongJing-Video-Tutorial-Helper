@@ -1,17 +1,31 @@
 """FrameSeek generates native Recall study sets using only available learning evidence."""
 import asyncio
+import base64
 import json
 
+import cv2
+import numpy as np
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from modules.frames import FrameJob
 from modules.llm import LLMError
+from modules.screentext.task import ScreenText
 from modules.study import router
 from modules.transcript import Transcript
 from modules.transcript.asr import Segment
 from modules.video_source import ResolvedVideo
+
+
+def cached_frame(job, index):
+    pixels = np.full((8, 12, 3), (40 + 15 * index, 90, 150), dtype=np.uint8)
+    ok, encoded = cv2.imencode(".jpg", pixels)
+    assert ok
+    data = encoded.tobytes()
+    job.slots[index].status = "ok"
+    job.frame_path(index).write_bytes(data)
+    return f"data:image/jpeg;base64,{base64.b64encode(data).decode('ascii')}"
 
 
 def generated(count=3):
@@ -108,17 +122,107 @@ def test_accepts_material_only_and_explicitly_reports_partial_result(setup):
     assert "reference" not in data["questions"][0]
 
 
-@pytest.mark.parametrize("transcript", ["", "先消去未知数后回代。" * 20])
-def test_video_without_screen_text_transfers_a_sampled_frame_to_the_vision_client(setup, transcript):
+@pytest.mark.parametrize("transcript,screen_text", [("", ""), ("先消去未知数后回代。" * 20, "消元步骤")],
+                         ids=["no-transcript", "long-transcript-and-screen-text"])
+def test_video_transfers_sampled_frames_even_with_screen_text_and_long_transcript(setup, transcript, screen_text):
     client, model, job = setup
     job.transcript.segments = [Segment(12, 20, transcript)] if transcript else []
-    job.slots[0].status = "ok"
-    job.frame_path(0).write_bytes(b"cached test frame")
+    if screen_text:
+        job.screentext = ScreenText("done", segments=[Segment(12, 20, screen_text)])
+    picture = cached_frame(job, 0)
     result = client.post("/api/study/questions", json={"session_id": job.id, "question_count": 1})
     assert result.status_code == 200
     parts = model.calls[0][0][1]["content"]
-    assert any(part["type"] == "image_url" and part["image_url"]["url"].startswith("data:image/jpeg;base64,") for part in parts)
+    refs = json.loads(parts[0]["text"])["已提供的画面证据"]
+    ref = next(iter(refs))
+    assert parts[1]["text"].startswith(f"{ref} [画面 1]")
+    assert parts[2]["image_url"]["url"] == picture
     assert "画面" in result.json()["text"]
+
+
+def test_model_figures_are_attached_to_the_appropriate_questions_and_reused(setup):
+    client, model, job = setup
+    first, second = cached_frame(job, 0), cached_frame(job, 1)
+    model.response["questions"][0].update(
+        stem="观察题图，哪一步能消去未知数？", evidenceId="E2",
+        questionFigureEvidenceIds=["E2"], explanationFigureEvidenceIds=["E2", "E3"],
+    )
+    model.response["questions"][1].update(
+        stem="根据上图，哪一步能验证解？", evidenceId="E3", questionFigureEvidenceIds=["E2"],
+    )
+
+    result = client.post("/api/study/questions", json={"session_id": job.id, "question_count": 2})
+    assert result.status_code == 200
+    data = result.json()
+    one, two = data["questions"]
+    question_asset, explanation_asset = data["figureAssets"]
+    assert question_asset["dataUrl"] == first and explanation_asset["dataUrl"] == second
+    assert (question_asset["mimeType"], question_asset["width"], question_asset["height"]) == ("image/jpeg", 12, 8)
+    assert one["figureAssetIds"] == two["figureAssetIds"] == [question_asset["id"]]
+    assert one["explanationFigureAssetIds"] == [explanation_asset["id"]]
+    assert "explanationFigureAssetIds" not in two
+    assert one["reference"]["title"].endswith("00:22 画面")
+
+
+def test_cross_video_or_incomplete_figure_refs_do_not_create_broken_cards_or_orphan_images(conversation_setup):
+    client, model, jobs, *_ = conversation_setup
+    cached_frame(jobs["session-1"], 0)
+    cached_frame(jobs["session-2"], 0)
+    sample = model.response["questions"][0]
+    model.response["questions"] = [
+        {**sample, "stem": f"观察题图完成第 {index} 道题", "questionFigureEvidenceIds": refs}
+        for index, refs in enumerate((["E2", "E4"], ["E2", "E999"], ["E2", "E3"], []))
+    ] + [sample]
+    result = client.post("/api/study/questions", json={"session_ids": ["session-1", "session-2"], "question_count": 2})
+    assert result.status_code == 200
+    data = result.json()
+    assert [question["stem"] for question in data["questions"]] == [sample["stem"]]
+    assert "1 道" in data["importWarnings"][0]
+    assert "figureAssets" not in data
+
+
+def test_failed_multi_image_registration_preserves_budget_for_valid_questions(setup, monkeypatch):
+    client, model, job = setup
+    cached_frame(job, 0)
+    second = cached_frame(job, 1)
+    monkeypatch.setattr(router, "MAX_STUDY_IMAGE_BYTES", job.frame_path(1).stat().st_size)
+    model.response["questions"] = model.response["questions"][:2]
+    model.response["questions"][0].update(stem="观察两幅题图", questionFigureEvidenceIds=["E2", "E3"])
+    model.response["questions"][1].update(questionFigureEvidenceIds=["E3"])
+    result = client.post("/api/study/questions", json={"session_id": job.id, "question_count": 2})
+    assert result.status_code == 200
+    data = result.json()
+    assert len(data["questions"]) == len(data["figureAssets"]) == 1
+    assert data["figureAssets"][0]["dataUrl"] == second
+    assert data["questions"][0]["figureAssetIds"] == [data["figureAssets"][0]["id"]]
+
+
+def test_material_generated_questions_keep_existing_text_handling(setup):
+    client, model, _ = setup
+    model.response["questions"][0]["stem"] = "如图所示是教材常见的提示词。读完说明后，哪一步应先执行？"
+    result = client.post("/api/study/questions", json={"material": {"text": "先消元再回代。"}, "question_count": 1})
+    assert result.status_code == 200
+    assert "figureAssets" not in result.json()
+
+
+@pytest.mark.parametrize("valid_picture", [True, False])
+def test_nearby_narration_frame_is_only_explanation_material(setup, valid_picture):
+    client, model, job = setup
+    picture = cached_frame(job, 0)
+    job.slots[0].time = 16.0
+    if not valid_picture:
+        job.frame_path(0).write_bytes(b"not a JPEG")
+    result = client.post("/api/study/questions", json={"session_id": job.id, "question_count": 1})
+    assert result.status_code == 200
+    data = result.json()
+    question = data["questions"][0]
+    assert "figureAssetIds" not in question
+    if valid_picture:
+        asset, = data["figureAssets"]
+        assert asset["dataUrl"] == picture and question["explanationFigureAssetIds"] == [asset["id"]]
+    else:
+        assert "figureAssets" not in data and "explanationFigureAssetIds" not in question
+        assert not any(part["type"] == "image_url" for part in model.calls[0][0][1]["content"])
 
 
 def test_rejects_unknown_evidence_and_invalid_counts(setup):
@@ -307,8 +411,7 @@ def test_grouped_videos_share_the_same_frame_budget(conversation_setup):
     client, model, jobs, job_reads, *_ = conversation_setup
     for job in jobs.values():
         for slot in job.slots:
-            slot.status = "ok"
-            job.frame_path(slot.index).write_bytes(b"cached test frame")
+            cached_frame(job, slot.index)
 
     result = client.post("/api/study/questions", json={
         "session_ids": ["session-1", "session-2"], "question_count": 1,
@@ -380,8 +483,7 @@ def test_rejects_output_when_none_of_the_selected_types_pass_validation(setup):
 def test_model_selection_uses_selected_clients_vision_capability(conversation_setup, source, has_images):
     client, default, jobs, _, _, _, alternate, model_calls = conversation_setup
     frame_job = jobs["session-2"]
-    frame_job.slots[0].status = "ok"
-    frame_job.frame_path(0).write_bytes(b"cached test frame")
+    cached_frame(frame_job, 0)
     result = client.post("/api/study/questions", json={
         "session_ids": [frame_job.id], "question_count": 1, "model_source": source,
     })

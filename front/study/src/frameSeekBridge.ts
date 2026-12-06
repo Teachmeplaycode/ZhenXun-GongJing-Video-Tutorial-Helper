@@ -234,7 +234,8 @@ export function useFrameSeekBridge(store: ReviewStore) {
         await store.loadStudySet(set)
         store.goTo(1)
         void store.loadSetSummaries()
-        send({ type: 'import-result', requestId, ok: true, setId: set.id })
+        const picturedCount = set.questions.filter((question) => question.figureAssetIds?.length).length
+        send({ type: 'import-result', requestId, ok: true, setId: set.id, picturedCount })
       } catch (error) {
         send({ type: 'import-result', requestId, ok: false, error: error instanceof Error ? error.message : '无法保存出题结果' })
       }

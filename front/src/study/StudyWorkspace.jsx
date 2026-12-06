@@ -276,8 +276,16 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
   const storeQuiz = async (quiz, turnId, imported, source, signal) => {
     setProgress('正在保存到题库')
     const saved = await callFrame('import-quiz', { payload: quiz, persistId: turnId, source }, signal)
+    const result = {
+      id: saved.setId,
+      title: quiz.title,
+      count: quiz.questions.length,
+      picturedCount: saved.picturedCount,
+      imported,
+      warnings: quiz.importWarnings || [],
+    }
     setTurns((items) => items.map((turn) => turn.id === turnId
-      ? { ...turn, result: { id: saved.setId, title: quiz.title, count: quiz.questions.length, imported, warnings: quiz.importWarnings || [] } }
+      ? { ...turn, result }
       : turn))
     setUnsaved(null)
   }
@@ -459,7 +467,7 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
                       <Glyph name="burst" />
                       <div>
                         <strong>{turn.result.imported ? '已整理' : '已生成'} {turn.result.count} 道题</strong>
-                        <p>{turn.result.title}</p>
+                        <p>{turn.result.title}{turn.result.picturedCount ? ` · ${turn.result.picturedCount} 道含题图` : ''}</p>
                         {turn.result.warnings.length ? <small>{turn.result.warnings.join(' ')}</small> : null}
                         <button type="button" className="btn btn--ghost" disabled={busy} onClick={() => openBank(turn.result.id)}>打开题库</button>
                       </div>

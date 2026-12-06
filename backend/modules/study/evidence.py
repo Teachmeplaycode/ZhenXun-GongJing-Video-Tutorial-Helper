@@ -1,10 +1,14 @@
 """Take a bounded snapshot of the learning material already available in a conversation."""
 from __future__ import annotations
 
+import base64
+import math
+import os
 from dataclasses import dataclass
+from pathlib import Path
 from urllib.parse import urlsplit
 
-from modules.agent.run import clock, image_message, pick_frames
+from modules.agent.run import clock, pick_frames
 from modules.chapters.task import load as load_chapters
 from modules.frames import FrameJob
 
@@ -13,6 +17,25 @@ MAX_VIDEO_TEXT = 18000
 MAX_DISCUSSION_TEXT = 5000
 MAX_MATERIAL_TEXT = 36000
 MAX_VIDEO_IMAGES = 8
+MAX_FRAME_BYTES = 2 * 1024 * 1024
+MAX_STUDY_IMAGE_BYTES = 6 * 1024 * 1024
+MAX_FRAME_PIXELS = 12_000_000
+NEAR_EVIDENCE_SECONDS = 3.0
+
+
+@dataclass(frozen=True)
+class VideoFrame:
+    root: Path
+    path: Path
+    time: float
+
+
+@dataclass(frozen=True)
+class FrameImage:
+    data_url: str
+    width: int
+    height: int
+    size: int
 
 
 @dataclass(frozen=True)
@@ -20,6 +43,62 @@ class Evidence:
     label: str
     text: str
     url: str = ""
+    video_id: str = ""
+    frame: VideoFrame | None = None
+    shown_image: FrameImage | None = None
+
+
+def jpeg_dimensions(data: bytes) -> tuple[int, int] | None:
+    """Read the width and height from a bounded JPEG frame's start-of-frame marker."""
+    if not data.startswith(b"\xff\xd8") or not data.endswith(b"\xff\xd9"):
+        return None
+    offset = 2
+    while offset + 3 < len(data) and data[offset] == 0xff:
+        while offset < len(data) and data[offset] == 0xff:
+            offset += 1
+        if offset + 2 >= len(data):
+            break
+        marker = data[offset]
+        if marker in {0x00, 0xd8, 0xd9, 0xda}:  # Before the scan, a dimensions marker must already exist.
+            break
+        offset += 1
+        length = int.from_bytes(data[offset:offset + 2], "big")
+        if length < 2 or length > len(data) - offset:
+            break
+        if 0xc0 <= marker <= 0xcf and marker not in {0xc4, 0xc8, 0xcc}:
+            if length < 8:
+                break
+            height = int.from_bytes(data[offset + 3:offset + 5], "big")
+            width = int.from_bytes(data[offset + 5:offset + 7], "big")
+            return (width, height) if 0 < width * height <= MAX_FRAME_PIXELS else None
+        offset += length
+    return None
+
+
+def read_frame_image(frame: VideoFrame) -> FrameImage | None:
+    """Read only a bounded JPEG from the captured frame cache."""
+    try:
+        path = frame.path
+        if path.is_symlink() or path.resolve().parent != frame.root.resolve():
+            return None
+        with open(path, "rb", opener=lambda name, flags: os.open(name, flags | getattr(os, "O_NOFOLLOW", 0))) as file:
+            data = file.read(MAX_FRAME_BYTES + 1)
+    except (OSError, RuntimeError, ValueError):
+        return None
+    dimensions = jpeg_dimensions(data) if 0 < len(data) <= MAX_FRAME_BYTES else None
+    if not dimensions:
+        return None
+    width, height = dimensions
+    return FrameImage("data:image/jpeg;base64," + base64.b64encode(data).decode("ascii"), width, height, len(data))
+
+
+def nearby_frame(frames: list[VideoFrame], start: float, end: float) -> VideoFrame | None:
+    # A text citation can carry supporting imagery only close to its cited time.
+    if not frames or not (math.isfinite(start) and math.isfinite(end)):
+        return None
+    target = (start + min(max(start, end), start + 8)) / 2
+    candidate = min(frames, key=lambda frame: abs(frame.time - target))
+    return candidate if abs(candidate.time - target) <= NEAR_EVIDENCE_SECONDS else None
 
 
 def safe_url(value: str) -> str:
@@ -32,23 +111,28 @@ def safe_url(value: str) -> str:
     return ""
 
 
-def video_evidence(job: FrameJob, *, budget: int, picture_limit: int) -> tuple[list[Evidence], list[dict]]:
+def video_evidence(job: FrameJob, *, budget: int, picture_limit: int, picture_bytes: int) -> list[Evidence]:
     title = (job.video.title or "视频")[:100]
     url = safe_url(job.video.canonical_url)
     rows = []
     for field, label in (("transcript", "原声"), ("screentext", "画面文字")):
         for segment in getattr(getattr(job, field, None), "segments", ()):
             if segment.text.strip():
-                rows.append((segment.start, label, segment.text.strip()))
+                rows.append((segment.start, segment.end, label, segment.text.strip()))
     rows.sort(key=lambda row: row[0])
+    available = [
+        VideoFrame(job.root, job.frame_path(slot.index), slot.time)
+        for slot in job.in_time_order()
+        if slot.status == "ok" and math.isfinite(slot.time) and job.frame_path(slot.index).is_file()
+    ]
     text = []
     size = 0
-    for start, label, line in rows:
+    for start, end, label, line in rows:
         if size >= budget:
             break
         line = line[:min(650, budget - size)]
         size += len(line)
-        text.append(Evidence(f"{title} · {clock(start)} {label}", line, url))
+        text.append(Evidence(f"{title} · {clock(start)} {label}", line, url, job.id, nearby_frame(available, start, end)))
 
     chapters = load_chapters(job.root)
     chapter_rows = chapters.get("chapters") if isinstance(chapters, dict) else None
@@ -62,41 +146,38 @@ def video_evidence(job: FrameJob, *, budget: int, picture_limit: int) -> tuple[l
         if summary and isinstance(start, (float, int)):
             summary = summary[:min(300, budget - size)]
             size += len(summary)
-            text.append(Evidence(f"{title} · {clock(start)} 章节", summary, url))
+            text.append(Evidence(f"{title} · {clock(start)} 章节", summary, url, job.id))
 
-    images = []
-    if size >= 160:
-        # A long transcript can still miss demonstrations and slides without screen text.
-        picture_limit = 0 if any(label == "画面文字" for _, label, _ in rows) else min(2, picture_limit)
     if picture_limit:
         slots, _ = pick_frames(job, None, picture_limit)
-        pairs = [(f"[画面 {slot.index + 1}] {title} · {clock(slot.time)}", job.frame_path(slot.index)) for slot in slots]
-        for slot, (label, path) in zip(slots, pairs):
-            try:
-                if path.stat().st_size > 2 * 1024 * 1024:
-                    continue
-                parts = image_message([(label, path)])["content"]
-            except OSError:  # a cached frame can disappear while a job is being refreshed
+        for slot in slots:
+            frame = VideoFrame(job.root, job.frame_path(slot.index), slot.time)
+            image = read_frame_image(frame)
+            if not image or image.size > picture_bytes:
                 continue
-            text.append(Evidence(f"{title} · {clock(slot.time)} 画面", label, url))
-            images.extend(parts)
+            label = f"[画面 {slot.index + 1}] {title} · {clock(slot.time)}"
+            text.append(Evidence(f"{title} · {clock(slot.time)} 画面", label, url, job.id, frame, image))
+            picture_bytes -= image.size
 
-    return text, images
+    return text
 
 
 def conversation_evidence(
     jobs: list[FrameJob], histories: list[tuple[str, list[dict]]], *, include_images: bool,
-) -> tuple[str, list[Evidence], list[dict]]:
+) -> tuple[str, list[Evidence]]:
     text: list[Evidence] = []
-    images: list[dict] = []
+    pictures_left = MAX_VIDEO_IMAGES if include_images else 0
+    picture_bytes = MAX_STUDY_IMAGE_BYTES
     per_source = MAX_VIDEO_TEXT // len(jobs)
     for index, item in enumerate(jobs):
         remaining_sources = len(jobs) - index
-        available = MAX_VIDEO_IMAGES - len(images) // 2
-        picture_limit = min(4, (available + remaining_sources - 1) // remaining_sources) if include_images else 0
-        source, pictures = video_evidence(item, budget=per_source, picture_limit=picture_limit)
+        picture_limit = (pictures_left + remaining_sources - 1) // remaining_sources
+        source = video_evidence(item, budget=per_source, picture_limit=picture_limit, picture_bytes=picture_bytes)
         text.extend(source)
-        images.extend(pictures)
+        for row in source:
+            if row.shown_image:
+                pictures_left -= 1
+                picture_bytes -= row.shown_image.size
 
     for title, history in histories:
         remaining = MAX_DISCUSSION_TEXT // len(histories)
@@ -118,7 +199,7 @@ def conversation_evidence(
     title = jobs[0].video.title or "视频练习"
     if len(histories) > 1:
         title = f"{title[:140]}等 {len(histories)} 个对话"
-    return title[:160], text, images
+    return title[:160], text
 
 
 def material_evidence(title: str, text: str) -> list[Evidence]:
