@@ -10,6 +10,7 @@ import os
 import re
 import sqlite3
 import time
+import unicodedata
 import uuid
 import zipfile
 from pathlib import Path
@@ -282,6 +283,9 @@ class AiImportService:
                     raise ValueError("没有识别到题目，请检查文件是否包含清晰的题目内容")
                 normalize_source_labels(questions)
                 result = {"title": Path(filename).stem, "sourceFile": filename, "text": "", "questions": questions}
+                conflicts = sum(bool(question.get("answerNeedsReview")) for question in questions)
+                if conflicts:
+                    result["importWarnings"] = [f"{conflicts} 道题的答案与选项不匹配，已保留题目，请到「核对题目」确认答案。"]
                 if settings["localTypeReview"]:
                     result["typeReview"] = await self.review_types(job, questions)
                 job.update(status="complete", stage="题库整理完成", result=result)
@@ -551,6 +555,22 @@ def read_response(response):
     return payload
 
 
+def imported_choice_key(answer, options):
+    """Resolve an existing answer only when it identifies the option unambiguously."""
+    text = unicodedata.normalize("NFKC", answer).strip()
+    if not text:
+        return ""
+    label_text = text[1:-1] if text.startswith("(") and text.endswith(")") else text
+    key = re.sub(r"[\s、,]", "", label_text.upper())
+    labels = {option["label"] for option in options}
+    if re.fullmatch(r"[A-H]+", key):
+        return key if set(key) <= labels else None
+    if re.fullmatch(r"[A-Z]", key):
+        return None
+    matches = [option["label"] for option in options if unicodedata.normalize("NFKC", option["text"]).strip() == text]
+    return matches[0] if len(matches) == 1 else None
+
+
 def normalize_batch(raw, generated=False):
     payload = json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip()))
     if not isinstance(payload.get("questions"), list) or not isinstance(payload.get("hasMore"), bool):
@@ -575,12 +595,16 @@ def normalize_batch(raw, generated=False):
         trusted_reference = generated or source == "source"
         options = item.get("options") or []
         incomplete_options = False
+        answer_conflict = ""
         if not isinstance(options, list) or any(not isinstance(o, dict) or not isinstance(o.get("label"), str) or not isinstance(o.get("text"), str) or not o["text"].strip() for o in options):
             if generated or not language_choice:
                 raise ValueError(f"第 {index + 1} 题选项格式无效")
             options = []
             incomplete_options = True
         options = [{"label": o["label"].strip().upper(), "text": o["text"].strip()} for o in options]
+        if not generated:
+            for option in options:
+                option["label"] = unicodedata.normalize("NFKC", option["label"])
         if kind == "choice" or (language_choice and options):
             labels = [o["label"] for o in options]
             if len(labels) < 2 or len(set(labels)) != len(labels) or any(not re.fullmatch(r"[A-H]", label) for label in labels):
@@ -591,11 +615,16 @@ def normalize_batch(raw, generated=False):
             if language_choice and options and not trusted_reference:
                 answer = ""
             if options:
-                key = re.sub(r"[\s、,，]", "", answer.upper())
-                if (not key and not generated) or (re.fullmatch(r"[A-H]+", key) and set(key) <= set(labels)):
-                    answer = key
-                elif generated or not language_choice:
-                    raise ValueError(f"第 {index + 1} 题答案与选项不匹配")
+                if generated:
+                    key = re.sub(r"[\s、,，]", "", answer.upper())
+                    if not re.fullmatch(r"[A-H]+", key) or not set(key) <= set(labels):
+                        raise ValueError(f"第 {index + 1} 题答案与选项不匹配")
+                else:
+                    key = imported_choice_key(answer, options)
+                    if key is None:
+                        answer_conflict = f"答案与选项不匹配：整理结果为「{answer.strip()[:60]}」，请对照原文确认标准答案"
+                        key = ""
+                answer = key
         if kind == "true_false" and answer not in {"√", "×", ""}:
             raise ValueError("判断题答案必须为 √ 或 ×")
         blanks = item.get("blankAnswers")
@@ -622,10 +651,14 @@ def normalize_batch(raw, generated=False):
             warnings = ["原文选项不完整，提交后需复核", *warnings]
         if kind in ("vocabulary", "passage_cloze") and not options and source != "missing" and not blanks and not incomplete_options:
             warnings = ["未找到可自动核对的标准答案，提交后需自评", *warnings]
+        if answer_conflict:
+            warnings = [answer_conflict, *warnings]
         questions.append({"id": f"q_{uuid.uuid4().hex}", "type": kind, "stem": stem.strip(), "options": options,
             "answer": answer.strip(), "explanation": str(item.get("explanation") or ""), "answerSource": source,
             "sourceLabel": str(item.get("sourceLabel") or ""), "blankAnswers": blanks,
             "raw": stem, "confidence": 0.85 if source == "source" or generated else 0.65, "warnings": warnings, "enabled": True})
+        if answer_conflict:
+            questions[-1]["answerNeedsReview"] = True
         if kind == "writing":
             answer_language = required_writing_language(stem) or item.get("answerLanguage")
             if answer_language in ("en", "zh"):

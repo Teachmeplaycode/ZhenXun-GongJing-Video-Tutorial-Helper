@@ -31,7 +31,7 @@ function currentMaterial(set: StudySet | null) {
   const points = (set.knowledge || []).slice(0, 40).map((point) =>
     [point.title, point.summary, ...(point.keyPoints || [])].filter(Boolean).join('：'),
   )
-  const questions = set.questions.filter((question) => question.enabled && !question.ignored).slice(0, 30).map((question) => [
+  const questions = set.questions.filter((question) => question.enabled && !question.ignored && !question.answerNeedsReview).slice(0, 30).map((question) => [
     question.stem,
     ...question.options.map((option) => `${option.label}. ${option.text}`),
     question.answer && `参考答案：${question.answer}`,

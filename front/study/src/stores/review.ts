@@ -50,7 +50,7 @@ import { fetchOcrUpdate, importStudyFile } from '../services/importers/fileImpor
 import { buildQuestionsFromImport, buildQuestionsFromOcrPages } from '../services/importers/importedQuestions'
 import { importedAssetsToStudyAssets } from '../services/importers/ocrVisuals'
 import { createManualVisualQuestion } from '../services/questions/manualVisualQuestion'
-import { isPracticeQuestion, needsReadingPassage } from '../services/questions/questionTypes'
+import { canConfirmQuestionAnswer, isPracticeQuestion, needsReadingPassage } from '../services/questions/questionTypes'
 import { restoreLegacyWriting } from '../services/questions/legacyWriting'
 import { buildQuizSession } from '../services/quiz/session'
 import { aiRequest, getAiSettings, PENDING_IMPORT_KEY, startAiImport, startKnowledgeImport, waitForAiImport } from '../services/importers/aiImporter'
@@ -172,7 +172,8 @@ export const useReviewStore = defineStore('review', {
         return
       }
       const { origin, questions } = this.currentSet
-      if (!this.enabledQuestions.length && questions.some((question) => !question.ignored && needsReadingPassage(question, origin))) {
+      if (!this.enabledQuestions.length && questions.some((question) =>
+        !question.ignored && (question.answerNeedsReview || needsReadingPassage(question, origin)))) {
         this.goTo(1)
         return
       }
@@ -518,6 +519,18 @@ export const useReviewStore = defineStore('review', {
       }
       question.confidence = Math.max(question.confidence, 0.7)
       this.touchCurrentSet()
+    },
+
+    confirmQuestionAnswer(id: string) {
+      const question = this.currentSet?.questions.find((item) => item.id === id)
+      if (!question?.answerNeedsReview || !canConfirmQuestionAnswer(question)) return
+      delete question.answerNeedsReview
+      if (question.answerSource === 'missing') delete question.answerSource
+      question.warnings = question.warnings.filter((warning) =>
+        !warning.startsWith('答案与选项不匹配') && warning !== '未确定标准答案，提交后需自评',
+      )
+      this.touchCurrentSet()
+      this.clampQuizCount()
     },
 
     updateQuestionVisual(id: string, box: OcrBox) {

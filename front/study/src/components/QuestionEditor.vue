@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import { ChevronDown, Combine, EyeOff, Plus, RotateCcw, Scissors, Trash2 } from 'lucide-vue-next'
 import { MATH_QUESTION_TYPES, QUESTION_TYPES, type ParsedQuestion, type QuestionOption, type QuestionType } from '../types'
 import { isChoiceQuestion, isVisualOnlyQuestion, QUESTION_TYPE_LABELS, visualQuestionTypeLabel } from '../services/questions/visualQuestion'
+import { canConfirmQuestionAnswer } from '../services/questions/questionTypes'
 import { isMathQuestionType } from '../services/questions/mathResponse'
 import QuestionVisualImage from './QuestionVisualImage.vue'
 import QuestionReferenceLink from './QuestionReferenceLink.vue'
@@ -19,6 +20,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   patch: [id: string, patch: Partial<ParsedQuestion>]
+  confirmAnswer: [id: string]
   option: [id: string, optionIndex: number, patch: Partial<QuestionOption>]
   addOption: [id: string]
   removeOption: [id: string, optionIndex: number]
@@ -148,6 +150,10 @@ function patchOption(optionIndex: number, field: keyof QuestionOption, event: Ev
         <span>标准答案</span>
         <textarea :value="question.answer" rows="3" @input="patchText('answer', $event)" />
       </label>
+      <div v-if="question.answerNeedsReview" class="type-review-note">
+        <small class="warning">核对原文并确认答案后，这道题才能进入练习。</small>
+        <button type="button" class="mini-command" :disabled="!canConfirmQuestionAnswer(question)" @click="emit('confirmAnswer', question.id)">确认答案</button>
+      </div>
       <label v-if="allowsAliases" class="field">
         <span>可接受答案</span>
         <textarea :value="aliases" rows="2" @change="patchAliases" />

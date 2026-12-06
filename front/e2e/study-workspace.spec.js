@@ -207,6 +207,66 @@ test('direct Recall material import submits the chosen per-point count and quest
   expect(requests).toHaveLength(0)
 })
 
+test('Recall keeps a question with an invalid imported key out of practice until confirmed', async ({ page }) => {
+  const mock = new MockApi(page)
+  await mock.install()
+  await captureQuestions(page)
+  const stems = ['第一题：哪一项是进程状态？', '第二题：哪一项是内存管理策略？', '第三题：哪一项是调度算法？']
+  const questions = stems.map((stem, index) => ({
+    id: `import-${index + 1}`, type: 'choice', stem, raw: stem, enabled: true,
+    options: [{ label: 'A', text: '选项甲' }, { label: 'B', text: '选项乙' }],
+    answer: 'A', answerSource: 'source', confidence: 0.85, warnings: [],
+  }))
+  Object.assign(questions[1], {
+    answer: '', answerSource: 'missing', answerNeedsReview: true,
+    warnings: ['答案与选项不匹配：整理结果为「D」，请对照原文确认标准答案'],
+  })
+  const sourceFile = '待核对答案的题库.txt'
+  const job = {
+    id: 'recall-answer-conflict', status: 'complete', stage: '已完成', mode: 'questions',
+    completedBatches: 1, totalBatches: 1, questionCount: questions.length, sourceFile, error: '',
+    result: { title: '待核对答案的题库', text: '', sourceFile, questions },
+  }
+  await page.route('**/api/study/recall/api/ai/imports', (route) => route.fulfill({ json: job }))
+  await page.route(`**/api/study/recall/api/ai/imports/${job.id}`, (route) => route.fulfill({ json: job }))
+
+  await page.goto('/')
+  const { study, embed } = await openPractice(page)
+  await study.getByRole('button', { name: '导入资料出题', exact: true }).click()
+  await embed.getByRole('radio', { name: '现成题库' }).click()
+  await embed.getByRole('checkbox', { name: '用 AI 整理题干、选项和答案' }).check()
+  await embed.getByLabel('选择题库文件').setInputFiles({
+    name: sourceFile, mimeType: 'text/plain', buffer: Buffer.from(stems.join('\n')),
+  })
+
+  const stemInputs = embed.getByRole('textbox', { name: '题干' })
+  await expect(stemInputs).toHaveCount(3)
+  expect(await stemInputs.evaluateAll((inputs) => inputs.map((input) => input.value))).toEqual(stems)
+  await expect(embed.getByText(/3 题 · 启用 2/)).toBeVisible()
+  await embed.getByRole('button', { name: '保存并练习' }).click()
+  await expect(embed.getByRole('slider', { name: '题量' })).toHaveAttribute('max', '2')
+  await embed.getByRole('button', { name: '核对题目', exact: true }).click()
+
+  await embed.getByRole('button', { name: '待确认 1' }).click()
+  await expect(stemInputs).toHaveCount(1)
+  await expect(stemInputs.first()).toHaveValue(stems[1])
+  await expect(embed.getByText(/答案与选项不匹配.*D/)).toBeVisible()
+  await page.screenshot({ path: test.info().outputPath('recall-answer-conflict.png'), animations: 'disabled' })
+  const answer = embed.getByRole('textbox', { name: '标准答案' })
+  const confirm = embed.getByRole('button', { name: '确认答案', exact: true })
+  await expect(answer).toHaveValue('')
+  await answer.fill('D')
+  await expect(confirm).toBeDisabled()
+  await answer.fill('B')
+  await expect(confirm).toBeEnabled()
+  await expect(embed.getByText(/3 题 · 启用 2/)).toBeVisible()
+  await confirm.click()
+  await expect(embed.getByRole('button', { name: '待确认 0' })).toBeVisible()
+  await expect(embed.getByText(/3 题 · 启用 3/)).toBeVisible()
+  await embed.getByRole('button', { name: '保存并练习' }).click()
+  await expect(embed.getByRole('slider', { name: '题量' })).toHaveAttribute('max', '3')
+})
+
 test('lecture notes generate questions and a new topic can search the web', async ({ page }) => {
   const mock = new MockApi(page)
   await mock.install()

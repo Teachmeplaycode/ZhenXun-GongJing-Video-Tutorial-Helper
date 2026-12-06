@@ -64,6 +64,48 @@ describe('review store recent study sets', () => {
     expect(store.quizConfig.count).toBe(1)
   })
 
+  it('keeps conflicting import keys out of practice until explicitly confirmed', async () => {
+    const store = useReviewStore()
+    const studySet = makeStudySet()
+    const questionable = {
+      ...studySet.questions[0],
+      id: 'q_2',
+      options: [{ label: 'A', text: '甲' }, { label: 'B', text: '乙' }],
+      answer: '',
+      answerSource: 'missing' as const,
+      answerNeedsReview: true,
+      warnings: ['答案与选项不匹配：整理结果为「C」', '未确定标准答案，提交后需自评', '保留其他导入提示'],
+    }
+    studySet.questions.push(questionable)
+    await store.loadStudySet(studySet)
+
+    expect(store.enabledQuestions.map(({ id }) => id)).toEqual(['q_1'])
+    store.updateQuestion(questionable.id, { answer: 'C' })
+    store.confirmQuestionAnswer(questionable.id)
+    expect(store.currentSet?.questions[1].answerNeedsReview).toBe(true)
+    expect(store.enabledQuestions.map(({ id }) => id)).toEqual(['q_1'])
+
+    store.updateOption(questionable.id, 1, { label: 'C' })
+    expect(store.enabledQuestions.map(({ id }) => id)).toEqual(['q_1'])
+    store.confirmQuestionAnswer(questionable.id)
+    expect(store.currentSet?.questions[1]).toMatchObject({ answer: 'C', warnings: ['保留其他导入提示'] })
+    expect(store.currentSet?.questions[1].answerNeedsReview).toBeUndefined()
+    expect(store.enabledQuestions.map(({ id }) => id)).toEqual(['q_1', 'q_2'])
+  })
+
+  it('does not turn a manually disabled question on when confirming its answer', async () => {
+    const store = useReviewStore()
+    const studySet = makeStudySet()
+    studySet.questions[0] = { ...studySet.questions[0], answer: '', answerNeedsReview: true, enabled: false }
+    await store.loadStudySet(studySet)
+
+    store.updateQuestion('q_1', { type: 'short', answer: '手动核对的答案' })
+    store.confirmQuestionAnswer('q_1')
+
+    expect(store.currentSet?.questions[0].answerNeedsReview).toBeUndefined()
+    expect(store.enabledQuestions).toHaveLength(0)
+  })
+
   it('clears recent study sets and resets import state', async () => {
     const store = useReviewStore()
     const studySet = makeStudySet()

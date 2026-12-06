@@ -22,7 +22,7 @@ const missingPassageIds = computed(() => new Set(
   questions.value.filter((question) => needsReadingPassage(question, store.currentSet?.origin)).map((question) => question.id),
 ))
 const pendingReview = computed(() => questions.value.filter((question) =>
-  !question.ignored && (question.suggestedType || question.ocrReviewState === 'needs_review' || missingPassageIds.value.has(question.id)),
+  !question.ignored && (question.answerNeedsReview || question.suggestedType || question.ocrReviewState === 'needs_review' || missingPassageIds.value.has(question.id)),
 ))
 const typeReviewText = computed(() => {
   const review = store.currentSet?.typeReview
@@ -239,6 +239,7 @@ function updateMissingAnswerType(event: Event) {
             :passage-missing="missingPassageIds.has(question.id)"
             :can-merge-next="questionIndex(question) < questions.length - 1"
             @patch="store.updateQuestion"
+            @confirm-answer="store.confirmQuestionAnswer"
             @option="store.updateOption"
             @add-option="store.addOption"
             @remove-option="store.removeOption"
