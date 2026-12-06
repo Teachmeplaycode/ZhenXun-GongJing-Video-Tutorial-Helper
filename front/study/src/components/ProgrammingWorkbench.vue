@@ -113,8 +113,10 @@ async function execute(mode: 'run' | 'submit') {
     <section class="programming-problem">
       <header><span class="mono">第 {{ index + 1 }} / {{ total }} 题</span><span class="type-pill">编程题</span></header>
       <h2>题目描述</h2>
-      <p class="programming-stem">{{ question.stem }}</p>
-      <QuestionFigures :asset-ids="question.figureAssetIds" :asset-urls="store.assetUrls" />
+      <div class="question-stem-block">
+        <p class="programming-stem">{{ question.stem }}</p>
+        <QuestionFigures :asset-ids="question.figureAssetIds" :asset-urls="store.assetUrls" />
+      </div>
       <section v-for="(sample, i) in samples" :key="i" class="programming-sample">
         <h3>样例 {{ i + 1 }}</h3>
         <div class="code-case-fields">

@@ -1,3 +1,4 @@
+import { questionFigureIds } from './services/questions/questionFigureFields'
 import { onMounted, onUnmounted, shallowRef, watch } from 'vue'
 import { importStudyFile } from './services/importers/fileImporter'
 import { attachOcrVisuals } from './services/importers/ocrVisuals'
@@ -67,6 +68,7 @@ function isQuizPayload(payload: unknown): payload is ImportedText {
 }
 
 function isStructuredQuestion(question: ParsedQuestion, hasSection: boolean) {
+  if (hasSection && question.figureAssetIds?.length && /^\d{1,3}$/.test(question.raw.trim()) && /（题目见原图）$/.test(question.stem)) return true
   const [firstLine = '', ...lines] = question.raw.trim().split('\n')
   const stem = firstLine.replace(NUMBERED_STEM, '').trim() || question.stem
   const numbered = NUMBERED_STEM.test(firstLine)
@@ -88,7 +90,7 @@ function existingQuestionBank(imported: ImportedText): ImportedText | undefined 
   if (imported.questions?.length && imported.figureAssets?.length) {
     const questions = imported.questions.filter((question) => isStructuredQuestion(question, hasSection))
     if (!questions.length) return undefined
-    const attached = new Set(questions.flatMap((question) => question.figureAssetIds ?? []))
+    const attached = new Set(questions.flatMap(questionFigureIds))
     const unassignedFigureAssetIds = imported.figureAssets.filter(({ id }) => !attached.has(id)).map(({ id }) => id)
     return { ...imported, questions, unassignedFigureAssetIds }
   }
@@ -222,7 +224,12 @@ export function useFrameSeekBridge(store: ReviewStore) {
         if (!isQuizPayload(message.payload)) throw new Error('出题结果不完整')
         if (store.importing || store.submitting) throw new Error('请等待当前学习任务结束，再接收题目')
         const persistId = typeof message.persistId === 'string' && UUID.test(message.persistId) ? message.persistId : requestId
-        const set = await store.persistImportedFile({ ...message.payload, text: message.payload.text || '' }, `video_${persistId}`)
+        const source = message.source instanceof File && message.source.name === message.payload.sourceFile
+          ? { file: message.source, organize: false }
+          : undefined
+        const set = await store.persistImportedFile(
+          { ...message.payload, text: message.payload.text || '' }, `video_${persistId}`, source,
+        )
         await store.loadStudySet(set)
         store.goTo(1)
         void store.loadSetSummaries()

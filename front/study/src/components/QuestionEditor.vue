@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { ChevronDown, Combine, EyeOff, Plus, RotateCcw, Scissors, Trash2 } from 'lucide-vue-next'
+import { ChevronDown, Combine, EyeOff, Loader2, Plus, RotateCcw, Scissors, Trash2 } from 'lucide-vue-next'
 import { MATH_QUESTION_TYPES, QUESTION_TYPES, type ParsedQuestion, type QuestionOption, type QuestionType } from '../types'
 import { isChoiceQuestion, isVisualOnlyQuestion, QUESTION_TYPE_LABELS, visualQuestionTypeLabel } from '../services/questions/visualQuestion'
 import { canConfirmQuestionAnswer, canConfirmSuggestedAnswer } from '../services/questions/questionTypes'
+import { canSuggestChoiceAnswer } from '../services/importers/choiceSuggestions'
 import { isMathQuestionType } from '../services/questions/mathResponse'
 import QuestionVisualImage from './QuestionVisualImage.vue'
 import QuestionFigures from './QuestionFigures.vue'
@@ -18,11 +19,14 @@ const props = defineProps<{
   assetUrl?: string
   figureUrls?: Record<string, string>
   passageMissing?: boolean
+  suggestingAnswer?: boolean
+  answerSuggestionError?: string
 }>()
 
 const emit = defineEmits<{
   patch: [id: string, patch: Partial<ParsedQuestion>]
   confirmAnswer: [id: string, useSuggestion?: boolean]
+  suggestAnswer: [id: string]
   option: [id: string, optionIndex: number, patch: Partial<QuestionOption>]
   addOption: [id: string]
   removeOption: [id: string, optionIndex: number]
@@ -37,6 +41,8 @@ const typeOptions = computed<readonly QuestionType[]>(() => hasQuestionCrop.valu
 const allowsOptions = computed(() => ['choice', 'reading', 'passage_cloze'].includes(props.question.type))
 const allowsAliases = computed(() => ['vocabulary', 'passage_cloze', 'translation'].includes(props.question.type) && !isChoiceQuestion(props.question))
 const aliases = computed(() => props.question.blankAnswers?.map((group) => group.join(' | ')).join('\n') ?? '')
+const canSuggestAnswer = computed(() => !props.passageMissing
+  && canSuggestChoiceAnswer(props.question) && !canConfirmSuggestedAnswer(props.question))
 
 function patchText(field: 'stem' | 'passage' | 'answer' | 'explanation', event: Event) {
   const value = (event.target as HTMLTextAreaElement).value
@@ -106,11 +112,11 @@ function patchOption(optionIndex: number, field: keyof QuestionOption, event: Ev
       :visual="question.visual"
       :asset-url="assetUrl"
     />
-    <QuestionFigures :asset-ids="question.figureAssetIds" :asset-urls="figureUrls" />
-
+    <QuestionFigures v-if="visualOnly" :asset-ids="question.figureAssetIds" :asset-urls="figureUrls" />
     <p v-if="visualOnly" class="visual-editor-note">
       交卷时，视觉模型会结合当前题图和作答评分。可以选择计算题、作图题或证明题以使用对应的作答方式。
     </p>
+    <QuestionFigures v-if="visualOnly" :asset-ids="question.explanationFigureAssetIds" :asset-urls="figureUrls" label="解析图" />
 
     <template v-else>
       <p v-if="passageMissing" class="warning">阅读原文缺失或过短，暂不进入练习。补全英文原文或改正题型后即可练习。</p>
@@ -118,10 +124,13 @@ function patchOption(optionIndex: number, field: keyof QuestionOption, event: Ev
         <span>阅读原文</span>
         <textarea :value="question.passage || ''" :rows="question.passage ? 6 : 3" lang="en" @input="patchText('passage', $event)" />
       </label>
-      <label class="field">
-        <span>题干</span>
-        <textarea :value="question.stem" rows="2" @input="patchText('stem', $event)" />
-      </label>
+      <div class="question-stem-block">
+        <label class="field">
+          <span>题干</span>
+          <textarea :value="question.stem" rows="2" @input="patchText('stem', $event)" />
+        </label>
+        <QuestionFigures :asset-ids="question.figureAssetIds" :asset-urls="figureUrls" />
+      </div>
       <label v-if="question.type === 'writing'" class="field">
         <span>作答语言</span>
         <select :value="question.answerLanguage || ''" @change="patchAnswerLanguage">
@@ -150,10 +159,24 @@ function patchOption(optionIndex: number, field: keyof QuestionOption, event: Ev
         </button>
       </div>
 
-      <label class="field">
-        <span>标准答案</span>
-        <textarea :value="question.answer" rows="3" @input="patchText('answer', $event)" />
-      </label>
+      <div class="field">
+        <div class="answer-field-heading">
+          <label :for="`standard-answer-${question.id}`"><span>标准答案</span></label>
+          <button
+            v-if="canSuggestAnswer || suggestingAnswer"
+            type="button"
+            class="mini-command"
+            :disabled="suggestingAnswer"
+            :aria-busy="suggestingAnswer || undefined"
+            @click="emit('suggestAnswer', question.id)"
+          >
+            <Loader2 v-if="suggestingAnswer" class="spin" :size="14" aria-hidden="true" />
+            {{ suggestingAnswer ? '正在给答案…' : 'AI 给答案' }}
+          </button>
+        </div>
+        <textarea :id="`standard-answer-${question.id}`" :value="question.answer" rows="3" @input="patchText('answer', $event)" />
+        <small v-if="answerSuggestionError && canSuggestAnswer" class="warning" role="alert">{{ answerSuggestionError }}</small>
+      </div>
       <template v-if="question.answerNeedsReview || question.optionNeedsReview">
         <div v-if="question.suggestedOptions?.length">
           <strong>AI 建议选项</strong>
@@ -169,7 +192,7 @@ function patchOption(optionIndex: number, field: keyof QuestionOption, event: Ev
         <div class="type-review-note">
           <small class="warning">{{ question.optionNeedsReview
             ? '核对选项和答案后确认，这道题才能进入练习。'
-            : '核对原文并确认答案后，这道题才能进入练习。' }}</small>
+            : '填写或确认答案后，这道题才能进入练习。' }}</small>
           <button type="button" class="mini-command" :disabled="!canConfirmQuestionAnswer(question)" @click="emit('confirmAnswer', question.id)">确认答案</button>
         </div>
       </template>
@@ -178,7 +201,10 @@ function patchOption(optionIndex: number, field: keyof QuestionOption, event: Ev
         <textarea :value="aliases" rows="2" @change="patchAliases" />
         <small class="muted">{{ question.type === 'passage_cloze' ? '每行对应一个空，备选答案用 | 分隔。' : '多个等价答案用 | 分隔。' }}</small>
       </label>
-      <label class="field"><span>{{ isMathQuestionType(question.type) ? '解析与评分要点' : '解析' }} {{ question.answerSource === 'ai' ? '· AI 生成答案' : '' }}</span><textarea :value="question.explanation || ''" rows="2" @input="patchText('explanation', $event)" /></label>
+      <div class="question-explanation-block">
+        <label class="field"><span>{{ isMathQuestionType(question.type) ? '解析与评分要点' : '解析' }} {{ question.answerSource === 'ai' ? '· AI 生成答案' : '' }}</span><textarea :value="question.explanation || ''" rows="2" @input="patchText('explanation', $event)" /></label>
+        <QuestionFigures :asset-ids="question.explanationFigureAssetIds" :asset-urls="figureUrls" label="解析图" />
+      </div>
       <QuestionReferenceLink v-if="question.reference" :source="question.reference" />
       <CodeTestEditor v-if="question.type === 'code'" :question="question" @update="emit('patch', question.id, { programming: $event })" />
     </template>
@@ -200,3 +226,12 @@ function patchOption(optionIndex: number, field: keyof QuestionOption, event: Ev
     </footer>
   </article>
 </template>
+
+<style scoped>
+.answer-field-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+</style>

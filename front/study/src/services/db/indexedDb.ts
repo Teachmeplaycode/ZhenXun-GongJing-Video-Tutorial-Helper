@@ -4,7 +4,7 @@ import { isManualAssessment, summarizeScore } from '../grading/grader'
 import { applyResults, mistakeId } from '../mistakes/mistakeBook'
 import { restoreQuestionType } from '../questions/questionTypes'
 import { restoreLegacyWriting } from '../questions/legacyWriting'
-import { applyOrganizationSnapshot } from './organizationSnapshot'
+import { applyDocxFigureSnapshot, applyOrganizationSnapshot } from './organizationSnapshot'
 
 const DEFERRED_BY_USER = '保留为待复习'
 
@@ -189,16 +189,13 @@ const studySetRecordStores = ['attempts', 'reviewStats', 'assets', 'knowledgeSta
 
 export async function saveStudySet(studySet: StudySet): Promise<void> {
   const db = await getDb()
-  if (!studySet.aiOrganization) {
-    await db.put('studySets', cloneForDb(studySet))
-    return
-  }
   const tx = db.transaction('studySets', 'readwrite')
   const saved = await tx.store.get(studySet.id)
   const next = cloneForDb(studySet)
+  if (saved?.docxFigureRecovery && !next.docxFigureRecovery) applyDocxFigureSnapshot(next, saved)
   if (saved?.aiOrganization) {
     if (saved.aiOrganization.status === 'complete' &&
-      (saved.aiOrganization.requestId !== studySet.aiOrganization.requestId || studySet.aiOrganization.status !== 'complete')) {
+      (saved.aiOrganization.requestId !== studySet.aiOrganization?.requestId || studySet.aiOrganization?.status !== 'complete')) {
       applyOrganizationSnapshot(next, saved)
     }
     next.aiOrganization = saved.aiOrganization
@@ -217,17 +214,41 @@ export async function updateOrganizingStudySet(
   update: (set: StudySet) => void,
   assets: StudyAsset[] = [],
 ): Promise<StudySet | undefined> {
+  return updateStudySetWithAssets(id, (set) => {
+    const organization = set.aiOrganization
+    if (organization?.requestId !== requestId || !['queued', 'processing'].includes(organization.status)) return false
+    update(set)
+    return true
+  }, assets)
+}
+
+export async function updateDocxFigureLayout(
+  id: string,
+  update: (set: StudySet) => void,
+  assets: StudyAsset[],
+): Promise<StudySet | undefined> {
+  return updateStudySetWithAssets(id, (set) => {
+    if (set.docxFigureRecovery) return false
+    update(set)
+    return true
+  }, assets, true)
+}
+
+async function updateStudySetWithAssets(
+  id: string,
+  update: (set: StudySet) => boolean,
+  assets: StudyAsset[],
+  returnExisting = false,
+): Promise<StudySet | undefined> {
   const db = await getDb()
   const tx = db.transaction(['studySets', 'assets'], 'readwrite')
   const sets = tx.objectStore('studySets')
   const set = await sets.get(id)
-  const organization = set?.aiOrganization
-  if (!set || organization?.requestId !== requestId || !['queued', 'processing'].includes(organization.status)) {
-    await tx.done
-    return
-  }
   try {
-    update(set)
+    if (!set || !update(set)) {
+      await tx.done
+      return returnExisting ? set : undefined
+    }
     await Promise.all([
       tx.done,
       sets.put(cloneForDb(set)),

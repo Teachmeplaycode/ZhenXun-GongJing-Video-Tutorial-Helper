@@ -273,9 +273,9 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
     input.current?.focus({ preventScroll: true })
   }
 
-  const storeQuiz = async (quiz, turnId, imported, signal) => {
+  const storeQuiz = async (quiz, turnId, imported, source, signal) => {
     setProgress('正在保存到题库')
-    const saved = await callFrame('import-quiz', { payload: quiz, persistId: turnId }, signal)
+    const saved = await callFrame('import-quiz', { payload: quiz, persistId: turnId, source }, signal)
     setTurns((items) => items.map((turn) => turn.id === turnId
       ? { ...turn, result: { id: saved.setId, title: quiz.title, count: quiz.questions.length, imported, warnings: quiz.importWarnings || [] } }
       : turn))
@@ -365,8 +365,9 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
       setDraft('')
       setFile(null)
       setSourceIds([])
-      setUnsaved({ quiz, turnId, imported })
-      await storeQuiz(quiz, turnId, imported, signal)
+      const source = imported ? file : undefined
+      setUnsaved({ quiz, turnId, imported, source })
+      await storeQuiz(quiz, turnId, imported, source, signal)
     })
   }
 
@@ -469,7 +470,7 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
               {progress ? <p className="study-chat__status" role="status">{progress}…</p> : null}
               {error ? <p className="study-chat__error" role="alert">{error}</p> : null}
               {unsaved && !busy ? <button type="button" className="btn btn--ghost"
-                onClick={() => execute((signal) => storeQuiz(unsaved.quiz, unsaved.turnId, unsaved.imported, signal))}>重试保存</button> : null}
+                onClick={() => execute((signal) => storeQuiz(unsaved.quiz, unsaved.turnId, unsaved.imported, unsaved.source, signal))}>重试保存</button> : null}
               <div ref={end} />
             </div>
           </div>

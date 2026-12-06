@@ -64,16 +64,17 @@ it.each([
   const set: StudySet = { id: 'saved-bank', title: '题库', sourceFile: '题库.txt', questions: [], createdAt: 1, updatedAt: 1 }
   persist.mockResolvedValue(set)
   store.recentSets = [set]
-  read(new File([text], '题库.txt'))
+  const file = new File([text], '题库.txt')
+  read(file)
   const parsed = await result('read')
   expect(parsed.ok).toBe(true)
   expect(parsed.quiz.questions[0]).toMatchObject({ type, answer })
   expect(parsed.quiz.questions[0].options).toHaveLength(count)
   expect(persist).not.toHaveBeenCalled()
   const persistId = '9b806e38-90c5-433d-b691-b5f1830376cf'
-  send({ type: 'import-quiz', requestId: 'save', persistId, payload: parsed.quiz })
+  send({ type: 'import-quiz', requestId: 'save', persistId, payload: parsed.quiz, source: file })
   expect(await result('save')).toMatchObject({ type: 'import-result', ok: true, setId: 'saved-bank' })
-  expect(persist).toHaveBeenCalledWith(parsed.quiz, `video_${persistId}`)
+  expect(persist).toHaveBeenCalledWith(parsed.quiz, `video_${persistId}`, { file, organize: false })
   send({ type: 'open-set', requestId: 'open', setId: 'saved-bank' })
   expect(await result('open')).toMatchObject({ type: 'open-result', ok: true })
 })

@@ -37,7 +37,7 @@ export async function importStudyFile(file: File, options: ImportOptions = { tex
       if (figureAssets.length) {
         const bindings = bindDocxFigures(html, figureAssets, buildQuestionsFromImport(imported))
         if (bindings.unassignedFigureAssetIds.length) {
-          importWarnings.push(`${bindings.unassignedFigureAssetIds.length} 张原图需要在核对题目中手动关联。`)
+          importWarnings.push(`${bindings.unassignedFigureAssetIds.length} 张原图无法可靠定位到题目，原图仍随题库保存。`)
         }
         Object.assign(imported, bindings, { figureAssets })
       }

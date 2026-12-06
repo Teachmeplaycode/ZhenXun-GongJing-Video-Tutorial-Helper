@@ -189,15 +189,16 @@ function resetFilters() {
             <span v-else-if="entry.correctStreak" class="level-tag level-learning">已连对 {{ entry.correctStreak }} 次</span>
           </header>
 
-          <h3 class="mistake-card__stem">{{ question(entry).stem }}</h3>
+          <div class="question-stem-block">
+            <h3 class="mistake-card__stem">{{ question(entry).stem }}</h3>
+            <QuestionFigures :asset-ids="question(entry).figureAssetIds" :asset-urls="store.assetUrls" />
+          </div>
 
           <QuestionVisualImage
             v-if="question(entry).visual && assetUrl(entry)"
             :visual="question(entry).visual!"
             :asset-url="assetUrl(entry)!"
           />
-          <QuestionFigures :asset-ids="question(entry).figureAssetIds" :asset-urls="store.assetUrls" />
-
           <ul v-if="!isVisualOnlyQuestion(question(entry)) && isChoiceQuestion(question(entry)) && question(entry).options.length" class="mistake-options">
             <li v-for="option in question(entry).options" :key="option.label" :class="{ correct: optionState(entry, option.label).correct, picked: optionState(entry, option.label).picked && !optionState(entry, option.label).correct }">
               <span class="mistake-options__label">{{ option.label }}</span>{{ option.text }}
@@ -219,9 +220,10 @@ function resetFilters() {
             </div>
           </div>
 
-          <details v-if="question(entry).explanation" class="mistake-card__explain">
+          <details v-if="question(entry).explanation || question(entry).explanationFigureAssetIds?.length" class="mistake-card__explain">
             <summary>解析 <ChevronDown :size="14" /></summary>
-            <p>{{ question(entry).explanation }}</p>
+            <p v-if="question(entry).explanation">{{ question(entry).explanation }}</p>
+            <QuestionFigures :asset-ids="question(entry).explanationFigureAssetIds" :asset-urls="store.assetUrls" label="解析图" />
           </details>
           <QuestionReferenceLink v-if="question(entry).reference" :source="question(entry).reference!" />
 

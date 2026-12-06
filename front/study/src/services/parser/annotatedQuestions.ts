@@ -1,7 +1,7 @@
 import type { ParsedQuestion, QuestionType, ReadingWritingQuestionType } from '../../types'
-import { isReadingWritingQuestionType } from '../questions/questionTypes'
+import { hasCompleteChoiceOptions, isReadingWritingQuestionType } from '../questions/questionTypes'
 
-export const annotatedAnswerMarker = /^\s*(?:参考答案|答案|回答|答|(?:reference\s+)?answer)\s*[:：]\s*(.*)$/i
+export const annotatedAnswerMarker = /^\s*(?:参考答案|答案|回答|答|解|(?:reference\s+)?answer|solution)\s*[:：]\s*(.*)$/i
 const sectionMarker = /^\s*[一二三四五六七八九十]+[、.．]\s*(单项选择|多项选择|选择|填空|判断|简答|编程|计算|论述)题/
 const numberedMarker = /^\s*(?:#{1,6}\s*)?\d+[.．、)]\s*(.+)$/
 const typeMap: Record<string, QuestionType> = { 单项选择: 'choice', 多项选择: 'choice', 选择: 'choice', 填空: 'blank', 判断: 'true_false', 简答: 'short', 编程: 'code', 计算: 'calculation', 论述: 'short' }
@@ -106,7 +106,18 @@ export function parseAnnotatedQuestions(text: string): ParsedQuestion[] {
   if (current) blocks.push(current)
   return blocks.filter((block) => isReadingWritingQuestionType(block.hint) || isSpecializedType(block.hint)
     || (!block.hint && specializedPromptType(block.lines[0] ?? ''))
-    || block.lines.some((line) => annotatedAnswerMarker.test(line))).map(parseBlock)
+    || block.lines.some((line) => annotatedAnswerMarker.test(line))
+    || hasNumberedChoiceOptions(block)).map(parseBlock)
+}
+
+function parseOptions(lines: string[]) {
+  return Array.from(lines.join('\n').matchAll(/(?:^|\n|(?<=[^A-Za-z]))([A-H])\s*[.．、]\s*([\s\S]*?)(?=\s*[A-H]\s*[.．、]|$)/g))
+    .map((match) => ({ label: match[1], text: match[2].trim() }))
+}
+
+function hasNumberedChoiceOptions(block: Block): boolean {
+  if ((block.hint && block.hint !== 'choice') || !numberedMarker.test(block.lines[0] ?? '')) return false
+  return hasCompleteChoiceOptions(parseOptions(block.lines.slice(1)))
 }
 
 function parseBlock(block: Block, index: number): ParsedQuestion {
@@ -117,8 +128,7 @@ function parseBlock(block: Block, index: number): ParsedQuestion {
   const stemEnd = Math.min(markerIndex < 0 ? block.lines.length : markerIndex, analysisIndex < 0 ? block.lines.length : analysisIndex)
   const before = block.lines.slice(0, stemEnd).filter((line) => line.trim())
   const first = before.shift()?.replace(/^\s*(?:#{1,6}\s*)?\d+[.．、)]\s*/, '').trim() ?? ''
-  const detectedOptions = Array.from(before.join('\n').matchAll(/(?:^|\n|(?<=[^A-Za-z]))([A-H])\s*[.．、]\s*([\s\S]*?)(?=\s*[A-H]\s*[.．、]|$)/g))
-    .map((match) => ({ label: match[1], text: match[2].trim() }))
+  const detectedOptions = parseOptions(before)
   const answerTail = block.lines.slice(markerIndex + 1, analysisIndex > markerIndex ? analysisIndex : undefined)
   const rawAnswer = markerIndex < 0 ? '' : [block.lines[markerIndex].match(annotatedAnswerMarker)?.[1] ?? '', ...answerTail].join('\n').trim()
   const type = block.hint ?? (detectedOptions.length >= 2 ? 'choice' : /^[√×]/.test(rawAnswer) ? 'true_false' : /_{2,}/.test(first) ? 'blank' : inferredType ?? 'short')

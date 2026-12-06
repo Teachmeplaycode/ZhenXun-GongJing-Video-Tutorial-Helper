@@ -51,12 +51,16 @@ import { rescanPageWithBrowserOcr } from '../services/importers/browserOcr'
 import { fetchOcrUpdate, importStudyFile } from '../services/importers/fileImporter'
 import { buildQuestionsFromImport, buildQuestionsFromOcrPages } from '../services/importers/importedQuestions'
 import { importedAssetsToStudyAssets } from '../services/importers/ocrVisuals'
+import { questionFigureFields, questionFigureIds } from '../services/questions/questionFigureFields'
+import { restoreStoredDocxFigures } from '../services/importers/restoreStoredDocxFigures'
+import { applyDocxFigureSnapshot } from '../services/db/organizationSnapshot'
 import { createManualVisualQuestion } from '../services/questions/manualVisualQuestion'
 import { canConfirmQuestionAnswer, canConfirmSuggestedAnswer, hasCompleteChoiceOptions, isPracticeQuestion, needsReadingPassage } from '../services/questions/questionTypes'
 import { isChoiceQuestion } from '../services/questions/visualQuestion'
 import { restoreLegacyWriting } from '../services/questions/legacyWriting'
 import { buildQuizSession } from '../services/quiz/session'
 import { aiRequest, getAiSettings, PENDING_IMPORT_KEY, startAiImport, startKnowledgeImport, waitForAiImport } from '../services/importers/aiImporter'
+import { applyChoiceSuggestion, canSuggestChoiceAnswer, choiceSuggestionInput, requestChoiceSuggestions } from '../services/importers/choiceSuggestions'
 import { fetchAssistStatus, hintPenalty, writeAssistSettings, type AssistSettings } from '../services/assist/answerAssist'
 import { scheduleRecall } from '../services/knowledge/recall'
 import { ratingsFromRound } from '../services/knowledge/roundMemory'
@@ -448,16 +452,19 @@ export const useReviewStore = defineStore('review', {
       const pendingFigures = new Set(imported.unassignedFigureAssetIds)
       for (const question of questions) {
         if (source?.organize) validateIntakeQuestion(question)
-        if (!question.figureAssetIds) continue
-        question.figureAssetIds = [...new Set(question.figureAssetIds.filter((id) => figureIds.has(id) && !pendingFigures.has(id)))]
+        for (const field of questionFigureFields) {
+          const ids = question[field]
+          if (ids) question[field] = [...new Set(ids.filter((id) => figureIds.has(id) && !pendingFigures.has(id)))]
+        }
       }
-      const assignedFigures = new Set(questions.flatMap((question) => question.figureAssetIds ?? []))
+      const assignedFigures = new Set(questions.flatMap(questionFigureIds))
       const unassignedFigures = [...figureIds].filter((id) => !assignedFigures.has(id))
       const studySet: StudySet = {
         id,
         title: imported.title,
         sourceFile: imported.sourceFile,
         ...(sourceAssetId ? { sourceAssetId } : {}),
+        ...(/\.docx$/i.test(imported.sourceFile) && figureAssets.length ? { docxFigureRecovery: { addedQuestionIds: [] } } : {}),
         ...(source?.organize ? { aiOrganization: { status: 'queued' as const, requestId: crypto.randomUUID() } } : {}),
         questions,
         knowledge,
@@ -522,6 +529,17 @@ export const useReviewStore = defineStore('review', {
       this.quizConfig.count = Math.min(20, Math.max(1, studySet.questions.length))
       this.unlockTo(1)
       if (repaired) await saveStudySet(activeSet)
+      if (studySet.sourceAssetId && !studySet.docxFigureRecovery && /\.docx$/i.test(studySet.sourceFile) &&
+        (studySet.unassignedFigureAssetIds?.length || studySet.questions.some((question) => questionFigureIds(question).length))) {
+        const saved = await restoreStoredDocxFigures(studySet).catch(() => undefined)
+        if (saved) {
+          this.recentSets = this.recentSets.map((set) => set.id === saved.id ? saved : set)
+          if (this.currentSet === activeSet) {
+            applyDocxFigureSnapshot(activeSet, saved)
+            if (activeSet.questions.length > studySet.questions.length) void this.loadSetSummaries()
+          }
+        }
+      }
       if (this.currentSet !== activeSet) return
       this.reviewStats = await listReviewStats(studySet.id)
       this.knowledgeStats = await listKnowledgeStats(studySet.id)
@@ -617,28 +635,28 @@ export const useReviewStore = defineStore('review', {
       this.touchCurrentSet()
     },
 
-    async attachQuestionFigure(questionId: string, assetId: string) {
+    async suggestQuestionAnswer(id: string) {
       const set = this.currentSet
-      const question = set?.questions.find((item) => item.id === questionId && !item.ignored)
-      if (!set || !question || !set.unassignedFigureAssetIds?.includes(assetId)) return
-      const figureAssetIds = [...new Set([...(question.figureAssetIds ?? []), assetId])]
-      const unassignedFigureAssetIds = set.unassignedFigureAssetIds.filter((id) => id !== assetId)
-      const updatedAt = Date.now()
-      const savedSet = {
-        ...set,
-        questions: set.questions.map((item) => item.id === questionId ? { ...item, figureAssetIds } : item),
-        unassignedFigureAssetIds,
-        updatedAt,
-      }
-      this.error = ''
+      const question = set?.questions.find((item) => item.id === id)
+      if (!set || !question || !canSuggestChoiceAnswer(question)) return
+      const key = `${set.id}:${id}`
+      if (this.answerSuggestionsPending[key]) return
+      const original = JSON.stringify(choiceSuggestionInput(question))
+      this.answerSuggestionsPending[key] = true
+      delete this.answerSuggestionErrors[key]
       try {
-        await saveStudySet(savedSet)
-        question.figureAssetIds = figureAssetIds
-        set.unassignedFigureAssetIds = unassignedFigureAssetIds
-        set.updatedAt = updatedAt
-        this.recentSets = [cloneStudySet(savedSet), ...this.recentSets.filter((item) => item.id !== set.id)]
+        const { suggestions } = await requestChoiceSuggestions([question])
+        if (this.currentSet !== set || !set.questions.includes(question)
+          || JSON.stringify(choiceSuggestionInput(question)) !== original) return
+        if (!applyChoiceSuggestion(question, suggestions[id])) {
+          this.answerSuggestionErrors[key] = 'AI 没有足够依据判断这道题。'
+          return
+        }
+        await this.saveCurrentSet()
       } catch (error) {
-        if (this.currentSet === set) this.error = error instanceof Error ? error.message : '题图关联保存失败，请重试'
+        if (this.currentSet === set) this.answerSuggestionErrors[key] = error instanceof Error ? error.message : '暂时无法给出答案，请重试。'
+      } finally {
+        delete this.answerSuggestionsPending[key]
       }
     },
 
@@ -789,8 +807,9 @@ export const useReviewStore = defineStore('review', {
       current.answer = [current.answer, next.answer].filter(Boolean).join('\n\n')
       current.raw = [current.raw, next.raw].filter(Boolean).join('\n\n')
       current.warnings = Array.from(new Set([...current.warnings, '已与下一题合并']))
-      if (next.figureAssetIds?.length) {
-        current.figureAssetIds = [...new Set([...(current.figureAssetIds ?? []), ...next.figureAssetIds])]
+      for (const field of questionFigureFields) {
+        const ids = next[field]
+        if (ids?.length) current[field] = [...new Set([...(current[field] ?? []), ...ids])]
       }
       questions.splice(index + 1, 1)
       this.touchCurrentSet()

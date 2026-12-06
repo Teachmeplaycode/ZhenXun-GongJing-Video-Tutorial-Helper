@@ -112,6 +112,7 @@ export type ParsedQuestion = {
   ocrReviewState?: OcrReviewState
   visual?: QuestionVisual
   figureAssetIds?: string[]
+  explanationFigureAssetIds?: string[]
 }
 
 export type StudySetAiOrganization = {
@@ -132,6 +133,7 @@ export type StudySet = {
   title: string
   sourceFile: string
   sourceAssetId?: string
+  docxFigureRecovery?: { addedQuestionIds: string[] }
   aiOrganization?: StudySetAiOrganization
   questions: ParsedQuestion[]
   knowledge?: KnowledgePoint[]

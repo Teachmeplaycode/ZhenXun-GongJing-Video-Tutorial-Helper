@@ -6,8 +6,10 @@ const MAX_FIGURE_BASE64_LENGTH = Math.ceil(25 * 1024 * 1024 / 3) * 4
 const BLOCK_SELECTOR = 'p,li,td,th,caption,pre,h1,h2,h3,h4,h5,h6'
 const ANSWER_HEADING = /^(?:第?[一二三四五六七八九十\d]+[.．、)）]\s*)?(?:(?:参考|标准)?答案(?:与解析|及解析|解析|部分|汇总|表)?|参考解析|答案及评分标准|answers?|answer key)(?:\s*[（(][^）)]*[）)])?\s*[:：]?$/i
 const QUESTION_HEADING = /^(?:[一二三四五六七八九十\d]+[.．、)）]\s*)?(?:试题|题目(?:部分)?|(?:单项|多项)?选择题|填空题|判断题|简答题|计算题|作图题|证明题|编程题)(?:[（(][^）)]*[）)])?\s*[:：]?$/
-const ANSWER_START = /(^|[\s。；;])(?:参考答案|标准答案|答案|参考解析|解题思路|解析|解答|答|answer|explanation)\s*[:：]/i
-const OPTION_START = /^[A-Ha-hＡ-Ｈａ-ｈ]\s*[.．、)）]/
+const ANSWER_START = /(^|[\s。；;])(?:参考答案|标准答案|答案|参考解析|解题思路|解析|解答|答|解|answer|explanation|solution)\s*[:：]/i
+const CHAPTER_HEADING = /^(?:第[一二三四五六七八九十\d]+章\s|chapter\s+\d+\b)/i
+const NUMBERED_QUESTION = /^\s*(?:#{1,6}\s*)?(?:(?:第\s*\d+\s*题)[.．、:：]?|\d+[.．、)](?!\d))\s*/
+const NUMBER_ONLY = /^(?:第\s*)?(\d{1,3})(?:\s*题|[.．、)])?$/
 
 type FigureBlock = {
   text: string
@@ -85,37 +87,72 @@ function readBlocks(html: string, assetIds: Set<string>): FigureBlock[] {
   return blocks
 }
 
+function sourceKey(text: string) {
+  return text.normalize('NFKC').replace(/^\s*#{1,6}\s*/, '').replace(/\s+/g, '')
+}
+
 function anchorKey(text: string) {
-  return text.normalize('NFKC')
-    .replace(/^\s*(?:#{1,6}\s*)?(?:\d+[.、)]\s*|\(\d+\)\s*)/, '')
-    .replace(/\s+/g, '')
+  return sourceKey(text.normalize('NFKC').replace(NUMBERED_QUESTION, '').replace(/^\s*\(\d+\)\s*/, ''))
+}
+
+function claimAnchor(index: Map<string, number | null>, key: string, position: number) {
+  if (!key) return
+  const previous = index.get(key)
+  index.set(key, previous === undefined || previous === position ? position : null)
+}
+
+function imageOnlyQuestion(number: string, figures: string[]): ParsedQuestion {
+  return {
+    id: `q_${figures[0]}`,
+    type: 'short',
+    stem: `第 ${number} 题（题目见原图）`,
+    options: [],
+    answer: '',
+    raw: number,
+    confidence: 0.75,
+    warnings: [],
+    enabled: true,
+  }
 }
 
 export function bindDocxFigures(html: string, figureAssets: ImportedOcrAsset[], questions: ParsedQuestion[]) {
-  const anchors = new Map<string, string | null>()
-  for (const question of questions) {
-    for (const candidate of [question.stem, question.raw.split('\n')[0]]) {
-      const key = anchorKey(candidate)
-      if (!key) continue
-      const previous = anchors.get(key)
-      anchors.set(key, previous === undefined || previous === question.id ? question.id : null)
-    }
-  }
+  const numberedAnchors = new Map<string, number | null>()
+  const textAnchors = new Map<string, number | null>()
+  questions.forEach((question, position) => {
+    const first = question.raw.split('\n')[0]
+    claimAnchor(numberedAnchors, sourceKey(first), position)
+    claimAnchor(textAnchors, anchorKey(first), position)
+    claimAnchor(textAnchors, anchorKey(question.stem), position)
+  })
 
   const remaining = new Set(figureAssets.map(({ id }) => id))
-  const byQuestion = new Map<string, string[]>()
-  let current: string | null = null
+  const byQuestion = new Map<string, { question: string[]; explanation: string[] }>()
+  const imageOnlyByPosition = new Map<number, ParsedQuestion[]>()
+  let current: ParsedQuestion | undefined
+  let lastPosition = -1
+  let questionSection = false
+  let inSolution = false
   let answerSection = false
-  for (const block of readBlocks(html, remaining)) {
+  const blocks = readBlocks(html, remaining)
+  for (const [blockIndex, block] of blocks.entries()) {
     const text = block.text.trim()
     if (ANSWER_HEADING.test(text)) {
       answerSection = true
-      current = null
+      current = undefined
       continue
     }
     if (QUESTION_HEADING.test(text)) {
       answerSection = false
-      current = null
+      questionSection = true
+      inSolution = false
+      current = undefined
+      continue
+    }
+    if (CHAPTER_HEADING.test(text)) {
+      answerSection = false
+      questionSection = false
+      inSolution = false
+      current = undefined
       continue
     }
     if (answerSection) continue
@@ -123,23 +160,49 @@ export function bindDocxFigures(html: string, figureAssets: ImportedOcrAsset[], 
     const answerStart = block.text.match(ANSWER_START)
     const answerAt = answerStart?.index === undefined ? -1 : answerStart.index + answerStart[1].length
     const prompt = (answerAt < 0 ? block.text : block.text.slice(0, answerAt)).trim()
-    if (prompt && !OPTION_START.test(prompt)) current = anchors.get(anchorKey(prompt)) ?? null
+    const exact = numberedAnchors.get(sourceKey(prompt))
+    const position = exact ?? textAnchors.get(anchorKey(prompt))
+    if (typeof position === 'number' && position > lastPosition) {
+      current = questions[position]
+      lastPosition = position
+      inSolution = false
+    } else if (prompt) {
+      const number = prompt.normalize('NFKC').match(NUMBER_ONLY)?.[1]
+      const next = blocks[blockIndex + 1]
+      const imagePrompt = block.figures.length ? block : next && !next.text.trim() ? next : undefined
+      if (questionSection && !inSolution && number && imagePrompt?.figures.length) {
+        current = imageOnlyQuestion(number, imagePrompt.figures.map(({ id }) => id))
+        const at = lastPosition + 1
+        imageOnlyByPosition.set(at, [...(imageOnlyByPosition.get(at) ?? []), current])
+      } else if (NUMBERED_QUESTION.test(prompt.normalize('NFKC'))) {
+        current = undefined
+      }
+    }
     if (current) {
       for (const figure of block.figures) {
-        if (answerAt >= 0 && figure.offset >= answerAt) continue
-        const attached = byQuestion.get(current) ?? []
-        attached.push(figure.id)
-        byQuestion.set(current, attached)
+        const attached = byQuestion.get(current.id) ?? { question: [], explanation: [] }
+        const target = inSolution || (answerAt >= 0 && figure.offset >= answerAt) ? 'explanation' : 'question'
+        attached[target].push(figure.id)
+        byQuestion.set(current.id, attached)
         remaining.delete(figure.id)
       }
     }
-    if (answerAt >= 0) current = null
+    if (answerAt >= 0) inSolution = true
+  }
+  const attach = (question: ParsedQuestion) => {
+    const figures = byQuestion.get(question.id)
+    if (!figures) return question
+    return {
+      ...question,
+      ...(figures.question.length ? { figureAssetIds: figures.question } : {}),
+      ...(figures.explanation.length ? { explanationFigureAssetIds: figures.explanation } : {}),
+    }
   }
   return {
-    questions: questions.map((question) => {
-      const figures = byQuestion.get(question.id)
-      return figures ? { ...question, figureAssetIds: figures } : question
-    }),
+    questions: [
+      ...questions.flatMap((question, at) => [...(imageOnlyByPosition.get(at) ?? []), question]),
+      ...(imageOnlyByPosition.get(questions.length) ?? []),
+    ].map(attach),
     unassignedFigureAssetIds: [...remaining],
   }
 }

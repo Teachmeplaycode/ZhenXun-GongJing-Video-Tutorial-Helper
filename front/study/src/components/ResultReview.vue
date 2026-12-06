@@ -133,15 +133,16 @@ function isExpectedOption(label: string): boolean {
     </header>
 
     <ReadingPassage v-if="type === 'reading' && props.result.question.passage?.trim()" :passage="props.result.question.passage" />
-    <h3 :class="{ 'reading-stem': type === 'reading' }">{{ props.result.question.stem }}</h3>
+    <div class="question-stem-block">
+      <h3 :class="{ 'reading-stem': type === 'reading' }">{{ props.result.question.stem }}</h3>
+      <QuestionFigures :asset-ids="result.question.figureAssetIds" :asset-urls="figureUrls" />
+    </div>
 
     <QuestionVisualImage
       v-if="props.result.question.visual && props.assetUrl"
       :visual="props.result.question.visual"
       :asset-url="props.assetUrl"
     />
-    <QuestionFigures :asset-ids="result.question.figureAssetIds" :asset-urls="figureUrls" />
-
     <div v-if="canSelfAssess && !gradePending" class="self-assess-panel">
       <p>{{ selfAssessmentText }}</p>
       <div class="self-assess-actions">
@@ -193,7 +194,11 @@ function isExpectedOption(label: string): boolean {
         <p v-else class="answer-hidden">答案已隐藏，点击上方「显示答案」后查看。</p>
       </section>
     </div>
-    <section v-if="props.showAnswer && props.result.question.explanation" class="answer-explanation"><strong>解析</strong><p>{{ props.result.question.explanation }}</p></section>
+    <section v-if="showAnswer && (result.question.explanation || result.question.explanationFigureAssetIds?.length)" class="answer-explanation">
+      <strong>解析</strong>
+      <p v-if="result.question.explanation">{{ result.question.explanation }}</p>
+      <QuestionFigures :asset-ids="result.question.explanationFigureAssetIds" :asset-urls="figureUrls" label="解析图" />
+    </section>
     <section v-if="props.showAnswer && readingEvidence" class="answer-explanation"><strong>原文依据</strong><p lang="en">{{ readingEvidence }}</p></section>
     <section v-if="props.showAnswer && languageReview" class="answer-explanation language-review" aria-label="AI 点评">
       <div class="language-review__heading">

@@ -1,4 +1,5 @@
 import type { StudySet } from '../../types'
+import { questionFigureFields, questionFigureIds } from '../questions/questionFigureFields'
 
 /** Adopt background additions without replacing edits in an open question bank. */
 export function applyOrganizationSnapshot(current: StudySet, stored: StudySet) {
@@ -9,13 +10,14 @@ export function applyOrganizationSnapshot(current: StudySet, stored: StudySet) {
     return
   }
   const byId = new Map(stored.questions.map((question) => [question.id, question]))
-  const assigned = new Set(current.questions.flatMap((question) => question.figureAssetIds ?? []))
+  const assigned = new Set(current.questions.flatMap(questionFigureIds))
   for (const question of current.questions) {
     const saved = byId.get(question.id)
     if (!saved || question.type !== saved.type || question.stem !== saved.stem || question.ignored) continue
-    const figures = (saved.figureAssetIds ?? []).filter((id) => !assigned.has(id))
-    if (figures.length) {
-      question.figureAssetIds = [...(question.figureAssetIds ?? []), ...figures]
+    for (const field of questionFigureFields) {
+      const figures = (saved[field] ?? []).filter((id) => !assigned.has(id))
+      if (!figures.length) continue
+      question[field] = [...(question[field] ?? []), ...figures]
       for (const id of figures) assigned.add(id)
     }
     if ((question.answerNeedsReview || question.optionNeedsReview) && !question.answer.trim() &&
@@ -27,4 +29,25 @@ export function applyOrganizationSnapshot(current: StudySet, stored: StudySet) {
   }
   const unassigned = new Set([...(current.unassignedFigureAssetIds ?? []), ...(stored.unassignedFigureAssetIds ?? [])])
   current.unassignedFigureAssetIds = [...unassigned].filter((id) => !assigned.has(id))
+}
+
+/** Copy the original Word layout onto the same question IDs, preserving all other edits. */
+export function applyDocxFigureSnapshot(current: StudySet, saved: StudySet) {
+  if (!saved.docxFigureRecovery) return
+  const additions = new Set(saved.docxFigureRecovery.addedQuestionIds)
+  const byId = new Map(saved.questions.map((question) => [question.id, question]))
+  for (const question of current.questions) {
+    const original = byId.get(question.id)
+    if (!original) continue
+    for (const field of questionFigureFields) question[field] = original[field]
+  }
+  for (const [index, question] of saved.questions.entries()) {
+    if (!additions.has(question.id) || current.questions.some(({ id }) => id === question.id)) continue
+    const nextId = saved.questions[index + 1]?.id
+    const insertion = current.questions.findIndex(({ id }) => id === nextId)
+    current.questions.splice(insertion < 0 ? current.questions.length : insertion, 0, question)
+  }
+  current.unassignedFigureAssetIds = saved.unassignedFigureAssetIds
+  current.importWarnings = saved.importWarnings
+  current.docxFigureRecovery = saved.docxFigureRecovery
 }

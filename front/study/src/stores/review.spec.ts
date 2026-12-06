@@ -287,11 +287,11 @@ describe('review store recent study sets', () => {
     expect(saveStudySet).not.toHaveBeenCalled()
   })
 
-  it('saves original figures with the bank and persists an explicit association', async () => {
+  it('saves original figures on the correct question and explanation', async () => {
     const store = useReviewStore()
     const studySet = makeStudySet()
     const [question] = studySet.questions
-    const figureAssets = ['fig-linked', 'fig-pending'].map((id) => ({
+    const figureAssets = ['fig-linked', 'fig-explanation', 'fig-pending'].map((id) => ({
       id, mimeType: 'image/png', dataUrl: 'data:image/png;base64,AA==', width: 1, height: 1,
     }))
     const imported = await store.persistImportedFile({
@@ -300,7 +300,7 @@ describe('review store recent study sets', () => {
       text: '',
       questions: [
         { ...question, figureAssetIds: ['fig-linked', 'fig-pending', 'fig-unknown'] },
-        { ...question, id: 'q_2', stem: '第二题' },
+        { ...question, id: 'q_2', stem: '第二题', explanationFigureAssetIds: ['fig-explanation'] },
       ],
       figureAssets,
       unassignedFigureAssetIds: ['fig-pending'],
@@ -313,20 +313,9 @@ describe('review store recent study sets', () => {
     ))
     await store.loadStudySet(imported)
 
-    vi.mocked(saveStudySet).mockRejectedValueOnce(new Error('存储暂时不可用'))
-    await store.attachQuestionFigure('q_2', 'fig-pending')
-    expect(store.currentSet?.unassignedFigureAssetIds).toEqual(['fig-pending'])
+    expect(store.currentSet?.questions[1].explanationFigureAssetIds).toEqual(['fig-explanation'])
     expect(store.currentSet?.questions[1].figureAssetIds).toBeUndefined()
-
-    await store.attachQuestionFigure('q_2', 'fig-pending')
-    expect(saveStudySet).toHaveBeenLastCalledWith(expect.objectContaining({
-      unassignedFigureAssetIds: [],
-      questions: [expect.objectContaining({ id: 'q_1', figureAssetIds: ['fig-linked'] }),
-        expect.objectContaining({ id: 'q_2', figureAssetIds: ['fig-pending'] })],
-    }))
-    await store.loadStudySet(store.recentSets[0])
-    expect(store.currentSet?.questions[1].figureAssetIds).toEqual(['fig-pending'])
-    expect(store.currentSet?.unassignedFigureAssetIds).toEqual([])
+    expect(store.currentSet?.unassignedFigureAssetIds).toEqual(['fig-pending'])
   })
 
   it('cancels the active and remaining files without saving incomplete banks', async () => {

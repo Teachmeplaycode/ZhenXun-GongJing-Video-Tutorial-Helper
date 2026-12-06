@@ -123,21 +123,24 @@ function blankIndex(part: string): number {
     </header>
 
     <ReadingPassage v-if="question.type === 'reading' && question.passage?.trim()" :passage="question.passage" />
-    <h2 v-if="!inlinePassage" :class="{ 'reading-stem': question.type === 'reading' }">{{ question.stem }}</h2>
-    <div v-else class="cloze-answer cloze-passage">
-      <p>
-        <template v-for="(part, index) in passageParts" :key="index">
-          <input
-            v-if="index % 2"
-            :value="blankValue(Math.floor(index / 2))"
-            :aria-label="`第 ${Math.floor(index / 2) + 1} 空`"
-            autocomplete="off"
-            spellcheck="false"
-            @input="setBlank(Math.floor(index / 2), $event)"
-          />
-          <span v-else>{{ part }}</span>
-        </template>
-      </p>
+    <div class="question-stem-block">
+      <h2 v-if="!inlinePassage" :class="{ 'reading-stem': question.type === 'reading' }">{{ question.stem }}</h2>
+      <div v-else class="cloze-answer cloze-passage">
+        <p>
+          <template v-for="(part, index) in passageParts" :key="index">
+            <input
+              v-if="index % 2"
+              :value="blankValue(Math.floor(index / 2))"
+              :aria-label="`第 ${Math.floor(index / 2) + 1} 空`"
+              autocomplete="off"
+              spellcheck="false"
+              @input="setBlank(Math.floor(index / 2), $event)"
+            />
+            <span v-else>{{ part }}</span>
+          </template>
+        </p>
+      </div>
+      <QuestionFigures :asset-ids="question.figureAssetIds" :asset-urls="figureUrls" />
     </div>
 
     <QuestionVisualImage
@@ -145,8 +148,6 @@ function blankIndex(part: string): number {
       :visual="question.visual"
       :asset-url="assetUrl"
     />
-    <QuestionFigures :asset-ids="question.figureAssetIds" :asset-urls="figureUrls" />
-
     <p v-if="visualOnly && !assetUrl" class="error-line" role="status">题目截图暂未加载。</p>
 
     <MathAnswerFields

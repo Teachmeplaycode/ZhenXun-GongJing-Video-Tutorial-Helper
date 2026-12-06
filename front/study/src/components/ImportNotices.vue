@@ -1,11 +1,17 @@
 <script setup lang="ts">
-withDefaults(defineProps<{ warnings?: string[]; label?: string }>(), { label: '查看出题提示' })
+import { computed } from 'vue'
+
+const props = withDefaults(defineProps<{ warnings?: string[]; label?: string }>(), { label: '查看出题提示' })
+const notices = computed(() => props.warnings?.map((warning) => warning.replace(
+  /^(\d+) (?:张原图需要在核对题目中手动关联。|张图片未自动关联题目，可在「核对题目」检查原图并添加。)$/,
+  '$1 张原图未匹配到题目，已随题库保留。',
+)))
 </script>
 
 <template>
-  <details v-if="warnings?.length" class="import-notices">
+  <details v-if="notices?.length" class="import-notices">
     <summary>{{ label }}</summary>
-    <ul><li v-for="(warning, index) in warnings" :key="index">{{ warning }}</li></ul>
+    <ul><li v-for="(warning, index) in notices" :key="index">{{ warning }}</li></ul>
   </details>
 </template>
 

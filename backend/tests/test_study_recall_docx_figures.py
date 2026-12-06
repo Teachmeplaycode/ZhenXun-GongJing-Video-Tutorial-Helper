@@ -64,6 +64,7 @@ def test_extract_docx_keeps_raster_bytes_and_excludes_answer_and_external_images
     assert "答案：以下是解析图。\n〔DOCX 参考图 F003〕" in result.text
     assert result.missing == 1
     assert list(result.question_refs) == ["F001", "F002", "F004"]
+    assert list(result.explanation_refs) == ["F003"]
     assert len({asset["id"] for asset in result.assets}) == len(images)
     for asset, original in zip(result.assets, images):
         assert asset["mimeType"] == "image/png"
@@ -81,6 +82,20 @@ def test_binds_figures_immediately_after_a_unique_stem_when_model_omits_refs():
     ambiguous = [{"stem": stem, "raw": stem, "options": []} for _ in range(2)]
     bind_docx_figures(ambiguous, text, {"F001": "left", "F002": "right"})
     assert all("figureAssetIds" not in question for question in ambiguous)
+
+
+def test_source_blocks_keep_figures_with_continued_question_text_and_solution():
+    text = (
+        "三、简答题\n1．说明左侧结构。\n进一步比较两个方案。\n〔DOCX 题图 F001〕\n"
+        "解：以下是计算过程。\n从第一步继续。\n〔DOCX 参考图 F002〕\n"
+        "2．说明右侧结构。\n〔DOCX 题图 F003〕"
+    )
+    left = {"stem": "说明左侧结构。\n进一步比较两个方案。", "raw": "说明左侧结构。", "options": [], "figureRefs": ["F003"]}
+    right = {"stem": "说明右侧结构。", "raw": "说明右侧结构。", "options": []}
+    bind_docx_figures([left, right], text, {"F001": "left", "F003": "right"}, {"F002": "solution"})
+    assert left["figureAssetIds"] == ["left"]
+    assert left["explanationFigureAssetIds"] == ["solution"]
+    assert right["figureAssetIds"] == ["right"]
 
 
 def test_docx_import_binds_original_images_in_order_and_keeps_uncertain_claims_unassigned(tmp_path):
@@ -133,12 +148,13 @@ def test_docx_import_binds_original_images_in_order_and_keeps_uncertain_claims_u
     result = job["result"]
     assets = [asset["id"] for asset in result["figureAssets"]]
     assert len(assets) == 4
-    assert result["unassignedFigureAssetIds"] == assets[2:]
+    assert result["unassignedFigureAssetIds"] == assets[3:]
     first, second = result["questions"]
     assert first["stem"] == "根据两张示意图选择对应结构。"
     assert first["figureAssetIds"] == assets[:2]
+    assert first["explanationFigureAssetIds"] == assets[2:3]
     assert first["options"][0]["text"] == "见题图 2"
     assert "figureAssetIds" not in second
     assert "figureRefs" not in first and "figureRefs" not in second
-    assert any("2 张图片未自动关联" in warning for warning in result["importWarnings"])
+    assert any("1 张原图无法可靠定位" in warning for warning in result["importWarnings"])
     assert any("1 个内嵌图片引用无法读取" in warning for warning in result["importWarnings"])

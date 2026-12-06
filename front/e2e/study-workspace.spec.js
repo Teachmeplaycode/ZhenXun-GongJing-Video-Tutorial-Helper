@@ -314,25 +314,27 @@ test('direct Recall material import submits the chosen per-point count and quest
   expect(requests).toHaveLength(0)
 })
 
-test('Recall shows imported Word figures on the right questions and preserves manual assignments after reload', async ({ page }) => {
+test('Recall keeps Word figures with the right question and shows solution figures only after practice', async ({ page }) => {
   const mock = new MockApi(page)
   await mock.install()
   await captureQuestions(page)
-  const stems = ['读题图，选择符合图示的选项。', '这一题的插图留待手动关联。']
+  const stems = ['读题图，选择符合图示的选项。', '这一题只有文字内容。']
   const assignedIds = ['word-figure-a', 'word-figure-b']
   const unassignedId = 'word-figure-c'
+  const solutionId = 'word-figure-solution'
   const jpeg = readFileSync(new URL('./fixtures/frame.jpg', import.meta.url)).toString('base64')
   const png = readFileSync(new URL('./fixtures/ocr-course.png', import.meta.url)).toString('base64')
   const figureAssets = [
     { id: assignedIds[0], mimeType: 'image/jpeg', dataUrl: `data:image/jpeg;base64,${jpeg}`, width: 160, height: 90 },
     { id: assignedIds[1], mimeType: 'image/png', dataUrl: `data:image/png;base64,${png}`, width: 960, height: 300 },
     { id: unassignedId, mimeType: 'image/jpeg', dataUrl: `data:image/jpeg;base64,${jpeg}`, width: 160, height: 90 },
+    { id: solutionId, mimeType: 'image/jpeg', dataUrl: `data:image/jpeg;base64,${jpeg}`, width: 160, height: 90 },
   ]
   const questions = stems.map((stem, index) => ({
     id: `word-question-${index + 1}`, type: 'choice', stem, raw: stem, enabled: true,
     options: [{ label: 'A', text: '选项甲' }, { label: 'B', text: '选项乙' }],
     answer: 'A', answerSource: 'source', confidence: 0.85, warnings: [],
-    ...(index === 0 ? { figureAssetIds: assignedIds } : {}),
+    ...(index === 0 ? { figureAssetIds: assignedIds, explanationFigureAssetIds: [solutionId] } : {}),
   }))
   const title = 'Word 配图题库'
   const sourceFile = `${title}.docx`
@@ -361,11 +363,17 @@ test('Recall shows imported Word figures on the right questions and preserves ma
   const figureName = /^题图 \d+$/
   const firstFigures = first.getByRole('img', { name: figureName })
   const secondFigures = second.getByRole('img', { name: figureName })
-  await expect(first.getByRole('textbox', { name: '题干' })).toHaveValue(stems[0])
+  const firstStemBlock = first.locator('.question-stem-block')
+  const explanationName = /^解析图 \d+$/
+  await expect(firstStemBlock.getByRole('textbox', { name: '题干' })).toHaveValue(stems[0])
   await expect(second.getByRole('textbox', { name: '题干' })).toHaveValue(stems[1])
   await expect(firstFigures).toHaveCount(2)
+  await expect(firstStemBlock.getByRole('img', { name: figureName })).toHaveCount(2)
   await expect.poll(() => firstFigures.evaluateAll((images) => images.map((image) => image.naturalWidth))).toEqual([160, 960])
   await expect(secondFigures).toHaveCount(0)
+  await expect(first.locator('.question-explanation-block').getByRole('img', { name: explanationName })).toHaveCount(1)
+  await expect(embed.getByRole('button', { name: '关联到所选题', exact: true })).toHaveCount(0)
+  await expect(embed.getByText(/^待分配题图/)).toHaveCount(0)
   await page.screenshot({ path: test.info().outputPath('recall-word-figures-preview.png'), animations: 'disabled' })
 
   await embed.getByRole('button', { name: '保存并练习' }).click()
@@ -383,6 +391,8 @@ test('Recall shows imported Word figures on the right questions and preserves ma
   }
   await expect(quizHeading).toHaveText(stems[0])
   await expect(quizFigures).toHaveCount(2)
+  await expect(quiz.locator('.question-stem-block').getByRole('img', { name: figureName })).toHaveCount(2)
+  await expect(quiz.getByRole('img', { name: explanationName })).toHaveCount(0)
   await expect.poll(() => quizFigures.evaluateAll((images) => images.map((image) => image.naturalWidth))).toEqual([160, 960])
   await page.screenshot({ path: test.info().outputPath('recall-word-figures-quiz.png'), animations: 'disabled' })
   if (!startsWithPlainQuestion) {
@@ -391,21 +401,93 @@ test('Recall shows imported Word figures on the right questions and preserves ma
     await expect(quizFigures).toHaveCount(0)
   }
 
-  await embed.getByRole('button', { name: '核对题目', exact: true }).click()
-  await second.getByRole('textbox', { name: '题干' }).click()
-  await embed.getByText('待分配题图 1 张', { exact: true }).click()
-  await expect(embed.getByRole('img', { name: '待分配题图 1' })).toBeVisible()
-  await embed.getByRole('button', { name: '关联到所选题', exact: true }).click()
-  await expect(secondFigures).toHaveCount(1)
-  await expect.poll(() => secondFigures.first().evaluate((image) => image.naturalWidth)).toBe(160)
-  await expect(embed.getByText('待分配题图 1 张', { exact: true })).toHaveCount(0)
+  await quiz.getByRole('button', { name: '交卷', exact: true }).click()
+  await quiz.getByRole('button', { name: '仍然交卷', exact: true }).click()
+  const picturedResult = embed.locator('.result-review').filter({ hasText: stems[0] })
+  await expect(picturedResult.locator('.answer-explanation').getByRole('img', { name: explanationName })).toHaveCount(1)
+  await embed.getByRole('button', { name: '隐藏答案', exact: true }).click()
+  await expect(picturedResult.getByRole('img', { name: explanationName })).toHaveCount(0)
+  await expect(picturedResult.getByRole('img', { name: figureName })).toHaveCount(2)
 
   await page.reload()
   await rail.getByRole('button', { name: '个人知识库' }).click()
   const bank = embed.getByRole('listitem').filter({ hasText: title })
   await bank.getByRole('button', { name: '查看题目', exact: true }).click()
   await expect.poll(() => firstFigures.evaluateAll((images) => images.map((image) => image.naturalWidth))).toEqual([160, 960])
-  await expect.poll(() => secondFigures.first().evaluate((image) => image.naturalWidth)).toBe(160)
+  await expect(secondFigures).toHaveCount(0)
+  await expect(first.getByRole('img', { name: explanationName })).toHaveCount(1)
+})
+
+test('Recall suggests a missing choice answer and lets the user confirm it inline', async ({ page }) => {
+  const mock = new MockApi(page)
+  await mock.install()
+  await captureQuestions(page)
+  const source = [
+    '一、选择题',
+    '1. 哪一项是质数？',
+    'A. 4',
+    'B. 5',
+    '2. 三加二等于几？',
+    'A. 5',
+    'B. 6',
+    '答案：A',
+  ].join('\n')
+  const requests = []
+  let releaseSuggestion
+  const suggestionGate = new Promise((resolve) => { releaseSuggestion = resolve })
+  await page.route('**/api/study/recall/api/ai/answers/suggest', async (route) => {
+    const request = route.request().postDataJSON()
+    requests.push(request)
+    if (requests.length === 1) {
+      await route.fulfill({ status: 503, json: { detail: '模拟模型服务暂时不可用' } })
+      return
+    }
+    await suggestionGate
+    await route.fulfill({ json: {
+      suggestions: {
+        [request.questions[0].id]: { suggestedAnswer: 'B', answerRepairNote: '5 的正因子只有 1 和 5。' },
+      },
+    } })
+  })
+
+  await page.goto('/')
+  const { study, embed } = await openPractice(page)
+  await study.getByRole('button', { name: '导入资料出题', exact: true }).click()
+  await embed.getByRole('radio', { name: '现成题库' }).click()
+  await embed.getByRole('checkbox', { name: '用 AI 整理题干、选项和答案' }).uncheck()
+  await embed.getByLabel('选择题库文件').setInputFiles({
+    name: '缺答案练习.txt', mimeType: 'text/plain', buffer: Buffer.from(source),
+  })
+
+  const missing = embed.locator('.question-editor').nth(0)
+  const ready = embed.locator('.question-editor').nth(1)
+  const answer = missing.getByRole('textbox', { name: '标准答案' })
+  const suggest = missing.getByRole('button', { name: 'AI 给答案', exact: true })
+  await expect(missing.getByRole('textbox', { name: '题干' })).toHaveValue('哪一项是质数？')
+  await expect(answer).toHaveValue('')
+  await expect(ready.getByRole('textbox', { name: '标准答案' })).toHaveValue('A')
+  await expect(ready.getByRole('button', { name: 'AI 给答案', exact: true })).toHaveCount(0)
+  await suggest.click()
+  await expect(missing.getByRole('alert')).toHaveText('模拟模型服务暂时不可用')
+  try {
+    await suggest.click()
+    await expect(missing.getByRole('button', { name: '正在给答案…', exact: true })).toBeDisabled()
+    await expect(answer).toHaveValue('')
+  } finally {
+    releaseSuggestion()
+  }
+  await expect(missing.getByText('AI 建议答案：B', { exact: true })).toBeVisible()
+  await expect(missing.getByText('5 的正因子只有 1 和 5。', { exact: true })).toBeVisible()
+  await expect(answer).toHaveValue('')
+  expect(requests).toHaveLength(2)
+  expect(requests[1].questions).toEqual([{
+    id: expect.any(String), stem: '哪一项是质数？',
+    options: [{ label: 'A', text: '4' }, { label: 'B', text: '5' }],
+  }])
+  await page.screenshot({ path: test.info().outputPath('recall-ai-missing-answer.png'), animations: 'disabled' })
+  await missing.getByRole('button', { name: '确认 AI 建议', exact: true }).click()
+  await expect(answer).toHaveValue('B')
+  await expect(suggest).toHaveCount(0)
 })
 
 test('Recall keeps conflicting keys and incomplete choices out of practice until confirmed', async ({ page }) => {

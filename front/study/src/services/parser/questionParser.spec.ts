@@ -113,6 +113,24 @@ C.用户与开发者易沟通D.适用可变需求
     expect(questions[0].answer).toBe('B')
   })
 
+  it('retains complete numbered choices without an answer in a bank with annotated answers', () => {
+    const questions = parseQuestions(`一、选择题
+1. 哪一项是质数？
+A. 4
+B. 5
+2. 三加二等于几？
+A. 5
+B. 6
+答案：A`)
+
+    expect(questions).toHaveLength(2)
+    expect(questions[0]).toMatchObject({
+      stem: '哪一项是质数？', type: 'choice', answer: '', answerSource: 'missing',
+      options: [{ label: 'A', text: '4' }, { label: 'B', text: '5' }],
+    })
+    expect(questions[1]).toMatchObject({ answer: 'A', answerSource: 'source' })
+  })
+
   it('parses true false questions', () => {
     const questions = parseQuestions(`
 1.开发软件就是编写程序。（  ）

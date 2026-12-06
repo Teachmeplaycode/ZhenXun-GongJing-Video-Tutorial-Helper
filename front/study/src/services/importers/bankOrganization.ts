@@ -1,13 +1,15 @@
 import { onUnmounted, watch } from 'vue'
-import type { AiImportJob, ImportedText, ParsedQuestion, QuestionOption, StudyAsset, StudySet, StudySetAiOrganization } from '../../types'
+import type { AiImportJob, ImportedText, ParsedQuestion, QuestionOption, StudySet, StudySetAiOrganization } from '../../types'
 import type { useReviewStore } from '../../stores/review'
 import { getStoredStudySet, listStudyAssets, updateOrganizingStudySet } from '../db/indexedDb'
 import { applyOrganizationSnapshot } from '../db/organizationSnapshot'
 import { normalizeAnswer } from '../grading/normalize'
 import { canConfirmQuestionAnswer } from '../questions/questionTypes'
-import { importedAssetsToStudyAssets } from './ocrVisuals'
+import { questionFigureFields, questionFigureIds } from '../questions/questionFigureFields'
+import { prepareQuestionFigureAssets } from './figureAssets'
 import { buildQuestionsFromImport } from './importedQuestions'
 import { isRetryableOrganizationTransport, startAiImport, waitForAiImport } from './aiImporter'
+import { applyChoiceSuggestion, canSuggestChoiceAnswer, choiceSuggestionInput, requestChoiceSuggestions } from './choiceSuggestions'
 
 type ReviewStore = ReturnType<typeof useReviewStore>
 
@@ -52,61 +54,40 @@ function applySuggestion(question: ParsedQuestion, candidate: ParsedQuestion) {
   return true
 }
 
-async function assetKey(blob: Blob) {
-  const bytes = await blob.arrayBuffer()
-  const digest = await crypto.subtle.digest('SHA-256', bytes)
-  return new Uint8Array(digest).join(',')
-}
-
-async function prepareFigures(set: StudySet, result: ImportedText, previous: StudyAsset[]) {
-  const known = new Map<string, string[]>()
-  const byId = new Map<string, string>()
-  const assets: StudyAsset[] = []
-  if (!result.figureAssets?.length) return { assets, byId }
-  for (const asset of previous) {
-    if (asset.id === set.sourceAssetId) continue
-    const key = await assetKey(asset.blob)
-    const ids = known.get(key) ?? []
-    ids.push(asset.id)
-    known.set(key, ids)
-  }
-  for (const asset of importedAssetsToStudyAssets(result.figureAssets, set.id)) {
-    const key = await assetKey(asset.blob)
-    const existingId = known.get(key)?.shift()
-    byId.set(asset.id, existingId ?? asset.id)
-    if (!existingId) assets.push(asset)
-  }
-  return { assets, byId }
-}
-
 function mergeResult(set: StudySet, result: ImportedText, figureIds: Map<string, string>) {
   const rows = buildQuestionsFromImport(result)
-  const refs = (question: ParsedQuestion) => (question.figureAssetIds ?? []).flatMap((id) => {
+  const refs = (ids: string[] | undefined) => (ids ?? []).flatMap((id) => {
     const stored = figureIds.get(id)
     return stored ? [stored] : []
   })
   let suggestedCount = 0
   if (!set.questions.length) {
-    set.questions = rows.map((question) => ({ ...question, figureAssetIds: [...new Set(refs(question))] }))
+    set.questions = rows.map((question) => ({
+      ...question,
+      figureAssetIds: [...new Set(refs(question.figureAssetIds))],
+      explanationFigureAssetIds: [...new Set(refs(question.explanationFigureAssetIds))],
+    }))
     suggestedCount = set.questions.filter((question) => question.answerNeedsReview && question.suggestedAnswer).length
     if (result.typeReview) set.typeReview = result.typeReview
   } else {
     const candidates = indexQuestions(rows)
     const sources = indexQuestions(set.questions)
-    const assigned = new Set(set.questions.flatMap((question) => question.figureAssetIds ?? []))
+    const assigned = new Set(set.questions.flatMap(questionFigureIds))
     for (const question of set.questions) {
       const key = questionKey(question)
       const candidate = sources.get(key) === question ? candidates.get(key) : null
       if (!candidate || question.ignored) continue
       suggestedCount += Number(applySuggestion(question, candidate))
-      for (const id of new Set(refs(candidate))) {
-        if (assigned.has(id)) continue
-        question.figureAssetIds = [...(question.figureAssetIds ?? []), id]
-        assigned.add(id)
+      for (const field of questionFigureFields) {
+        for (const id of new Set(refs(candidate[field]))) {
+          if (assigned.has(id)) continue
+          question[field] = [...(question[field] ?? []), id]
+          assigned.add(id)
+        }
       }
     }
   }
-  const assigned = new Set(set.questions.flatMap((question) => question.figureAssetIds ?? []))
+  const assigned = new Set(set.questions.flatMap(questionFigureIds))
   const known = new Set([...(set.unassignedFigureAssetIds ?? []), ...figureIds.values()])
   set.unassignedFigureAssetIds = [...known].filter((id) => !assigned.has(id))
   return suggestedCount
@@ -179,11 +160,39 @@ export function useBankOrganization(store: ReviewStore) {
       const activeJobId = jobId
       const result = await retryTransport(() => waitForAiImport(activeJobId, progress, abort.signal), abort.signal)
       if (!result.questions?.length) throw Object.assign(new Error('AI 未返回可核对的题目'), { terminal: true })
-      const figures = await prepareFigures(set, result, assets)
+      const figures = await prepareQuestionFigureAssets(set, result, assets)
       const warnings = result.importWarnings?.filter((notice) => /批未完整整理|缺少可用题目字段/.test(notice)) ?? []
       if (result.typeReview?.interrupted) warnings.push(`题型复核检查了 ${result.typeReview.reviewed}/${result.typeReview.total} 题后中断。`)
+      const preview = await getStoredStudySet(id)
+      if (!preview || preview.aiOrganization?.requestId !== requestId) return
+      mergeResult(preview, result, figures.byId)
+      const missing = preview.questions.filter((question) =>
+        question.answerNeedsReview && !question.suggestedAnswer && canSuggestChoiceAnswer(question)
+          && !store.answerSuggestionsPending[`${id}:${question.id}`],
+      )
+      const directSuggestions: Awaited<ReturnType<typeof requestChoiceSuggestions>>['suggestions'] = {}
+      if (missing.length) {
+        await update({ ...state, stage: 'AI 正在补全缺失的答案' })
+        for (let index = 0; index < missing.length; index += 12) {
+          const group = missing.slice(index, index + 12)
+          try {
+            const response = await requestChoiceSuggestions(group, abort.signal)
+            Object.assign(directSuggestions, response.suggestions)
+          } catch {
+            if (abort.signal.aborted) return
+            warnings.push('部分缺答案题可在题目卡中单独请求 AI 解答。')
+            break
+          }
+        }
+      }
       const saved = await updateOrganizingStudySet(id, requestId, (bank) => {
-        const suggestedCount = mergeResult(bank, result, figures.byId)
+        let suggestedCount = mergeResult(bank, result, figures.byId)
+        const fingerprints = new Map(missing.map((question) => [question.id, JSON.stringify(choiceSuggestionInput(question))]))
+        for (const question of bank.questions) {
+          if (!question.suggestedAnswer && fingerprints.get(question.id) === JSON.stringify(choiceSuggestionInput(question))) {
+            suggestedCount += Number(applyChoiceSuggestion(question, directSuggestions[question.id]))
+          }
+        }
         bank.aiOrganization = { requestId, jobId, status: 'complete', suggestedCount, warning: warnings.join(' ') || undefined }
       }, figures.assets)
       if (saved) publish(saved)
