@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { useWindowMotion } from '../lib/window-motion'
+import { captureWindowOrigin, useWindowMotion } from '../lib/window-motion'
+import { THEME_LABEL } from '../lib/theme'
 import { getSettings, probeModel, saveSettings } from '../api/client'
 import { AccountsList } from './AccountsDrawer'
 import SettingsAsciiBackground from './SettingsAsciiBackground'
 import SettingsProvider, { modelService, OLLAMA_PROFILE } from './SettingsProvider'
-import { IconCheck, IconClose, IconGlobe, IconRefresh, IconTerminal, IconUser } from './Icons'
+import StudyQuizSettingsPanel from './StudyQuizSettingsPanel'
+import { IconBook, IconCheck, IconClose, IconGlobe, IconRefresh, IconSparkle, IconTerminal, IconTheme, IconUser } from './Icons'
 
 const SOURCE_LABEL = { local: '设置面板', environment: '环境变量', env: 'backend/.env', accounts: '扫码登录', overlay: '本次请求' }
 const CHECK_LABELS = { connection: '连接', stream: '流式回复', usage: '用量', vision: '看图', tools: '工具调用', reasoning: '推理字段' }
@@ -26,6 +28,7 @@ const MODEL_SECTIONS = [
 ]
 const TABS = [
   { id: 'model', label: '模型与 API', icon: IconGlobe },
+  { id: 'quiz', label: '出题与练习', icon: IconSparkle, note: '配置默认题量、题型偏好与学习工作台模型。' },
   { id: 'accounts', label: '平台账号', icon: IconUser, note: '登录后能解析视频号等链接，读到更多评论。' },
   { id: 'runtime', label: '本地运行', icon: IconTerminal, note: '本机推理和浏览器的运行参数。' },
 ]
@@ -129,10 +132,14 @@ function ModelChoices({ models, model, disabled, onChoose }) {
   )
 }
 
-export default function SettingsPage({ tab, onTabChange, accountFocus, entranceOrigin, onClose, publicDemo, onModelChange }) {
+export default function SettingsPage({
+  tab, onTabChange, accountFocus, entranceOrigin, onClose, publicDemo, onModelChange,
+  themeChoice = 'system', onCycleTheme, onOpenDocs, runId = '',
+}) {
   const dialogRef = useRef(null)
   const closeButtonRef = useRef(null)
   const bodyRef = useRef(null)
+  const quizPanelRef = useRef(null)
   const startedOnBackdrop = useRef(false)
   const closing = useRef(false)
   const close = () => {
@@ -150,6 +157,8 @@ export default function SettingsPage({ tab, onTabChange, accountFocus, entranceO
   const frame = useWindowMotion(entranceOrigin)
   useLayoutEffect(() => {
     bodyRef.current.scrollTop = 0
+    setError('')
+    setSaved(false)
   }, [tab])
   const [groups, setGroups] = useState([])
   const [values, setValues] = useState({})
@@ -285,6 +294,11 @@ export default function SettingsPage({ tab, onTabChange, accountFocus, entranceO
   const save = async () => {
     setBusy(true); setError(''); setSaved(false)
     try {
+      if (tab === 'quiz') {
+        await quizPanelRef.current?.save()
+        if (alive.current) setSaved(true)
+        return
+      }
       const { values: changed, clear } = edits()
       for (const [role, prefix] of [['text', 'LLM'], ['vision', 'VISION']]) {
         if (diagnostics[role]?.capabilities) changed[`${prefix}_CAPABILITIES`] = diagnostics[role].capabilities
@@ -419,6 +433,27 @@ export default function SettingsPage({ tab, onTabChange, accountFocus, entranceO
             </button>
           ))}
           </nav>
+          <div className="settings-rail__footer">
+            {onCycleTheme ? (
+              <button type="button" className="settings-rail__tool btn--theme" onClick={(e) => onCycleTheme(e.currentTarget)}
+                title={`主题：${THEME_LABEL[themeChoice] || '跟随系统'}（点击切换）`}
+                aria-label={`主题：${THEME_LABEL[themeChoice] || '跟随系统'}`}>
+                <IconTheme size={14} />
+                <span className="btn--theme__label">主题：{THEME_LABEL[themeChoice] || '跟随系统'}</span>
+              </button>
+            ) : null}
+            {onOpenDocs ? (
+              <button type="button" className="settings-rail__tool" onClick={(e) => {
+                const origin = captureWindowOrigin(e.currentTarget)
+                close()
+                onOpenDocs(origin)
+              }}>
+                <IconBook size={14} />
+                <span>使用文档</span>
+              </button>
+            ) : null}
+            {runId ? <p className="settings-rail__run">{runId}</p> : null}
+          </div>
         </aside>
         <section className="settings-surface" aria-labelledby="settings-section-title">
           <header className="settings-page__head">
@@ -440,13 +475,15 @@ export default function SettingsPage({ tab, onTabChange, accountFocus, entranceO
               </nav>
             ) : null}
           </header>
-        <div ref={bodyRef} className="settings-body" role="tabpanel" id="settings-content" aria-labelledby={`settings-tab-${tab}`} aria-busy={loading}>
-          {loading ? <p role="status">正在读取设置…</p> : null}
-          {error && !groups.length ? <button type="button" onClick={() => setRetry((n) => n + 1)}>重试</button> : null}
+        <div ref={bodyRef} className="settings-body" role="tabpanel" id="settings-content" aria-labelledby={`settings-tab-${tab}`} aria-busy={tab !== 'quiz' && loading}>
+          {loading && tab !== 'quiz' ? <p role="status">正在读取设置…</p> : null}
+          {error && !groups.length && tab !== 'quiz' ? <button type="button" onClick={() => setRetry((n) => n + 1)}>重试</button> : null}
           {error ? <p className="field-error" role="alert">{error}</p> : null}
-          {saved ? <p className="settings-saved" role="status">已保存。{tab === 'model' ? '问答设置用于下一次提问，转写设置用于新导入的视频。' : null}</p> : null}
-          {readonly ? <p className="mono-sm muted settings-readonly">模型由站点管理，本地启动后可以配置自己的 API</p> : null}
-          {tab === 'accounts' ? (
+          {saved ? <p className="settings-saved" role="status">已保存。{tab === 'model' ? '问答设置用于下一次提问，转写设置用于新导入的视频。' : tab === 'quiz' ? '出题偏好与学习模型设置已更新。' : null}</p> : null}
+          {readonly && tab !== 'quiz' ? <p className="mono-sm muted settings-readonly">模型由站点管理，本地启动后可以配置自己的 API</p> : null}
+          {tab === 'quiz' ? (
+            <StudyQuizSettingsPanel ref={quizPanelRef} publicDemo={publicDemo} disabled={busy} />
+          ) : tab === 'accounts' ? (
             <>
               {publicDemo ? <p className="mono-sm muted">绑定你自己的平台账号后，登录凭证加密保存，只用于你自己导入的视频，随时可以解除绑定</p> : null}
               <AccountsList focus={accountFocus} mine={publicDemo} />
@@ -476,9 +513,9 @@ export default function SettingsPage({ tab, onTabChange, accountFocus, entranceO
             </>
           ) : activeGroup ? <ul className="settings-fields settings-fields--rows">{activeGroup.fields.filter(fieldApplies).map((f) => drawField(f))}</ul> : null}
         </div>
-          {tab !== 'accounts' && activeGroup ? (
+          {tab === 'quiz' || (tab !== 'accounts' && activeGroup) ? (
             <div className="settings-actions">
-              <button type="button" className="btn btn--dark" onClick={save} disabled={disabled}>
+              <button type="button" className="btn btn--dark" onClick={save} disabled={tab === 'quiz' ? busy : disabled}>
                 {busy ? '保存中…' : '保存'}
               </button>
             </div>

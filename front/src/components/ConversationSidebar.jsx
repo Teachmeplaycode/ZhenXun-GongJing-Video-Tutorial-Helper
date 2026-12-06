@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react'
-import { IconClose, IconPlus, IconSettings } from './Icons'
+import { IconClose, IconPlus } from './Icons'
 import { SessionItem } from './SessionList'
 import SnakeMark from './SnakeMark'
 import Wordmark from './Wordmark'
@@ -9,7 +9,7 @@ import '../styles/desktop-sidebar.css'
 const DOCKED_QUERY = '(min-width: 1100px)'
 
 export default function ConversationSidebar({
-  open, onClose, sessions = [], error, currentId, currentTitle, onNew, onOpen, onDelete, onSettings,
+  open, onClose, sessions = [], error, currentId, currentTitle, onNew, onOpen, onDelete,
 }) {
   const [overlay, setOverlay] = useState(false)
   const closeRef = useRef(null)
@@ -68,13 +68,6 @@ export default function ConversationSidebar({
             ))}
           </ul>
         </section>
-
-        <footer className="desktop-sidebar__footer">
-          <button type="button" className="desktop-sidebar__action" onClick={onSettings}>
-            <IconSettings />
-            设置
-          </button>
-        </footer>
       </aside>
     </>
   )

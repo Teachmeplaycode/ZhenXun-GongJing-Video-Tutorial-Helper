@@ -14,8 +14,8 @@ import GuideDialog from './components/GuideDialog'
 import DocsDialog from './components/DocsDialog'
 import ProfileDrawer from './components/ProfileDrawer'
 import FramePicker from './components/FramePicker'
-import { IconBook, IconFilm, IconHistory, IconPanel, IconPlus, IconSettings, IconTheme, IconUser } from './components/Icons'
-import { THEME_LABEL, useTheme } from './lib/theme'
+import { IconFilm, IconHistory, IconPanel, IconPlus, IconUser } from './components/Icons'
+import { useTheme } from './lib/theme'
 import HeroOrnaments from './components/HeroOrnaments'
 import HomeTicker from './components/HomeTicker'
 import Wordmark from './components/Wordmark'
@@ -23,7 +23,6 @@ import SnakeMark from './components/SnakeMark'
 import useMobileViewport from './lib/useMobileViewport'
 import ClickSpark from './components/ClickSpark'
 import DockNav from './components/DockNav'
-import MoreMenu from './components/MoreMenu'
 import ImportPanel, { loadSampling } from './stages/ImportPanel'
 import UploadMask from './stages/UploadMask'
 import AnalyzeHud from './stages/AnalyzeHud'
@@ -102,7 +101,7 @@ const visibleScreentext = (screentext, enabled = true) =>
   enabled && screentext?.status !== 'disabled' ? screentext ?? null : null
 
 function readSettingsTab() {
-  const match = /^#\/settings(?:\/(model|accounts|runtime))?\/?$/.exec(window.location.hash)
+  const match = /^#\/settings(?:\/(model|quiz|accounts|runtime))?\/?$/.exec(window.location.hash)
   return match ? match[1] || 'model' : null
 }
 
@@ -212,7 +211,7 @@ export default function App() {
     const target = settingsReturnFocus.current
     settingsReturnFocus.current = null
     if (target.isConnected && target.getClientRects().length) target.focus({ preventScroll: true })
-    if (document.activeElement !== target) document.querySelector('.btn--more')?.focus({ preventScroll: true })
+    if (document.activeElement !== target) document.querySelector('.workspace-rail__settings, .btn--more')?.focus({ preventScroll: true })
   }, [settingsTab])
   const [publicDemo, setPublicDemo] = useState(false) // the web demo: no platform logins
   const [samples, setSamples] = useState([]) // finished tutorials to open at once (public site)
@@ -1381,7 +1380,15 @@ export default function App() {
 
   return (
     <div className="workspace-shell">
-    <WorkspaceRail active={workspaceView} onNavigate={navigateWorkspace} />
+    <WorkspaceRail
+      active={workspaceView}
+      onNavigate={navigateWorkspace}
+      settingsOpen={Boolean(settingsTab)}
+      onOpenSettings={(control) => openSettings('model', null, control)}
+      themeChoice={themeChoice}
+      onCycleTheme={cycleTheme}
+      onOpenDocs={(control) => setDocsDialog({ entranceOrigin: captureWindowOrigin(control) })}
+    />
     <div hidden={Boolean(studyView)} data-sidebar={desktopLayout && sidebarOpen || undefined}
       className={`app app--${stage === 'uploading' ? 'idle app--uploading' : stage}${mobileProcessing ? ' app--mobile-processing' : ''}${desktopLayout ? ' app--desktop-chat' : ''}`}>
       {mobileProcessing ? (
@@ -1395,7 +1402,7 @@ export default function App() {
       {desktopLayout ? (
         <ConversationSidebar open={sidebarOpen} sessions={sessions} error={sessionsError}
           currentId={conversationId} currentTitle={importActivity?.sources.find((item) => item.id === conversationId)?.title || video?.title} onNew={newConversation} onOpen={openSession} onDelete={removeSession}
-          onSettings={(event) => openSettings('model', null, event.currentTarget)} onClose={() => {
+          onClose={() => {
             setSidebarOpen(false)
             sidebarToggleRef.current?.focus()
           }} />
@@ -1473,25 +1480,6 @@ export default function App() {
               <IconUser size={14} /> 登录
             </button>
           )) : null}
-          <MoreMenu footer={runId}>
-            <button type="button" role="menuitem" className="more-menu__item"
-              onClick={(event) => setDocsDialog({ entranceOrigin: captureWindowOrigin(event.currentTarget) })} aria-haspopup="dialog">
-              <IconBook size={14} /> 文档
-            </button>
-            <button type="button" role="menuitem" className="more-menu__item"
-              onClick={(event) => openSettings('model', null, event.currentTarget)} title="设置：模型、平台账号、本地运行">
-              <IconSettings size={14} /> 设置
-            </button>
-            {publicDemo ? null : (
-              <button type="button" role="menuitem" className="more-menu__item" onClick={(event) => openSettings('accounts', null, event.currentTarget)}>
-                <IconUser size={14} /> 账号
-              </button>
-            )}
-            <button type="button" role="menuitem" className="more-menu__item btn--theme" data-keep-open onClick={(e) => cycleTheme(e.currentTarget)}
-              title={`主题：${THEME_LABEL[themeChoice]}（点击切换）`} aria-label={`主题：${THEME_LABEL[themeChoice]}`}>
-              <IconTheme size={14} /><span className="btn--theme__label">主题：{THEME_LABEL[themeChoice]}</span>
-            </button>
-          </MoreMenu>
           {!desktopLayout && stage !== 'idle' && !maskMounted ? <BackButton onClick={goBack} destination="首页" /> : null}
         </DockNav>
       </header>
@@ -1634,8 +1622,21 @@ export default function App() {
     <StudyWorkspace view={workspaceView} sessions={sessions} conversationId={studyConversation?.conversationId}
       sourceId={studyConversation?.sourceId} theme={theme} publicDemo={publicDemo} onStartVideo={start} quizOpenerRef={quizOpenerRef}
       onOpenPractice={() => navigateWorkspace('practice')} />
-    {settingsTab ? <SettingsPage tab={settingsTab} onTabChange={changeSettingsTab} accountFocus={settingsFocus} entranceOrigin={settingsEntranceOrigin}
-      onClose={closeSettings} publicDemo={publicDemo} onModelChange={setVisionEnabled} /> : null}
+    {settingsTab ? (
+      <SettingsPage
+        tab={settingsTab}
+        onTabChange={changeSettingsTab}
+        accountFocus={settingsFocus}
+        entranceOrigin={settingsEntranceOrigin}
+        onClose={closeSettings}
+        publicDemo={publicDemo}
+        onModelChange={setVisionEnabled}
+        themeChoice={themeChoice}
+        onCycleTheme={cycleTheme}
+        onOpenDocs={(origin) => setDocsDialog({ entranceOrigin: origin })}
+        runId={runId}
+      />
+    ) : null}
     </div>
   )
 }

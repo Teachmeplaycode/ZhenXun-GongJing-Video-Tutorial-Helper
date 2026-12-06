@@ -6,6 +6,7 @@ import Glyph from '../components/Glyph'
 import { samplingSpec } from '../components/SamplingOptions'
 import { extractLinks, withoutLinks, MAX_IMPORT_LINKS } from '../lib/links'
 import { loadSampling } from '../stages/ImportPanel'
+import { loadStudyPrefs, saveStudyPrefs, subscribeStudyModelsUpdated, subscribeStudyPrefs } from '../lib/studyPrefs'
 import { requestedCount, runStudyAgent } from './studyAgent'
 import { isStudyQuizRequest, isVideoFile, transcriptPreview, videoEvidenceProgress } from './studyVideo'
 import './study-workspace.css'
@@ -77,11 +78,11 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
   const [draft, setDraft] = useState('')
   const [file, setFile] = useState(null)
   const [sourceIds, setSourceIds] = useState([])
-  const [questionTypes, setQuestionTypes] = useState([])
-  const [modelSource, setModelSource] = useState(DEFAULT_STUDY_MODEL)
+  const [questionTypes, setQuestionTypes] = useState(() => loadStudyPrefs().types)
+  const [modelSource, setModelSource] = useState(() => loadStudyPrefs().model)
   const [models, setModels] = useState([])
   const [modelRefresh, setModelRefresh] = useState(0)
-  const [count, setCount] = useState('8')
+  const [count, setCount] = useState(() => loadStudyPrefs().count)
   const [settings, setSettings] = useState(null)
   const [settingsReady, setSettingsReady] = useState(false)
   const [web, setWeb] = useState(false)
@@ -224,6 +225,7 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
           setQuestionTypes(preferences.types)
           setModelSource(preferences.model)
           setCount(preferences.count)
+          saveStudyPrefs({ types: preferences.types, model: preferences.model, count: preferences.count })
         }
         setSettings(null)
       }
@@ -253,6 +255,19 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
     return () => {
       window.removeEventListener('message', receive)
       request.current?.abort()
+    }
+  }, [])
+
+  useEffect(() => {
+    const unsubPrefs = subscribeStudyPrefs((prefs) => {
+      setQuestionTypes(prefs.types)
+      setModelSource(prefs.model)
+      setCount(prefs.count)
+    })
+    const unsubModels = subscribeStudyModelsUpdated(() => setModelRefresh((value) => value + 1))
+    return () => {
+      unsubPrefs()
+      unsubModels()
     }
   }, [])
 
