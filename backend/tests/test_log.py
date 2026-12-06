@@ -113,3 +113,97 @@ def test_stats_never_double_adds_known_counts_or_zero_fills_unknown():
     text = report(rows, False)
     assert "输入已知共 1000 tokens" in text and "输出已知共 5 tokens" in text
     assert "完整字段均值 1.0k，完整 1/2" in text and "不完整 2/2" in text
+
+
+def test_console_emit_tolerates_broken_closed_or_missing_stderr(tmp_path, monkeypatch):
+    import errno
+    import io
+    import sys
+
+    log.setup(tmp_path)
+
+    class BrokenStderr:
+        closed = False
+
+        def write(self, _text):
+            raise OSError(errno.EINVAL, "Invalid argument")
+
+    monkeypatch.setattr(sys, "stderr", BrokenStderr())
+    log.event("upload", job_id="j-broken", size=1024, duration=12.5)
+
+    closed_stream = io.StringIO()
+    closed_stream.close()
+    monkeypatch.setattr(sys, "stderr", closed_stream)
+    log.event("upload", job_id="j-closed", size=2048, duration=5.0)
+
+    monkeypatch.setattr(sys, "stderr", None)
+    log.event("upload", job_id="j-none", size=4096, duration=8.0)
+
+    rows = records(tmp_path)
+    assert [r["job_id"] for r in rows] == ["j-broken", "j-closed", "j-none"]
+    assert all(r["event"] == "upload" for r in rows)
+
+
+def test_upload_video_succeeds_when_stderr_write_fails(tmp_path, monkeypatch):
+    import errno
+    import sys
+    from types import SimpleNamespace
+    from fastapi.testclient import TestClient
+    import app
+
+    log.setup(tmp_path / "logs")
+    monkeypatch.setattr(app, "DATA_ROOT", tmp_path)
+    monkeypatch.setattr(app, "DATA_DIR", tmp_path / "jobs")
+    monkeypatch.setattr(app, "jobs", {})
+    monkeypatch.setattr(app, "prune", lambda *_a, **_kw: None)
+    monkeypatch.setattr(app.visitors, "check_platform", lambda _p: None)
+    monkeypatch.setattr(app.visitors, "owner", lambda: "local")
+    monkeypatch.setattr(app.member_service, "charge", lambda _k: None)
+
+    async def fake_resolve_file(path, name):
+        return SimpleNamespace(
+            platform=app.LOCAL,
+            video_id="local-1",
+            title=name,
+            duration=15.0,
+            url="",
+            description="",
+            author="",
+            cover="",
+            public=lambda: {"platform": app.LOCAL, "title": name, "duration": 15.0},
+        )
+
+    async def noop(*_args, **_kwargs):
+        return None
+
+    def fake_start_sampling(job, _plan):
+        job.screentext = SimpleNamespace(summary=lambda: {})
+        return noop()
+
+    monkeypatch.setattr(app, "resolve_file", fake_resolve_file)
+    monkeypatch.setattr(app, "start_sampling", fake_start_sampling)
+    monkeypatch.setattr(app, "transcribe", noop)
+    monkeypatch.setattr(app, "find_cuts", noop)
+    monkeypatch.setattr(app, "read_screen", noop)
+    monkeypatch.setattr(app.chapter_service, "start", lambda _job: None)
+    monkeypatch.setattr(app.store, "create", lambda *_args, **_kwargs: None)
+
+    class BrokenStderr:
+        closed = False
+
+        def write(self, _text):
+            raise OSError(errno.EINVAL, "Invalid argument")
+
+    monkeypatch.setattr(sys, "stderr", BrokenStderr())
+
+    with TestClient(app.app) as client:
+        resp = client.post("/api/videos", files={"file": ("demo.mp4", b"fake-mp4-bytes", "video/mp4")})
+
+    assert resp.status_code == 200, resp.text
+    payload = resp.json()
+    assert payload.get("job_id")
+    rows = records(tmp_path / "logs")
+    upload_rows = [r for r in rows if r["event"] == "upload"]
+    assert len(upload_rows) == 1
+    assert upload_rows[0]["job_id"] == payload["job_id"]
+    assert upload_rows[0]["size"] == len(b"fake-mp4-bytes")

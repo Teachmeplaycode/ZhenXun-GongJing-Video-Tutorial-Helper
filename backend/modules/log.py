@@ -71,7 +71,13 @@ class Console(logging.Handler):
             bits.append("tools=" + ",".join(t["name"] for t in p["tools"]))
         if p.get("message"):
             bits.append(str(p["message"])[:120])
-        sys.stderr.write(f"[log] {kind} {' '.join(bits)}\n")
+        stream = sys.stderr
+        if stream is None or getattr(stream, "closed", False):
+            return
+        try:
+            stream.write(f"[log] {kind} {' '.join(bits)}\n")
+        except (OSError, ValueError):
+            pass
 
 
 def setup(folder: Path, console: bool = True) -> None:
