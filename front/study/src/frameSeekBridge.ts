@@ -28,7 +28,7 @@ export type QuizSettings = {
 }
 
 function currentMaterial(set: StudySet | null) {
-  if (!set) return null
+  if (!set || (!set.questions.length && !set.knowledge?.length)) return null
   const points = (set.knowledge || []).slice(0, 40).map((point) =>
     [point.title, point.summary, ...(point.keyPoints || [])].filter(Boolean).join('：'),
   )
@@ -147,16 +147,23 @@ export function useFrameSeekBridge(store: ReviewStore) {
     if (quizSettings.value) send({ type: 'quiz-model-settings-saved' })
   }
 
-  const readMaterial = async (requestId: string, file: unknown) => {
+  const readMaterial = async (requestId: string, file: unknown, combine: boolean) => {
     try {
       if (!(file instanceof File)) throw new Error('未收到学习资料文件，请重新选择。')
-      const initial = await importStudyFile(file, undefined, controller.signal)
+      const localBank = !store.aiImportEnabled && !combine
+      const initial = await importStudyFile(file, { textOcrEnabled: false, textOnly: !localBank }, controller.signal)
       const imported = await store.collectOcrImport(initial, controller.signal)
-      const quiz = existingQuestionBank(imported)
-      const text = imported.text.trim().slice(0, UPLOAD_TEXT_LIMIT).trimEnd()
+      const quiz = localBank ? existingQuestionBank(imported) : undefined
+      const raw = imported.text.trim()
+      const text = raw.slice(0, UPLOAD_TEXT_LIMIT).trimEnd()
       if (!text && !quiz) throw new Error('没有读取到文字或题目，请上传带文字的 PDF、DOCX、Markdown 或 TXT。')
       const title = (imported.title.trim() || '学习资料').slice(0, UPLOAD_TITLE_LIMIT)
-      send({ type: 'material-result', requestId, ok: true, material: { title, text }, ...(quiz ? { quiz } : {}) })
+      // Give the classifier a view of the whole source, including answer sections at the end.
+      const inspectionText = raw.length <= 6000 ? raw : [
+        raw.slice(0, 2000), raw.slice(Math.floor(raw.length / 2) - 1000, Math.floor(raw.length / 2) + 1000), raw.slice(-2000),
+      ].join('\n…\n')
+      send({ type: 'material-result', requestId, ok: true, material: { title, text },
+        ...(!combine && !localBank ? { inspectionText } : {}), ...(quiz ? { quiz } : {}) })
     } catch (error) {
       send({ type: 'material-result', requestId, ok: false, error: error instanceof Error ? error.message : '无法读取学习资料' })
     }
@@ -192,7 +199,7 @@ export function useFrameSeekBridge(store: ReviewStore) {
     }
     const requestId = typeof message.requestId === 'string' && message.requestId.length <= 128 ? message.requestId : ''
     if (message.type === 'read-material' && requestId) {
-      void readMaterial(requestId, message.file)
+      void readMaterial(requestId, message.file, message.combine === true)
       return
     }
     queue = queue.then(async () => {
@@ -220,13 +227,24 @@ export function useFrameSeekBridge(store: ReviewStore) {
         }
         return
       }
+      if (message.type === 'intake-bank') {
+        try {
+          if (!(message.file instanceof File) || !UUID.test(message.persistId)) throw new Error('未收到题库源文件')
+          const set = await store.intakeQuestionBank(message.file, controller.signal, `video_${message.persistId}`)
+          await store.loadStudySet(set)
+          send({ type: 'import-result', requestId, ok: true, setId: set.id, title: set.title })
+        } catch (error) {
+          send({ type: 'import-result', requestId, ok: false, error: error instanceof Error ? error.message : '无法保存题库源文件' })
+        }
+        return
+      }
       if (message.type !== 'import-quiz') return
       try {
         if (!isQuizPayload(message.payload)) throw new Error('出题结果不完整')
         if (store.importing || store.submitting) throw new Error('请等待当前学习任务结束，再接收题目')
         const persistId = typeof message.persistId === 'string' && UUID.test(message.persistId) ? message.persistId : requestId
         const source = message.source instanceof File && message.source.name === message.payload.sourceFile
-          ? { file: message.source, organize: false }
+          ? { file: message.source, organize: false, aiReviewDisabled: !store.aiImportEnabled }
           : undefined
         const set = await store.persistImportedFile(
           { ...message.payload, text: message.payload.text || '' }, `video_${persistId}`, source,
@@ -241,6 +259,12 @@ export function useFrameSeekBridge(store: ReviewStore) {
       }
     }).catch((error) => { store.error = error instanceof Error ? error.message : '无法打开学习工作区' })
   }
+
+  watch(() => store.recentSets.map((set) => ({
+    setId: set.id, status: set.aiOrganization?.status, count: set.questions.length,
+  })).filter((set) => set.status && set.setId.startsWith('set_video_')), (banks) => {
+    if (ready && banks.length) send({ type: 'bank-status', banks })
+  })
 
   watch(() => store.currentSet, (set) => {
     if (ready) send({ type: 'material', material: currentMaterial(set) })

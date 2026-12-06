@@ -200,6 +200,11 @@ test('video question frames stay with the right question through practice and re
   await expect.poll(() => quiz.getByRole('img', { name: figureName }).evaluate((image) => image.naturalWidth)).toBe(160)
   await expect(quiz.getByRole('img', { name: explanationName })).toHaveCount(0)
   await page.screenshot({ path: test.info().outputPath('video-frame-question.png'), animations: 'disabled' })
+  const zoom = quiz.getByRole('button', { name: '放大题图 1' })
+  await zoom.click()
+  await expect(embed.getByRole('dialog', { name: '题图 1原图' })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(zoom).toBeFocused()
 
   await quiz.getByRole('button', { name: '交卷', exact: true }).click()
   await quiz.getByRole('button', { name: '仍然交卷', exact: true }).click()
@@ -220,22 +225,52 @@ test('video question frames stay with the right question through practice and re
   await expect(second.getByRole('img', { name: /^(题图|解析图) \d+$/ })).toHaveCount(0)
 })
 
-test('an uploaded question bank retains the original questions', async ({ page }) => {
+test('a chat upload is inspected before its repaired questions are opened', async ({ page }) => {
   const mock = new MockApi(page)
   await mock.install()
   const requests = await captureQuestions(page)
+  const title = '预编题库'
+  const sourceFile = `${title}.txt`
+  const text = '一、选择题\n1.\n三加二等于几？\nA. 4\nB. 5\nC. 6\n答案：B'
+  const stem = '三加二等于几？'
+  const phases = []
+  await page.route('**/api/study/documents/inspect', (route) => {
+    expect(route.request().postDataJSON().material.text).toBe(text)
+    phases.push('inspect')
+    return route.fulfill({ json: { kind: 'bank' } })
+  })
+  const job = {
+    id: 'chat-bank-job', status: 'processing', stage: 'AI 正在检查原文', mode: 'questions', sourceFile,
+    totalBatches: 1, completedBatches: 0, questionCount: 0,
+  }
+  await page.route('**/api/study/recall/api/ai/imports', (route) => {
+    phases.push('organize')
+    expect(route.request().postData()).toContain(text)
+    return route.fulfill({ status: 202, json: job })
+  })
+  let release
+  const gate = new Promise((resolve) => { release = resolve })
+  await page.route(`**/api/study/recall/api/ai/imports/${job.id}`, async (route) => {
+    await gate
+    return route.fulfill({ json: { ...job, status: 'complete', result: { title, sourceFile, text, questions: [{
+      id: 'repaired', type: 'choice', stem, options: [{ label: 'A', text: '4' }, { label: 'B', text: '5' }, { label: 'C', text: '6' }],
+      raw: stem, answer: 'B', explanation: '3 加 2 得到 5。', answerSource: 'source', enabled: true, warnings: [], confidence: 1,
+    }] } } })
+  })
   await page.goto('/')
   const { study, embed } = await openPractice(page)
-  await study.locator('input[type="file"]').setInputFiles({
-    name: '预编题库.txt',
-    mimeType: 'text/plain',
-    buffer: Buffer.from('1. 三加二等于几？\nA. 4\nB. 5\nC. 6\n答案：B\n'),
-  })
+  await study.locator('input[type="file"]').setInputFiles({ name: sourceFile, mimeType: 'text/plain', buffer: Buffer.from(text) })
   await study.getByRole('button', { name: '发送' }).click()
+  try {
+    await expect.poll(() => phases).toEqual(['inspect', 'organize'])
+    await expect(embed.getByRole('textbox', { name: '题干' })).toHaveCount(0)
+    await expect(study.getByRole('button', { name: '返回练习对话' })).toBeVisible()
+  } finally { release() }
+  await expect(embed.getByRole('textbox', { name: '题干' })).toHaveValue(stem)
+  await expect(embed.getByRole('textbox', { name: '标准答案' })).toHaveValue('B')
+  await study.getByRole('button', { name: '返回练习对话' }).click()
   await expect(study.getByText('已整理 1 道题')).toBeVisible()
   expect(requests).toHaveLength(0)
-  await study.getByRole('button', { name: '打开题库' }).click()
-  await expect(embed.getByRole('textbox', { name: '题干' }).first()).toHaveValue(/三加二等于几/)
 })
 
 test('direct Recall import opens a saved bank for practice and preserves the chat draft', async ({ page }) => {
@@ -333,8 +368,8 @@ test('Recall saves the original bank before AI responds and retries from the sav
   try {
     await embed.getByLabel('选择题库文件').setInputFiles({ name: sourceFile, mimeType: 'text/plain', buffer: Buffer.from(source) })
     await expect.poll(() => calls.length).toBe(1)
-    await expect(embed.getByText('题库已保存，AI 正在后台整理', { exact: true })).toBeVisible()
-    await expect(embed.getByRole('textbox', { name: '题干' })).toHaveValue(stem)
+    await expect(embed.getByText('原文件已保存，AI 正在检查文档', { exact: true })).toBeVisible()
+    await expect(embed.getByRole('textbox', { name: '题干' })).toHaveCount(0)
     const savedSource = await embed.locator('html').evaluate(async (_root, filename) => {
       const read = (request) => new Promise((resolve, reject) => {
         request.onsuccess = () => resolve(request.result)
@@ -352,24 +387,23 @@ test('Recall saves the original bank before AI responds and retries from the sav
       }
     }, sourceFile)
     expect(savedSource).toBe(source)
-    await embed.getByRole('button', { name: '保存并练习' }).click()
-    await expect(embed.getByRole('slider', { name: '题量' })).toHaveAttribute('max', '1')
+    await expect(embed.getByRole('button', { name: '保存并练习' })).toHaveCount(0)
     await knowledge.click()
-    await expect(bank.getByText('题库已保存，AI 正在后台整理', { exact: true })).toBeVisible()
+    await expect(bank.getByText('原文件已保存，AI 正在检查文档', { exact: true })).toBeVisible()
     await page.screenshot({ path: test.info().outputPath('recall-bank-before-ai.png'), animations: 'disabled' })
   } finally {
     releaseFirstUpload()
   }
 
-  await expect(bank.getByText('AI 整理未完成，题库已保留', { exact: true })).toBeVisible()
+  await expect(bank.getByText('文档检查未完成，原文件已保留', { exact: true })).toBeVisible()
   await expect(bank.getByText('模拟模型服务不可用', { exact: true })).toBeVisible()
   expect(pollsBeforeFailure).toBeGreaterThanOrEqual(2)
   expect(calls).toHaveLength(1)
   await page.reload()
   await knowledge.click()
   await expect(bank.getByRole('button', { name: '重试 AI 整理', exact: true })).toBeVisible()
-  await bank.getByRole('button', { name: '查看题目', exact: true }).click()
-  await expect(embed.getByRole('textbox', { name: '标准答案' })).toHaveValue('B')
+  await bank.getByRole('button', { name: '查看进度', exact: true }).click()
+  await expect(embed.getByRole('textbox', { name: '标准答案' })).toHaveCount(0)
   await page.screenshot({ path: test.info().outputPath('recall-bank-ai-failed.png'), animations: 'disabled' })
   await embed.getByRole('button', { name: '重试 AI 整理', exact: true }).click()
   await expect(embed.getByText(/^AI 整理完成/)).toBeVisible()
@@ -940,6 +974,7 @@ test('lecture notes generate questions and a new topic can search the web', asyn
   const mock = new MockApi(page)
   await mock.install()
   const requests = await captureQuestions(page)
+  await page.route('**/api/study/documents/inspect', (route) => route.fulfill({ json: { kind: 'material' } }))
   await page.goto('/')
   const { study, embed } = await openPractice(page)
   await study.locator('input[type="file"]').setInputFiles({

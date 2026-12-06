@@ -10,13 +10,14 @@ const channel = 'frameseek-study'
 let wrapper: VueWrapper | undefined
 let parentFrame: HTMLIFrameElement | undefined
 
-async function setupBridge() {
+async function setupBridge(localOnly = false) {
   parentFrame = document.createElement('iframe')
   document.body.append(parentFrame)
   const parent = parentFrame.contentWindow!
   vi.stubGlobal('parent', parent)
   const sent = vi.spyOn(parent, 'postMessage').mockImplementation((message) => { structuredClone(message) })
   const store = useReviewStore(createPinia())
+  store.aiImportEnabled = !localOnly
   vi.spyOn(store, 'init').mockResolvedValue(undefined)
   vi.spyOn(store, 'loadSetSummaries').mockResolvedValue(undefined)
   vi.spyOn(store, 'loadStudySet').mockResolvedValue(undefined)
@@ -52,7 +53,7 @@ it('returns numbered lecture notes as context without silently storing questions
   const text = '# 课程笔记\n\n1. 修改器\n镜像修改器可以复用模型的一半。\n2. 材质\n粗糙度调节高光范围。'
   read(new File([text], 'Blender 课程.md'))
   const message = await result('read')
-  expect(message).toEqual({ channel, type: 'material-result', requestId: 'read', ok: true, material: { title: 'Blender 课程', text } })
+  expect(message).toEqual({ channel, type: 'material-result', requestId: 'read', ok: true, material: { title: 'Blender 课程', text }, inspectionText: text })
   expect(persist).not.toHaveBeenCalled()
 })
 
@@ -60,7 +61,7 @@ it.each([
   { text: '1. 哪种修改器可制作对称模型？\nA. 镜像\nB. 倒角\n答案：A', answer: 'A', type: 'choice', count: 2 },
   { text: '1. 简述镜像修改器的作用。\n参考答案：沿指定轴复制并对称几何体。', answer: '沿指定轴复制并对称几何体。', type: 'short', count: 0 },
 ])('recognizes existing $type exercises and writes them only after confirmation', async ({ text, answer, type, count }) => {
-  const { persist, read, result, send, store } = await setupBridge()
+  const { persist, read, result, send, store } = await setupBridge(true)
   const set: StudySet = { id: 'saved-bank', title: '题库', sourceFile: '题库.txt', questions: [], createdAt: 1, updatedAt: 1 }
   persist.mockResolvedValue(set)
   store.recentSets = [set]
@@ -74,13 +75,13 @@ it.each([
   const persistId = '9b806e38-90c5-433d-b691-b5f1830376cf'
   send({ type: 'import-quiz', requestId: 'save', persistId, payload: parsed.quiz, source: file })
   expect(await result('save')).toMatchObject({ type: 'import-result', ok: true, setId: 'saved-bank' })
-  expect(persist).toHaveBeenCalledWith(parsed.quiz, `video_${persistId}`, { file, organize: false })
+  expect(persist).toHaveBeenCalledWith(parsed.quiz, `video_${persistId}`, { file, organize: false, aiReviewDisabled: true })
   send({ type: 'open-set', requestId: 'open', setId: 'saved-bank' })
   expect(await result('open')).toMatchObject({ type: 'open-result', ok: true })
 })
 
 it('recognizes numbered material under explicit question headings even without a generic prompt or answer marker', async () => {
-  const { read, result } = await setupBridge()
+  const { read, result } = await setupBridge(true)
   read(new File(['二．应用题\n6、请求分页系统中，按给定数据算出页内偏移。'], '分组题库.txt'))
   expect(await result('read')).toMatchObject({
     type: 'material-result', ok: true,
@@ -89,7 +90,7 @@ it('recognizes numbered material under explicit question headings even without a
 })
 
 it('finishes a PDF scan and retains the native OCR question, crop, pages and asset', async () => {
-  const { persist, read, result } = await setupBridge()
+  const { persist, read, result } = await setupBridge(true)
   const text = '1. 哪种修改器可制作对称模型？\nA. 镜像\nB. 倒角\n答案：A'
   const visual: QuestionVisual = {
     source: 'ocr', assetId: 'p1', pageNumber: 1, pageWidth: 100, pageHeight: 100,
@@ -132,6 +133,16 @@ it('does not convert an unreadable image page into a quiz', async () => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(Response.json(output)))
   read(new File(['image'], '普通讲义截图.png'))
   expect(await result('read')).toMatchObject({ type: 'material-result', ok: false, error: expect.stringContaining('没有读取到文字') })
+})
+
+it('returns source text for AI inspection without publishing local candidate questions', async () => {
+  const { persist, read, result } = await setupBridge()
+  const text = '一．选择题\n1.\n哪项是质数？\nA. 4\nB. 5\n答案：B'
+  read(new File([text], '题库.txt'))
+  const message = await result('read')
+  expect(message.inspectionText).toBe(text)
+  expect(message.quiz).toBeUndefined()
+  expect(persist).not.toHaveBeenCalled()
 })
 
 it('honors the parent-window, origin and channel boundaries for materials and theme', async () => {

@@ -20,6 +20,7 @@ const previewFilter = ref<PreviewFilter>('current')
 const missingOnly = ref(false)
 const selectedSourceSection = ref('')
 
+const inspecting = computed(() => store.currentSet?.inspectedDocument && store.currentSet.aiOrganization?.status !== 'complete')
 const questions = computed(() => store.currentSet?.questions ?? [])
 const missingPassageIds = computed(() => new Set(
   questions.value.filter((question) => needsReadingPassage(question, store.currentSet?.origin)).map((question) => question.id),
@@ -167,7 +168,12 @@ function updateMissingAnswerType(event: Event) {
 </script>
 
 <template>
-  <section class="bank-page" :class="{ 'bank-page--ocr': hasOcrPreview }">
+  <section v-if="inspecting && store.currentSet?.aiOrganization" class="bank-page">
+    <header class="page-head"><div><h1>文档检查</h1><p class="muted">{{ store.currentSet.sourceFile }}</p></div></header>
+    <ImportOrganizationStatus :organization="store.currentSet.aiOrganization" :inspected-document="store.currentSet.inspectedDocument"
+      @retry="store.currentSet && store.retryAiOrganization(store.currentSet.id)" />
+  </section>
+  <section v-else class="bank-page" :class="{ 'bank-page--ocr': hasOcrPreview }">
     <header class="page-head">
       <div>
         <h1>题库</h1>
@@ -208,7 +214,7 @@ function updateMissingAnswerType(event: Event) {
     <div v-if="store.currentSet?.aiOrganization || ocrProgressText || typeReviewText || (store.importing && store.aiJob) || store.error || store.browserOcrMessage || isBackfillingAnswers" class="banners">
       <ImportOrganizationStatus
         v-if="store.currentSet?.aiOrganization"
-        :organization="store.currentSet.aiOrganization"
+        :organization="store.currentSet.aiOrganization" :inspected-document="store.currentSet.inspectedDocument"
         @retry="store.currentSet && store.retryAiOrganization(store.currentSet.id)"
       />
       <p v-if="isBackfillingAnswers" class="banner" role="status"><Loader2 :size="15" class="spin" /> AI 正在补全缺失答案与解析</p>

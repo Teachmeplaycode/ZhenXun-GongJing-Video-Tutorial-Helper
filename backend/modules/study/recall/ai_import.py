@@ -18,6 +18,7 @@ import httpx
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, Field, ValidationError
 
+from . import bank_intake
 from .docx_import import FIGURE_INSTRUCTION, FIGURE_MARKER, bind_docx_figures, extract_docx_figures, extract_docx_text, limit_docx_figure_claims
 from .ocr_core import RUNTIME_ROOT
 from .question_type_review import QUESTION_TYPE_NAMES, classify_question, question_type_data, SYSTEM_PROMPT as TYPE_REVIEW_PROMPT, parse_type_review
@@ -338,6 +339,18 @@ class AiImportService:
                 skipped_rows = 0
                 if isinstance(content, str) or extension in TEXT_EXTENSIONS or (text_pdf and extension == ".pdf"):
                     text = docx.text if docx else content if isinstance(content, str) else extract_text(content, extension)
+                    inspection = bank_intake.SourceInspection(text, allow_annotated=bool(docx and (options or {}).get("sourceLayout")))
+                    plan = await self.inspect_bank(job, client, settings, [
+                        {"type": "text", "text": json.dumps(inspection.preview(), ensure_ascii=False)},
+                    ], inspection.tools)
+                    text, edits = inspection.apply(plan)
+                    if bank_intake.EXTRACT in plan:
+                        # The opted-in client holds the original Word file and binds its embedded images.
+                        result = {"title": Path(filename).stem, "sourceFile": filename,
+                                  "text": FIGURE_MARKER.sub("", text),
+                                  "sourceLayout": {"kind": "annotated-docx", "edits": edits}}
+                        job.update(status="complete", stage="已检查原文，按原稿整理题库", result=result)
+                        return
                     chunks = chunk_text(text)
                     job["totalBatches"] = len(chunks)
                     questions = []
@@ -360,6 +373,7 @@ class AiImportService:
                             incomplete_batches.append(index + 1)
                         if docx:
                             limit_docx_figure_claims(batch["questions"], chunk)
+                        bank_intake.set_source_sections(batch["questions"], chunk)
                         questions.extend(batch["questions"])
                         skipped_rows += batch.get("skippedRows", 0)
                         job.update(completedBatches=index + 1 - len(incomplete_batches), questionCount=len(questions))
@@ -370,6 +384,9 @@ class AiImportService:
                     if local:
                         raise ValueError("本地模型只能读取文字资料，图片、PPT 请改用云端 API")
                     parts, remote_file = await self.file_parts(client, settings, filename, content, extension)
+                    await self.inspect_bank(job, client, settings, [
+                        *parts, {"type": "text", "text": "当前是原始版面，可用工具为 organize_questions。"},
+                    ], {bank_intake.ORGANIZE})
                     questions = []
                     for index in range(100):
                         job.update(stage=f"整理第 {index + 1} 批题目，已识别 {len(questions)} 题")
@@ -408,6 +425,14 @@ class AiImportService:
                     notices.append(f"{conflicts} 道题的答案与选项不匹配，已保留题目，请到「核对题目」确认答案。")
                 if docx:
                     bind_docx_figures(questions, docx.text, docx.question_refs, docx.explanation_refs)
+                usable = [row for row in questions if not bank_intake.unusable_question(row["stem"], row.get("figureAssetIds"))]
+                if len(usable) != len(questions):
+                    notices.append(f"{len(questions) - len(usable)} 条只有题号或缺少题图的记录未生成题卡，原件已保留。")
+                    if not usable:
+                        raise ValueError("只读到孤立题号或图像占位文字，无法整理成可作答的题目")
+                    result["questions"] = questions = usable
+                job["questionCount"] = len(questions)
+                if docx:
                     if docx.assets:
                         result["figureAssets"] = docx.assets
                         attached = {
@@ -448,6 +473,16 @@ class AiImportService:
                 except Exception:
                     pass  # One-hour expiry also covers interrupted cleanup.
             self.put_job(job)
+
+    async def inspect_bank(self, job, client, settings, parts, tools):
+        job.update(stage="AI 正在检查原文的题型、编号、答案与配图")
+        self.put_job(job)
+        plan = await self.chat(client, {**settings, "reasoningEffort": "none"}, bank_intake.INSPECT_PROMPT,
+                               parts, "检查原文后调用合适的工具。",
+                               lambda raw: bank_intake.tool_plan(raw, tools), output_limit=512)
+        job.update(stage="正在依据原文修复题目结构", inspectionTools=plan)
+        self.put_job(job)
+        return plan
 
     async def review_types(self, job, questions):
         # Separate language types do not use this classifier.
@@ -760,11 +795,11 @@ class AiImportService:
         except (httpx.HTTPStatusError, ValueError, TypeError, KeyError, AttributeError) as error:
             raise HTTPException(502, f"模型未能返回有效的{action}，请检查模型设置后重试") from error
 
-    async def chat(self, client, settings, system, parts, instruction, parse):
-        return await chat_json(client, settings, system, parts, instruction, parse)
+    async def chat(self, client, settings, system, parts, instruction, parse, *, output_limit=None):
+        return await chat_json(client, settings, system, parts, instruction, parse, output_limit=output_limit)
 
 
-async def chat_json(client, settings, system, parts, instruction, parse, *, local_review_schema=None):
+async def chat_json(client, settings, system, parts, instruction, parse, *, local_review_schema=None, output_limit=None):
     """One JSON request with a single self-repair retry, against the cloud API or local Ollama."""
     local = settings["generator"] == "ollama"
     if local:
@@ -788,7 +823,7 @@ async def chat_json(client, settings, system, parts, instruction, parse, *, loca
             response = await client.post(settings["ollamaUrl"] + "/api/chat", json={
                 "model": settings["ollamaModel"], "messages": messages, "stream": False, "think": False,
                 "format": local_review_schema or "json", "keep_alive": "5m",
-                "options": {"num_ctx": 16384, "num_predict": 1500 if local_review_schema else 8192, "temperature": 0.2},
+                "options": {"num_ctx": 16384, "num_predict": output_limit or (1500 if local_review_schema else 8192), "temperature": 0.2},
             })
             if response.status_code == 404:
                 raise ValueError(f"本地模型 {settings['ollamaModel']} 未安装，请运行 ollama pull {settings['ollamaModel']}")
@@ -804,7 +839,7 @@ async def chat_json(client, settings, system, parts, instruction, parse, *, loca
             raw = payload.get("message", {}).get("content", "")
         else:
             body = deepseek_options({"model": settings["model"], "messages": messages, "response_format": {"type": "json_object"},
-                                     "max_tokens": 16000, "temperature": 0.1}, settings)
+                                     "max_tokens": output_limit or 16000, "temperature": 0.1}, settings)
             response = await client.post(settings["baseUrl"] + "/chat/completions", headers=auth_headers(settings), json=body)
             payload = read_response(response)
             choice = (payload.get("choices") or [{}])[0]
@@ -845,7 +880,7 @@ def normalize_source_labels(questions):
     for question in questions:
         kind = question["type"]
         counts[kind] = counts.get(kind, 0) + 1
-        if kind in reset_types:
+        if kind in reset_types and not question.get("sourceSection"):
             question["sourceLabel"] = f"{IMPORT_QUESTION_TYPE_NAMES[kind]} {counts[kind]}"
 
 
@@ -1043,6 +1078,10 @@ def normalize_question_row(item, index, generated, allow_figures):
     item = coerce_question_shapes(item)
     kind = item.get("type")
     stem = item.get("stem")
+    if allow_figures and isinstance(stem, str) and not stem.strip() and isinstance(item.get("figureRefs"), list):
+        if any(isinstance(ref, str) and re.fullmatch(r"F\d+", ref) for ref in item["figureRefs"]):
+            # A checked original prompt figure must still bind after extraction, otherwise this row is discarded.
+            stem = "题目见原图"
     answer = item.get("answer", "")
     if not isinstance(kind, str) or kind not in IMPORT_QUESTION_TYPE_NAMES or not isinstance(stem, str) or not stem.strip() or not isinstance(answer, str):
         raise ValueError(f"第 {index + 1} 题缺少有效题型、题干或答案")
@@ -1320,7 +1359,8 @@ def create_ai_router(service: AiImportService):
 
     @router.post("/imports", status_code=202)
     async def import_file(file: UploadFile = File(...), mode: str = Form("questions"), perPoint: int = Form(2),
-                          types: str = Form(""), search: bool = Form(False), request_id: Optional[str] = Form(None)):
+                          types: str = Form(""), search: bool = Form(False), request_id: Optional[str] = Form(None),
+                          source_layout: Optional[str] = Form(None)):
         filename = Path(file.filename or "上传文件").name
         if Path(filename).suffix.lower() not in SUPPORTED_EXTENSIONS:
             raise HTTPException(415, "支持 docx、doc、pptx、ppt、pdf、txt、md 和 PNG、JPEG、WebP、GIF 图片")
@@ -1333,6 +1373,8 @@ def create_ai_router(service: AiImportService):
         if mode == "knowledge":
             raise HTTPException(422, "从题库归纳知识点请使用 /imports/knowledge")
         options = {"perPoint": max(1, min(perPoint, 4)), "types": [kind for kind in types.split(",") if kind], "search": search}
+        if mode == "questions" and source_layout == "annotated-docx":
+            options["sourceLayout"] = source_layout
         return await service.create_job(filename, content, mode, options, request_id=request_id)
 
     @router.post("/imports/text", status_code=202)

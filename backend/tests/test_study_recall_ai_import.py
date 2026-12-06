@@ -27,7 +27,7 @@ def serialize(questions):
     return json.dumps({"questions": questions, "hasMore": False}, ensure_ascii=False)
 
 
-def upload_docx(tmp_path, paragraphs, upstream, *, request_id=None):
+def upload_docx(tmp_path, paragraphs, upstream, *, request_id=None, source_layout=None, inspect=None):
     docx = io.BytesIO()
     body = "".join(f"<w:p><w:r><w:t>{escape(text)}</w:t></w:r></w:p>" for text in paragraphs)
     with zipfile.ZipFile(docx, "w") as archive:
@@ -36,7 +36,13 @@ def upload_docx(tmp_path, paragraphs, upstream, *, request_id=None):
             f"<w:body>{body}</w:body></w:document>"
         ))
 
-    service = AiImportService(tmp_path / "ai.sqlite", transport=httpx.MockTransport(upstream))
+    def route(request):
+        system = json.loads(request.content)["messages"][0]["content"]
+        if system.startswith("你负责在切题之前"):
+            return inspect(request) if inspect else model_response('{"toolCalls":[{"name":"organize_questions"}]}')
+        return upstream(request)
+
+    service = AiImportService(tmp_path / "ai.sqlite", transport=httpx.MockTransport(route))
     service.store.save({
         "provider": "openai",
         "generator": "api",
@@ -53,7 +59,7 @@ def upload_docx(tmp_path, paragraphs, upstream, *, request_id=None):
         }
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client:
             if request_id is None:
-                response = await client.post("/api/ai/imports", files=files)
+                response = await client.post("/api/ai/imports", files=files, data={"source_layout": source_layout} if source_layout else {})
             else:
                 async def submit():
                     return await client.post("/api/ai/imports", data={"request_id": request_id}, files=files)
@@ -351,3 +357,99 @@ def test_recall_import_explanations_stop_soft_after_a_provider_rejection(tmp_pat
     assert all(question["answer"] == "B" for question in questions)
     assert all(question["explanationSource"] == "ai" for question in questions[:20])
     assert all(not question["explanation"] for question in questions[20:])
+
+
+def test_ai_inspects_before_batched_extraction_and_repairs_checked_source_lines(tmp_path):
+    events = []
+
+    def inspect(request):
+        preview = json.loads(json.loads(request.content)["messages"][1]["content"][0]["text"])
+        assert json.loads(request.content)["max_tokens"] == 512
+        assert preview["可修复位置数"] == {"join_detached_stems": 1, "normalize_numbered_options": 1,
+                                         "join_detached_keys": 1}
+        events.append("inspect")
+        return model_response(json.dumps({"toolCalls": [{"name": name} for name in
+            ("join_detached_stems", "normalize_numbered_options", "join_detached_keys", "organize_questions")]}))
+
+    def extract(request):
+        events.append("extract")
+        text = json.loads(request.content)["messages"][1]["content"][0]["text"]
+        assert "1．选出正确选项？" in text and "A. 甲\nB. 乙\n答：B" in text and "答：\nA" not in text
+        safe = {**choice(1), "stem": "选出正确选项？"}
+        orphan = {**safe, "stem": "2．"}
+        return model_response(serialize([safe, orphan]))
+
+    job = upload_docx(tmp_path, ["一．选择题", "1", "选出正确选项？", "(1)甲 (2)乙", "答：(2)",
+                                 "2．二选一？", "A. 甲 B. 乙", "答：", "A"], extract, inspect=inspect)
+    assert job["status"] == "complete", job.get("error")
+    assert events == ["inspect", "extract"]
+    row, = job["result"]["questions"]
+    assert row["sourceSection"] == "选择题" and row["sourceLabel"] == "选择题 1"
+    assert "只有题号" in job["result"]["importWarnings"][0]
+
+
+def test_annotated_docx_tool_is_selected_by_ai_and_explicitly_negotiated(tmp_path):
+    paragraphs = ["一、选择题", "1. 选出正确项？", "(1)甲 (2)乙 (3)丙", "答：(1)、(3)",
+                  "2. 哪个是选项？", "A. 甲 B. 乙", "答：B", "二、简答题", "1. 简述理由。", "答：原文。"]
+    def inspect(request):
+        preview = json.loads(json.loads(request.content)["messages"][1]["content"][0]["text"])
+        assert "extract_annotated_bank" in preview["可用工具"]
+        return model_response('{"toolCalls":[{"name":"normalize_numbered_options"},{"name":"extract_annotated_bank"}]}')
+    def extract(_):
+        pytest.fail("Structured source does not need remote re-transcription")
+    job = upload_docx(tmp_path, paragraphs, extract, inspect=inspect, source_layout="annotated-docx")
+    assert job["status"] == "complete"
+    assert job["inspectionTools"] == ["normalize_numbered_options", "extract_annotated_bank"]
+    result = job["result"]
+    assert "questions" not in result and "答：AC" in result["text"]
+    assert result["sourceLayout"] == {"kind": "annotated-docx", "edits": [{
+        "before": ["(1)甲 (2)乙 (3)丙", "答：(1)、(3)"], "after": ["A. 甲", "B. 乙", "C. 丙", "答：AC"],
+    }]}
+
+
+def test_visual_or_table_numbers_and_ambiguous_keys_are_not_rewritten():
+    from modules.study.recall.bank_intake import SourceInspection, unusable_question, tool_plan
+    text = "三．简答题\n1\n〔DOCX 题图 F003〕\n2．计算\n进程\n2\n等待时间\n3\n4\n答：可见原图"
+    section = SourceInspection(text, allow_annotated=True)
+    assert not section.fast and not section.edits
+    assert unusable_question("1", []) and not unusable_question("1", ["real-image"])
+    assert not unusable_question("2+2=?", [])
+    with pytest.raises(ValueError):
+        tool_plan('{"toolCalls":[{"name":"extract_annotated_bank"}]}', section.tools)
+    with pytest.raises(ValueError):
+        tool_plan('{"toolCalls":[{"name":"arbitrary_file_write"}]}', section.tools)
+
+
+def test_inspection_can_move_verified_trailing_answer_keys_back_to_their_source_questions():
+    from modules.study.recall.bank_intake import SourceInspection
+    source = "一、选择题\n1. 哪两个？\nA. 甲 B. 乙 C. 丙\n2. 什么颜色？\nA. 青 B. 红 C. 蓝\n参考答案\n1. AC 2. B"
+    inspected = SourceInspection(source, allow_annotated=True)
+    assert "link_answer_table" in inspected.tools
+    text, edits = inspected.apply(["link_answer_table", "organize_questions"])
+    assert len(edits) == 3
+    assert text == "一、选择题\n1. 哪两个？\nA. 甲 B. 乙 C. 丙\n答：AC\n2. 什么颜色？\nA. 青 B. 红 C. 蓝\n答：B"
+    for unsafe in (source.replace("2. 什么颜色", "1. 什么颜色"), source.replace("2. B", "2. Z"),
+                   source.replace("2. B", "2. B\n图示参考"), source.replace("2. 什么颜色", "答：B\n2. 什么颜色")):
+        checked = SourceInspection(unsafe)
+        assert "link_answer_table" not in checked.tools
+        assert checked.apply([]) == (unsafe, [])
+
+
+def test_empty_rows_require_a_bound_prompt_figure_not_a_model_claim():
+    from modules.study.recall.bank_intake import unusable_question
+    from modules.study.recall.docx_import import bind_docx_figures, limit_docx_figure_claims
+    rows = [{"type": "short", "stem": "", "answer": "", "figureRefs": [ref]} for ref in ("F001", "F002", "F999")]
+    questions = normalize_batch(serialize(rows), allow_figures=True)["questions"]
+    source = "〔DOCX 题图 F001〕\n〔DOCX 参考图 F002〕"
+    limit_docx_figure_claims(questions, source)
+    bind_docx_figures(questions, source, {"F001": "real-prompt-image"}, {"F002": "explanation-image"})
+    kept = [q for q in questions if not unusable_question(q["stem"], q.get("figureAssetIds"))]
+    assert len(kept) == 1 and kept[0]["figureAssetIds"] == ["real-prompt-image"]
+    assert unusable_question("2．答：B", []) and unusable_question("（ ）", [])
+
+
+@pytest.mark.parametrize("bad_plan", ["[]", "null", '[{"name":"organize_questions"}]', "true"])
+def test_non_object_inspection_plan_can_be_repaired(bad_plan):
+    from modules.study.recall.bank_intake import tool_plan
+    with pytest.raises(ValueError, match="可用工具"):
+        tool_plan(bad_plan, {"organize_questions"})

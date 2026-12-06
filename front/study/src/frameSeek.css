@@ -130,6 +130,7 @@
 :root[data-frameseek-embedded] .assist-toggle input:checked + .assist-toggle__track i { background: var(--study-accent-ink); }
 
 :root[data-frameseek-embedded] .choice-grid button.selected { box-shadow: 0 0 0 3px var(--blue-wash); }
+:root[data-frameseek-embedded] .quiz-bar { top: var(--header-height); }
 :root[data-frameseek-embedded] :is(.quiz-bar, .quiz-nav) { background: color-mix(in srgb, var(--paper) 88%, transparent); }
 :root[data-frameseek-embedded] .answer-assist { background: var(--blue-wash); }
 :root[data-frameseek-embedded] .file-drop {

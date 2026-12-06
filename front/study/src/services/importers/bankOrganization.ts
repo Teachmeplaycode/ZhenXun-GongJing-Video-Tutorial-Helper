@@ -10,6 +10,7 @@ import { applyQuestionExplanation, explanationQuestionKey, normalizeQuestionText
 import { questionFigureFields, questionFigureIds } from '../questions/questionFigureFields'
 import { prepareQuestionFigureAssets } from './figureAssets'
 import { buildQuestionsFromImport } from './importedQuestions'
+import { finishDocumentInspection } from './inspectedQuestionBank'
 import { aiRequest, isRetryableOrganizationTransport, startAiImport, waitForAiImport } from './aiImporter'
 import { applyAnswerSuggestion, needsAnswerSuggestion, answerSuggestionInput, requestAnswerSuggestions } from './answerSuggestions'
 import { canGenerateQuestionExplanation, questionExplanationInput, requestQuestionExplanations } from './questionExplanation'
@@ -250,12 +251,14 @@ export function useBankOrganization(store: ReviewStore) {
     }
     try {
       if (!original) throw new Error('找不到已保存的源文件')
+      const file = new File([original.blob], set.sourceFile, { type: original.mimeType })
       let jobId = state.jobId
       if (!jobId) {
-        await update({ ...state, status: 'processing', stage: '正在提交已保存的题库' })
-        const file = new File([original.blob], set.sourceFile, { type: original.mimeType })
+        await update({ ...state, status: 'processing', stage: '正在提交原文件' })
         const job = await retryTransport(
-          () => startAiImport(file, 'questions', undefined, { requestId, signal: abort.signal }),
+          () => startAiImport(file, 'questions', undefined, {
+            requestId, signal: abort.signal, inspectWordLayout: set.inspectedDocument && /\.docx$/i.test(set.sourceFile),
+          }),
           abort.signal,
         )
         jobId = job.id
@@ -267,11 +270,24 @@ export function useBankOrganization(store: ReviewStore) {
         completedBatches: job.completedBatches, totalBatches: job.totalBatches,
       })
       const activeJobId = jobId
-      const result = await retryTransport(() => waitForAiImport(activeJobId, progress, abort.signal), abort.signal)
+      const response = await retryTransport(() => waitForAiImport(activeJobId, progress, abort.signal), abort.signal)
+      const result = set.inspectedDocument ? await finishDocumentInspection(response, file, abort.signal) : response
       if (!result.questions?.length) throw Object.assign(new Error('AI 未返回可核对的题目'), { terminal: true })
       const figures = await prepareQuestionFigureAssets(set, result, assets)
-      const warnings = result.importWarnings?.filter((notice) => /批未完整整理|缺少可用题目字段/.test(notice)) ?? []
+      const warnings = (result.importWarnings ?? []).filter((notice) => set.inspectedDocument || /批未完整整理|缺少可用题目字段/.test(notice))
       if (result.typeReview?.interrupted) warnings.push(`题型复核检查了 ${result.typeReview.reviewed}/${result.typeReview.total} 题后中断。`)
+      if (set.inspectedDocument) {
+        const saved = await updateOrganizingStudySet(id, requestId, (bank) => {
+          const suggestedCount = mergeResult(bank, result, figures.byId)
+          bank.importWarnings = result.importWarnings
+          bank.aiOrganization = {
+            requestId, jobId, status: 'complete', explanationsMerged: true, suggestedCount,
+            warning: warnings.join(' ') || undefined,
+          }
+        }, figures.assets)
+        if (saved) publish(saved)
+        return
+      }
       const preview = await getStoredStudySet(id)
       if (!preview || preview.aiOrganization?.requestId !== requestId) return
       mergeResult(preview, result, figures.byId)

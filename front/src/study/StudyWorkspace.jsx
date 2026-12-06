@@ -60,6 +60,18 @@ async function readVideo(url, signal, jobs, reportProgress) {
   return { id, title: job.video.title || '视频' }
 }
 
+async function inspectDocument(material, modelSource, signal) {
+  const response = await fetch(apiUrl('/api/study/documents/inspect'), {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ material, model_source: modelSource }), signal,
+  })
+  const result = await response.json().catch(() => null)
+  if (!response.ok || !['bank', 'material'].includes(result?.kind)) {
+    throw new Error(typeof result?.detail === 'string' ? result.detail : '未能检查文档，请重试。')
+  }
+  return result.kind
+}
+
 async function generateQuestions(body, signal) {
   const response = await fetch(apiUrl('/api/study/questions'), {
     method: 'POST',
@@ -182,6 +194,13 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
           setCount(preferences.count)
         }
         setSettings(null)
+      }
+      if (message.type === 'bank-status' && Array.isArray(message.banks)) {
+        setTurns((turns) => turns.map((turn) => {
+          if (!turn.documentId) return turn
+          const bank = message.banks.find((item) => item.setId === turn.documentId)
+          return bank ? { ...turn, documentStatus: bank.status, documentCount: bank.count } : turn
+        }))
       }
       if (message.type === 'material') {
         const incoming = message.material
@@ -331,7 +350,28 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
     void execute(async (signal) => {
       setTurns((items) => [...items, { id: turnId, message: message || (file ? '整理这份资料' : `出 ${questionCount} 道题`), label }])
       setProgress(file ? '正在读取资料' : links.length ? '正在解析视频' : '正在准备出题')
-      const read = file ? await callFrame('read-material', { file }, signal, 120_000) : null
+      const combine = Boolean(links.length || selectedVideos.length || wantsBank)
+      const read = file ? await callFrame('read-material', { file, combine }, signal, 120_000) : null
+      if (read?.inspectionText) {
+        setProgress('AI 正在检查文档内容')
+        const kind = await inspectDocument({ title: read.material.title, text: read.inspectionText }, modelSource, signal)
+        if (kind === 'bank') {
+          const documentId = `set_video_${turnId}`
+          setTurns((items) => items.map((turn) => turn.id === turnId ? { ...turn, documentId, documentStatus: 'queued' } : turn))
+          try {
+            await callFrame('intake-bank', { file, persistId: turnId }, signal, 120_000)
+          } catch (cause) {
+            setTurns((items) => items.map((turn) => turn.id === turnId ? { ...turn, documentId: null } : turn))
+            throw cause
+          }
+          setContext({ ...EMPTY_CONTEXT, material: read.material })
+          setFile(null)
+          setDraft('')
+          setSourceIds([])
+          setPracticeFrameOpen(true)
+          return
+        }
+      }
       const videoSources = selectedVideos.map((video) => ({
         id: video.id === conversationId ? sourceId || video.id : video.id,
         title: sourceLabel(video),
@@ -462,6 +502,18 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
               {turns.map((turn) => (
                 <article className="study-chat__turn" key={turn.id}>
                   <div className="study-chat__user"><p>{turn.message}</p>{turn.label ? <small>{turn.label}</small> : null}</div>
+                  {turn.documentId ? (
+                    <div className="study-chat__result">
+                      <Glyph name="burst" />
+                      <div>
+                        <strong>{turn.documentStatus === 'complete' ? `已整理 ${turn.documentCount} 道题` :
+                          turn.documentStatus === 'failed' ? '文档检查未完成' : '正在检查和修复题库'}</strong>
+                        <button type="button" className="btn btn--ghost" disabled={busy} onClick={() => openBank(turn.documentId)}>
+                          {turn.documentStatus === 'complete' ? '打开题库' : '查看处理进度'}
+                        </button>
+                      </div>
+                    </div>
+                  ) : null}
                   {turn.result ? (
                     <div className="study-chat__result">
                       <Glyph name="burst" />

@@ -2083,8 +2083,9 @@ progress::-moz-progress-bar { background: var(--blue); }
 }
 
 .quiz-card {
+  container-type: inline-size;
   overflow: visible;
-  padding: clamp(24px, 3.6vw, 44px);
+  padding: clamp(16px, 2.5vw, 32px);
   border-radius: 24px;
   box-shadow: var(--shadow-lg);
 }
@@ -2095,7 +2096,7 @@ progress::-moz-progress-bar { background: var(--blue); }
   align-items: center;
   justify-content: flex-start;
   gap: 8px;
-  margin-bottom: 18px;
+  margin-bottom: 12px;
   padding: 0;
   border: 0;
 }
@@ -2121,12 +2122,28 @@ progress::-moz-progress-bar { background: var(--blue); }
   letter-spacing: 0;
 }
 
+.quiz-card .question-stem-block { margin-bottom: 16px; }
+
 .quiz-card h2 {
-  margin-bottom: 28px;
-  font-size: clamp(1.3rem, 2vw, 1.75rem);
-  font-weight: 650;
-  line-height: 1.5;
-  letter-spacing: -0.01em;
+  margin: 0;
+  font-size: clamp(1.0625rem, 1rem + .35vw, 1.25rem);
+  font-weight: 600;
+  line-height: 1.6;
+  letter-spacing: 0;
+}
+
+@container (min-width: 40rem) {
+  .quiz-card .question-stem-block:has(> h2):has(.question-figure:only-child) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, .9fr);
+    align-items: center;
+    gap: 20px;
+  }
+
+  .quiz-card .question-stem-block:has(> h2) .question-figures:has(.question-figure:only-child) {
+    justify-content: end;
+    margin: 0;
+  }
 }
 
 .choice-grid {
@@ -2134,14 +2151,14 @@ progress::-moz-progress-bar { background: var(--blue); }
 }
 
 .choice-grid button {
-  min-height: 62px;
-  padding: 14px 16px;
+  min-height: 48px;
+  padding: 10px 14px;
   border: 1px solid var(--line-strong);
   border-radius: 16px;
   background: var(--panel-solid);
   color: var(--ink);
-  font-size: 15.5px;
-  line-height: 1.5;
+  font-size: .9375rem;
+  line-height: 1.6;
   transition: border-color 140ms ease, background 140ms ease, box-shadow 140ms ease;
 }
 
@@ -2735,8 +2752,21 @@ progress::-moz-progress-bar { background: var(--blue); }
 }
 
 .result-review {
-  padding: 22px 24px;
+  padding: clamp(16px, 2vw, 24px);
   border-radius: 20px;
+}
+
+.result-review .question-stem-block h3 {
+  margin-bottom: 10px;
+  font-size: 1.0625rem;
+  font-weight: 600;
+  line-height: 1.6;
+}
+
+.result-review :is(.answer-explanation, .compare-grid, .result-option) p {
+  max-width: 72ch;
+  font-size: .9375rem;
+  line-height: 1.7;
 }
 
 /* ---------- Dialog ---------- */

@@ -84,6 +84,26 @@ def setup(tmp_path, monkeypatch):
     return TestClient(api), model, job
 
 
+@pytest.mark.parametrize("kind", ["bank", "material"])
+def test_inspection_routes_original_content_without_generating_questions(setup, kind):
+    client, model, _ = setup
+    model.response = kind
+    request = {"material": {"title": "操作系统", "text": "一、简答题\n1.\n简述进程和线程的区别。"}}
+    result = client.post("/api/study/documents/inspect", json=request)
+    assert result.status_code == 200 and result.json() == {"kind": kind}
+    assert len(model.calls) == 1
+    assert json.loads(model.calls[0][0][1]["content"]) == request["material"]
+
+
+def test_inspection_rejects_ambiguous_model_output_and_public_access(setup, monkeypatch):
+    client, model, _ = setup
+    request = {"material": {"text": "第一章 调度"}}
+    assert client.post("/api/study/documents/inspect", json=request).status_code == 502
+    monkeypatch.setattr(router.visitors, "enabled", lambda: True)
+    assert client.post("/api/study/documents/inspect", json=request).status_code == 403
+    assert len(model.calls) == 1
+
+
 def test_video_and_material_produce_a_capped_native_learning_set(setup):
     client, model, _ = setup
     result = client.post("/api/study/questions", json={

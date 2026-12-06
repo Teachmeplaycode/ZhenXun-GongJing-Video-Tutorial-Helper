@@ -243,7 +243,7 @@ describe('review store recent study sets', () => {
     }
   })
 
-  it('retains locally parsed choices and queues a failed organization with a fresh request ID', async () => {
+  it('keeps the source out of practice until inspected and retries the same saved document', async () => {
     const store = useReviewStore()
     store.importMode = 'questions'
     store.aiImportEnabled = true
@@ -251,11 +251,11 @@ describe('review store recent study sets', () => {
     await store.importFiles([new File([text], '题库.txt')])
 
     const set = store.recentSets[0]
-    expect(set.questions).toEqual([
-      expect.objectContaining({ stem: '已有正确答案？', answer: 'B' }),
-      expect.objectContaining({ stem: '不匹配的答案？', answer: '', answerNeedsReview: true }),
-    ])
-    expect(store.enabledQuestions.map(({ stem }) => stem)).toEqual(['已有正确答案？'])
+    expect(set.inspectedDocument).toBe(true)
+    expect(set.questions).toEqual([])
+    expect(store.enabledQuestions).toHaveLength(0)
+    store.openPractice()
+    expect(store.slideIndex).toBe(1)
     const requestId = set.aiOrganization!.requestId
     set.aiOrganization = { status: 'failed', requestId, jobId: 'failed-job', error: '模拟上游失败' }
     vi.mocked(retryOrganizingStudySet).mockImplementationOnce(async (_setId, _failedRequestId, newRequestId) => ({

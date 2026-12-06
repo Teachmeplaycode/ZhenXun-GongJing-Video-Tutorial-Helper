@@ -30,7 +30,7 @@ export async function startAiImport(
   file: File,
   mode: ImportMode = 'questions',
   options?: MaterialOptions,
-  background?: { requestId: string; signal: AbortSignal },
+  background?: { requestId: string; signal: AbortSignal; inspectWordLayout?: boolean },
 ): Promise<AiImportJob> {
   if (file.size > 25 * 1024 * 1024) throw new Error('文件不能超过 25MB')
   const body = new FormData()
@@ -42,6 +42,7 @@ export async function startAiImport(
   }
   if (mode === 'material') body.append('search', String(options?.search ?? false))
   if (background) body.append('request_id', background.requestId)
+  if (background?.inspectWordLayout) body.append('source_layout', 'annotated-docx')
   const job = await aiRequest<AiImportJob>('/imports', { method: 'POST', body, signal: background?.signal })
   if (!background) writeLocal(PENDING_IMPORT_KEY, job.id)
   return job

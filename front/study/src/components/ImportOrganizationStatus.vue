@@ -3,14 +3,14 @@ import { computed } from 'vue'
 import { Loader2 } from 'lucide-vue-next'
 import type { StudySetAiOrganization } from '../types'
 
-const props = defineProps<{ organization: StudySetAiOrganization }>()
+const props = defineProps<{ organization: StudySetAiOrganization; inspectedDocument?: boolean }>()
 const emit = defineEmits<{ retry: [] }>()
 
 const pending = computed(() => props.organization.status === 'queued' || props.organization.status === 'processing')
 const failed = computed(() => props.organization.status === 'failed')
 const message = computed(() => {
-  if (pending.value) return '题库已保存，AI 正在后台整理'
-  if (failed.value) return 'AI 整理未完成，题库已保留'
+  if (pending.value) return props.inspectedDocument ? '原文件已保存，AI 正在检查文档' : '题库已保存，AI 正在后台整理'
+  if (failed.value) return props.inspectedDocument ? '文档检查未完成，原文件已保留' : 'AI 整理未完成，题库已保留'
   const count = props.organization.suggestedCount
   return count ? `AI 整理完成，已给出 ${count} 条建议` : 'AI 整理完成'
 })

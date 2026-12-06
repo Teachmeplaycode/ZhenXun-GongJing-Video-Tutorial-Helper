@@ -182,7 +182,7 @@ async function submitEdit() {
           </div>
 
           <div class="library-bank__details small">
-            <span>{{ set.questions.length }} 道题<template v-if="enabled !== set.questions.length"> · {{ enabled }} 道可练</template></span>
+            <span v-if="!set.inspectedDocument || set.aiOrganization?.status === 'complete'">{{ set.questions.length }} 道题<template v-if="enabled !== set.questions.length"> · {{ enabled }} 道可练</template></span>
             <span v-if="set.knowledge?.length">{{ set.knowledge.length }} 个知识点</span>
             <time class="muted" :datetime="new Date(set.updatedAt).toISOString()">更新于 {{ dateFormatter.format(set.updatedAt) }}</time>
           </div>
@@ -192,10 +192,10 @@ async function submitEdit() {
           </div>
 
           <ImportNotices :warnings="set.importWarnings" />
-          <ImportOrganizationStatus v-if="set.aiOrganization" :organization="set.aiOrganization" @retry="store.retryAiOrganization(set.id)" />
+          <ImportOrganizationStatus v-if="set.aiOrganization" :organization="set.aiOrganization" :inspected-document="set.inspectedDocument" @retry="store.retryAiOrganization(set.id)" />
 
           <div class="library-bank__actions">
-            <button v-if="set.questions.length || set.ocr?.pages.length || set.aiOrganization" type="button" class="btn-ghost" :disabled="locked" @click="openBank(set, 'preview')">查看题目</button>
+            <button v-if="set.questions.length || set.ocr?.pages.length || set.aiOrganization" type="button" class="btn-ghost" :disabled="locked" @click="openBank(set, 'preview')">{{ set.inspectedDocument && set.aiOrganization?.status !== 'complete' ? '查看进度' : '查看题目' }}</button>
             <button v-if="set.knowledge?.length && (requestPractice || (!set.questions.length && !set.ocr?.pages.length))" type="button" class="btn-ghost" :disabled="locked" @click="openBank(set, 'graph')">
               <Network v-if="requestPractice" :size="15" aria-hidden="true" /> {{ requestPractice ? '知识图谱' : '打开图谱' }}
             </button>

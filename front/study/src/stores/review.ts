@@ -44,7 +44,7 @@ import {
   saveSnapshot,
 } from '../services/db/indexedDb'
 import { applyLanguageReview, canSelfAssessResult, gradeQuestion, gradeQuiz, isManualAssessment, isScoreIncluded, summarizeScore, usesRuleBasedScore } from '../services/grading/grader'
-import { normalizeAnswer } from '../services/grading/normalize'
+import { canonicalChoiceKey, validateIntakeQuestion } from '../services/importers/intakeQuestion'
 import { PRACTICE_QUESTION_TYPES } from '../types'
 import { defaultCodeLanguage, runCode } from '../services/judge/codeJudge'
 import { rescanPageWithBrowserOcr } from '../services/importers/browserOcr'
@@ -56,12 +56,11 @@ import { restoreStoredDocxFigures } from '../services/importers/restoreStoredDoc
 import { restoreStoredDocxQuestions } from '../services/importers/restoreStoredDocxQuestions'
 import { applyDocxChoiceSnapshot, applyDocxFigureSnapshot, applyDocxSectionSnapshot } from '../services/db/organizationSnapshot'
 import { createManualVisualQuestion } from '../services/questions/manualVisualQuestion'
-import { canConfirmQuestionAnswer, canConfirmSuggestedAnswer, hasCompleteChoiceOptions, isPracticeQuestion, needsReadingPassage } from '../services/questions/questionTypes'
+import { canConfirmQuestionAnswer, canConfirmSuggestedAnswer, isPracticeQuestion, needsReadingPassage } from '../services/questions/questionTypes'
 import { isChoiceQuestion } from '../services/questions/visualQuestion'
 import { restoreLegacyWriting } from '../services/questions/legacyWriting'
 import { buildQuizSession } from '../services/quiz/session'
 import { aiRequest, getAiSettings, PENDING_IMPORT_KEY, startAiImport, startKnowledgeImport, waitForAiImport } from '../services/importers/aiImporter'
-import { canSuggestAnswer } from '../services/importers/answerSuggestions'
 import { fetchAssistStatus, hintPenalty, writeAssistSettings, type AssistSettings } from '../services/assist/answerAssist'
 import { scheduleRecall } from '../services/knowledge/recall'
 import { ratingsFromRound } from '../services/knowledge/roundMemory'
@@ -88,37 +87,6 @@ let ocrPollTimer: ReturnType<typeof setTimeout> | null = null
 let ocrPollGeneration = 0
 let fileImportController: AbortController | null = null
 const retryingOrganizations = new Set<string>()
-
-function canonicalChoiceKey(answer: string): string {
-  return [...new Set(normalizeAnswer(answer).toUpperCase())].join('')
-}
-
-function validateIntakeQuestion(question: ParsedQuestion) {
-  const partialLanguageOptions = ['reading', 'passage_cloze'].includes(question.type) && question.options.length === 1
-  if (!isChoiceQuestion(question) && !partialLanguageOptions) {
-    if (canSuggestAnswer(question)) {
-      question.answerSource = 'missing'
-      question.answerNeedsReview = true
-    }
-    return
-  }
-  const completeOptions = hasCompleteChoiceOptions(question.options)
-  if (completeOptions && canConfirmQuestionAnswer(question)) {
-    question.answer = canonicalChoiceKey(question.answer)
-    return
-  }
-
-  const originalAnswer = question.answer.trim()
-  const detail = originalAnswer ? `本地读到的答案为「${originalAnswer.slice(0, 60)}」。` : ''
-  const warning = !completeOptions
-    ? `选择项不完整或重复：${detail}请对照原文核对。`
-    : `答案与选项不匹配：${detail || '未读到标准答案。'}请对照原文核对。`
-  question.answer = ''
-  question.answerSource = 'missing'
-  question.answerNeedsReview = true
-  if (!completeOptions) question.optionNeedsReview = true
-  question.warnings = [warning, ...question.warnings]
-}
 
 export const useReviewStore = defineStore('review', {
   state: createReviewState,
@@ -211,6 +179,10 @@ export const useReviewStore = defineStore('review', {
         this.unlockTo(3)
         return
       }
+      if (this.currentSet.inspectedDocument && this.currentSet.aiOrganization?.status !== 'complete') {
+        this.goTo(1)
+        return
+      }
       const { origin, questions } = this.currentSet
       if (!this.enabledQuestions.length && questions.some((question) =>
         !question.ignored && (question.answerNeedsReview || question.optionNeedsReview || needsReadingPassage(question, origin)))) {
@@ -300,7 +272,7 @@ export const useReviewStore = defineStore('review', {
             if (file.size > 25 * 1024 * 1024) throw new Error('文件不能超过 25MB')
             let set: StudySet
             if (settings.mode === 'questions' && settings.useAi) {
-              set = await this.intakeQuestionBank(file, settings.textOcr, signal)
+              set = await this.intakeQuestionBank(file, signal)
             } else if (settings.useAi) {
               if (!item.jobId) {
                 this.aiJob = await startAiImport(file, settings.mode, settings.mode === 'material' ? settings.material : undefined)
@@ -360,24 +332,15 @@ export const useReviewStore = defineStore('review', {
       }
     },
 
-    async intakeQuestionBank(file: File, textOcrEnabled: boolean, signal: AbortSignal) {
-      let imported: ImportedText = {
+    async intakeQuestionBank(file: File, signal?: AbortSignal, persistId?: string) {
+      signal?.throwIfAborted()
+      if (file.size > 25 * 1024 * 1024) throw new Error('文件不能超过 25MB')
+      return this.persistImportedFile({
         title: file.name.replace(/\.[^.]+$/, '') || file.name,
         sourceFile: file.name,
         text: '',
-      }
-      // Initial intake uses browser parsing only. PDF and other OCR-based formats
-      // go straight into the bank for independent background organization.
-      if (/\.(?:docx|txt|md|markdown)$/i.test(file.name)) {
-        try {
-          imported = await importStudyFile(file, { textOcrEnabled }, signal)
-        } catch {
-          signal.throwIfAborted()
-          imported.importWarnings = ['本地读取失败，原文件已保留，等待 AI 整理。']
-        }
-      }
-      signal.throwIfAborted()
-      return this.persistImportedFile(imported, undefined, { file, organize: true })
+        questions: [],
+      }, persistId, { file, organize: true })
     },
 
     async retryAiOrganization(setId: string) {
@@ -479,7 +442,7 @@ export const useReviewStore = defineStore('review', {
         ...(isDocx && figureAssets.length ? { docxFigureRecovery: { addedQuestionIds: [] } } : {}),
         ...(isDocx && questions.some((question) => question.sourceSection) ? { docxSectionsRecovered: true, docxChoicesRecovered: true } : {}),
         ...(source?.aiReviewDisabled ? { aiReviewDisabled: true } : {}),
-        ...(source?.organize ? { aiOrganization: { status: 'queued' as const, requestId: crypto.randomUUID() } } : {}),
+        ...(source?.organize ? { inspectedDocument: true as const, aiOrganization: { status: 'queued' as const, requestId: crypto.randomUUID() } } : {}),
         questions,
         knowledge,
         origin: knowledge ? 'material' : 'questions',
@@ -545,7 +508,7 @@ export const useReviewStore = defineStore('review', {
       this.quizConfig.count = Math.min(20, Math.max(1, studySet.questions.length))
       this.unlockTo(1)
       if (repaired) await saveStudySet(activeSet)
-      if (studySet.sourceAssetId && !studySet.docxFigureRecovery && /\.docx$/i.test(studySet.sourceFile) &&
+      if (!studySet.inspectedDocument && studySet.sourceAssetId && !studySet.docxFigureRecovery && /\.docx$/i.test(studySet.sourceFile) &&
         (studySet.unassignedFigureAssetIds?.length || studySet.questions.some((question) => questionFigureIds(question).length))) {
         const saved = await restoreStoredDocxFigures(studySet).catch(() => undefined)
         if (saved) {
@@ -557,7 +520,7 @@ export const useReviewStore = defineStore('review', {
         }
       }
       if (this.currentSet !== activeSet) return
-      if (activeSet.sourceAssetId && /\.docx$/i.test(activeSet.sourceFile) &&
+      if (!activeSet.inspectedDocument && activeSet.sourceAssetId && /\.docx$/i.test(activeSet.sourceFile) &&
         (!activeSet.docxSectionsRecovered || !activeSet.docxChoicesRecovered)) {
         const saved = await restoreStoredDocxQuestions(activeSet).catch(() => undefined)
         if (saved) {

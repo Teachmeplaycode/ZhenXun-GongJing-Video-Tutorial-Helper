@@ -103,6 +103,9 @@ def test_docx_import_binds_original_images_in_order_and_keeps_uncertain_claims_u
 
     def upstream(request):
         assert request.url.host == "model.test"
+        if json.loads(request.content)["messages"][0]["content"].startswith("你负责在切题之前"):
+            return httpx.Response(200, json={"choices": [{"message": {
+                "content": '{"toolCalls":[{"name":"organize_questions"}]}'}}]})
         content = json.loads(request.content)["messages"][1]["content"]
         assert all(part["type"] == "text" for part in content)
         assert "〔DOCX 题图 F001〕" in content[0]["text"]

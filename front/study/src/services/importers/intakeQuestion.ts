@@ -1,0 +1,36 @@
+import type { ParsedQuestion } from '../../types'
+import { normalizeAnswer } from '../grading/normalize'
+import { canConfirmQuestionAnswer, hasCompleteChoiceOptions } from '../questions/questionTypes'
+import { isChoiceQuestion } from '../questions/visualQuestion'
+import { canSuggestAnswer } from './answerSuggestions'
+
+export function canonicalChoiceKey(answer: string): string {
+  return [...new Set(normalizeAnswer(answer).toUpperCase())].join('')
+}
+
+export function validateIntakeQuestion(question: ParsedQuestion) {
+  const partialLanguageOptions = ['reading', 'passage_cloze'].includes(question.type) && question.options.length === 1
+  if (!isChoiceQuestion(question) && !partialLanguageOptions) {
+    if (canSuggestAnswer(question)) {
+      question.answerSource = 'missing'
+      question.answerNeedsReview = true
+    }
+    return
+  }
+  const completeOptions = hasCompleteChoiceOptions(question.options)
+  if (completeOptions && canConfirmQuestionAnswer(question)) {
+    question.answer = canonicalChoiceKey(question.answer)
+    return
+  }
+
+  const originalAnswer = question.answer.trim()
+  const detail = originalAnswer ? `本地读到的答案为「${originalAnswer.slice(0, 60)}」。` : ''
+  const warning = !completeOptions
+    ? `选择项不完整或重复：${detail}请对照原文核对。`
+    : `答案与选项不匹配：${detail || '未读到标准答案。'}请对照原文核对。`
+  question.answer = ''
+  question.answerSource = 'missing'
+  question.answerNeedsReview = true
+  if (!completeOptions) question.optionNeedsReview = true
+  question.warnings = [warning, ...question.warnings]
+}

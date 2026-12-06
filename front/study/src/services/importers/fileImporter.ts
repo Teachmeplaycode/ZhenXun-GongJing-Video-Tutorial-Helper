@@ -2,6 +2,7 @@ import { recallApiUrl } from '../recallApi'
 import type { ImportedOcr, ImportedText, ImportOptions, OcrLine, OcrPage } from '../../types'
 import { bindDocxFigures, extractDocxFigures } from './docxFigures'
 import { buildQuestionsFromImport } from './importedQuestions'
+import { applyDocumentTextEdits } from './documentTextEdits'
 
 const TEXT_EXTENSIONS = new Set(['md', 'markdown', 'txt'])
 const IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'webp', 'bmp', 'tif', 'tiff'])
@@ -23,7 +24,10 @@ export async function importStudyFile(file: File, options: ImportOptions = { tex
     const { default: mammoth } = await import('mammoth')
     const arrayBuffer = await file.arrayBuffer()
     const result = await mammoth.extractRawText({ arrayBuffer })
-    const text = normalizeText(result.value)
+    const original = normalizeText(result.value)
+    const { text, unmatched } = options.documentEdits?.length
+      ? applyDocumentTextEdits(original, options.documentEdits)
+      : { text: original, unmatched: 0 }
 
     const imported: ImportedText = {
       title: withoutExtension(file.name),
@@ -31,6 +35,7 @@ export async function importStudyFile(file: File, options: ImportOptions = { tex
       text,
       ocr: options.textOcrEnabled ? createSyntheticTextOcr(text) : undefined,
     }
+    if (options.textOnly) return imported
     try {
       const { html, figureAssets, unreadable } = await extractDocxFigures(arrayBuffer, signal)
       const importWarnings = unreadable ? [`${unreadable} 张 Word 内嵌图片无法读取或超过导入容量。`] : []
@@ -45,6 +50,9 @@ export async function importStudyFile(file: File, options: ImportOptions = { tex
     } catch {
       signal?.throwIfAborted()
       imported.importWarnings = ['未能提取 Word 内嵌图片，已保留可读取的文字。']
+    }
+    if (unmatched) {
+      imported.importWarnings = [...(imported.importWarnings ?? []), `${unmatched} 处修复无法唯一定位，已保留对应原文。`]
     }
     return imported
   }

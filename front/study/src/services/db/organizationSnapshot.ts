@@ -9,6 +9,7 @@ export function applyOrganizationSnapshot(current: StudySet, stored: StudySet) {
     current.questions = stored.questions
     current.unassignedFigureAssetIds = stored.unassignedFigureAssetIds
     current.typeReview = stored.typeReview
+    current.importWarnings = stored.importWarnings
     return
   }
   const byId = new Map(stored.questions.map((question) => [question.id, question]))

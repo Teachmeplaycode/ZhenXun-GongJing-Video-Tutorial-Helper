@@ -141,6 +141,7 @@ export type StudySet = {
   docxChoicesRecovered?: boolean
   aiReviewDisabled?: boolean
   aiSupplemented?: boolean
+  inspectedDocument?: true
   aiOrganization?: StudySetAiOrganization
   questions: ParsedQuestion[]
   knowledge?: KnowledgePoint[]
@@ -284,7 +285,10 @@ export type QuestionReviewStat = {
   updatedAt: number
 }
 
+export type DocumentTextEdit = { before: string[]; after: string[] }
+
 export type ImportedText = {
+  sourceLayout?: { kind: 'annotated-docx'; edits?: DocumentTextEdit[] }
   title: string
   sourceFile: string
   text: string
@@ -329,7 +333,9 @@ export type ImportedOcr = {
 }
 
 export type ImportOptions = {
+  documentEdits?: DocumentTextEdit[]
   textOcrEnabled: boolean
+  textOnly?: boolean
 }
 
 export type AiProvider = 'deepseek' | 'openai'

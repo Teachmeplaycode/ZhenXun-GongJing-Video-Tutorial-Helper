@@ -32,7 +32,7 @@ const batchHandled = computed(() => batchCompleted.value + batchFailed.value + b
 const showBatch = computed(() => batch.value.length > 1 || batchFailed.value > 0 || batchCancelled.value > 0
   || batch.value.some((item) => item.importWarnings?.length))
 const batchStatus = {
-  queued: '排队中', processing: '处理中', complete: '已入库', failed: '导入失败', cancelled: '已取消',
+  queued: '排队中', processing: '处理中', complete: '已保存', failed: '导入失败', cancelled: '已取消',
 }
 
 const stages = computed(() => {
@@ -70,6 +70,9 @@ function summaryLine(set: StudySet) {
   const summary = store.setSummaries[set.id]
   const parts = []
   if (set.knowledge?.length) parts.push(`${set.knowledge.length} 个知识点`)
+  if (set.inspectedDocument && set.aiOrganization?.status !== 'complete') {
+    return set.aiOrganization?.status === 'failed' ? '文档检查未完成' : '正在检查文档'
+  }
   parts.push(`${set.questions.length} 题`)
   if (summary?.due) parts.push(`${summary.due} 个待复习`)
   if (summary?.mistakes) parts.push(`${summary.mistakes} 道错题`)
@@ -124,7 +127,7 @@ onMounted(() => {
           <div class="import-batch__heading">
             <div role="status" aria-live="polite">
               <h2>{{ store.importing ? '正在导入文件' : '文件导入结果' }}</h2>
-              <p class="muted small">{{ batchHandled }} / {{ batch.length }} 个已处理 · {{ batchCompleted }} 个已入库<template v-if="batchFailed"> · {{ batchFailed }} 个失败</template><template v-if="batchCancelled"> · {{ batchCancelled }} 个取消</template></p>
+              <p class="muted small">{{ batchHandled }} / {{ batch.length }} 个已处理 · {{ batchCompleted }} 个已保存<template v-if="batchFailed"> · {{ batchFailed }} 个失败</template><template v-if="batchCancelled"> · {{ batchCancelled }} 个取消</template></p>
             </div>
             <button v-if="store.importing" type="button" class="btn-ghost" :disabled="store.importCancelRequested" @click="store.cancelFileImports()"><X :size="15" /> {{ store.importCancelRequested ? '正在取消…' : '取消导入' }}</button>
           </div>
