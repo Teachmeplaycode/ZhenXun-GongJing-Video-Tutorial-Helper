@@ -1,5 +1,5 @@
 import type { ImportedText, ParsedQuestion } from '../../types'
-import { annotatedAnswerMarker } from '../parser/annotatedQuestions'
+import { annotatedAnswerMarker, annotatedQuestionSection } from '../parser/annotatedQuestions'
 import { applyQuestionExplanation, normalizeQuestionText } from '../questions/questionExplanation'
 import { questionFigureIds } from '../questions/questionFigureFields'
 import { canConfirmQuestionAnswer } from '../questions/questionTypes'
@@ -8,9 +8,18 @@ import { buildQuestionsFromImport } from './importedQuestions'
 import { validateIntakeQuestion } from './intakeQuestion'
 
 const numberedLine = /^\s*(?:第\s*\d+\s*题|\d+\s*[.．、)）：:])/
-const barePrompt = /^(?:第\s*)?\d+\s*(?:题)?\s*[.、):]?\s*$/
-const picturePlaceholder = /^(?:第\s*\d+\s*题\s*)?[（(]?(?:题目|题干)?(?:请)?[见看](?:原图|下图|题图|图)[)）]?[。.]?$/
+const questionNumber = /^(?:第\s*[\d零〇一二三四五六七八九十百千两]+\s*题\s*[.、:)]?|\([\d零〇一二三四五六七八九十百千两]+\)|[\d零〇一二三四五六七八九十百千两]+\s*(?:[.](?!\d)|[、):]|$))\s*/
+const punctuationOnly = /^[\s、。,.():;?!—-]*$/
+const picturePlaceholder = /^\(?\s*(?:题目文字待核对|题干缺失|如图所示|(?:题目|题干)?(?:请)?[见看](?:原图|下图|题图|图)(?:\s*F?\d+)?(?:\s*\/\s*见题图\s*F?\d+)*)\s*\)?[。.]?$/i
+const answerHeading = /^(?:(?:参考|标准)?答案(?:与解析|及解析|解析|部分|汇总|表)?|参考解析|answer key)(?:\s*\([^)]*\))?\s*:?$/i
 const keyOf = (question: ParsedQuestion) => normalizeQuestionText(question.stem).replace(/\s+/g, '')
+
+function hasNoQuestionText(stem: string) {
+  const body = normalizeQuestionText(stem).replace(questionNumber, '')
+  return punctuationOnly.test(body) || picturePlaceholder.test(body) ||
+    Boolean(annotatedQuestionSection(body)) || answerHeading.test(body) ||
+    /^(?:参考答案|标准答案|答案|回答|答|answer)\s*[:;]/i.test(body)
+}
 
 function completeSourceRow(question: ParsedQuestion) {
   if (!question.sourceSection || !numberedLine.test(question.raw.normalize('NFKC'))) return false
@@ -51,7 +60,7 @@ export function reconcileInspectedWord(result: ImportedText, source: ImportedTex
   const sourceByStem = indexUnique(sourceRows)
   const modelByStem = indexUnique(modelRows)
   const omitted = [...sourceByStem].filter(([key, row]) =>
-    row && !modelByStem.has(key) && !barePrompt.test(key) && !picturePlaceholder.test(key))
+    row && !modelByStem.has(key) && !hasNoQuestionText(row.stem))
   const covered = new Set<string>()
   const matched = new Map<string, ParsedQuestion>()
   const ordered = modelRows.map((question) => {
@@ -79,7 +88,7 @@ export function reconcileInspectedWord(result: ImportedText, source: ImportedTex
       const key = keyOf(original)
       const kept = matched.get(key)
       if (kept) return [kept]
-      const imageOnly = original.figureAssetIds?.length && picturePlaceholder.test(original.stem.normalize('NFKC'))
+      const imageOnly = original.figureAssetIds?.length && hasNoQuestionText(original.stem)
       if (sourceByStem.get(key) !== original || (!completeSourceRow(original) && !imageOnly) ||
         covered.has(key)) return []
       return [original]
@@ -114,11 +123,10 @@ export async function finishDocumentInspection(result: ImportedText, original: F
   signal.throwIfAborted()
   const available = new Set(checked.figureAssets?.map((asset) => asset.id))
   const questions = (checked.questions ?? []).flatMap((question) => {
-    const stem = question.stem.normalize('NFKC').trim()
     const row = { ...question, warnings: [...question.warnings] }
-    if (!stem || barePrompt.test(stem) || picturePlaceholder.test(stem)) {
+    if (hasNoQuestionText(question.stem)) {
       if (!question.figureAssetIds?.some((id) => available.has(id))) return []
-      if (!stem || barePrompt.test(stem)) row.stem = '题目见原图'
+      row.stem = '题目见原图'
     }
     if (!row.answerNeedsReview && !row.optionNeedsReview) validateIntakeQuestion(row)
     return [row]

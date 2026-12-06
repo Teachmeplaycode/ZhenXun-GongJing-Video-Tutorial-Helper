@@ -425,14 +425,15 @@ def test_inspection_can_move_verified_trailing_answer_keys_back_to_their_source_
     source = "一、选择题\n1. 哪两个？\nA. 甲 B. 乙 C. 丙\n2. 什么颜色？\nA. 青 B. 红 C. 蓝\n参考答案\n1. AC 2. B"
     inspected = SourceInspection(source, allow_annotated=True)
     assert "link_answer_table" in inspected.tools
-    text, edits = inspected.apply(["link_answer_table", "organize_questions"])
+    text, edits, applied = inspected.apply(["link_answer_table", "organize_questions"])
+    assert applied == ["link_answer_table"]
     assert len(edits) == 3
     assert text == "一、选择题\n1. 哪两个？\nA. 甲 B. 乙 C. 丙\n答：AC\n2. 什么颜色？\nA. 青 B. 红 C. 蓝\n答：B"
     for unsafe in (source.replace("2. 什么颜色", "1. 什么颜色"), source.replace("2. B", "2. Z"),
                    source.replace("2. B", "2. B\n图示参考"), source.replace("2. 什么颜色", "答：B\n2. 什么颜色")):
         checked = SourceInspection(unsafe)
         assert "link_answer_table" not in checked.tools
-        assert checked.apply([]) == (unsafe, [])
+        assert checked.apply([]) == (unsafe, [], [])
 
 
 def test_empty_rows_require_a_bound_prompt_figure_not_a_model_claim():
@@ -453,3 +454,22 @@ def test_non_object_inspection_plan_can_be_repaired(bad_plan):
     from modules.study.recall.bank_intake import tool_plan
     with pytest.raises(ValueError, match="可用工具"):
         tool_plan(bad_plan, {"organize_questions"})
+
+
+def test_native_layout_includes_exact_key_repairs_even_when_planner_omits_them(tmp_path):
+    source = ["一．选择题", "1. 选出两项。", "(1)甲 (2)乙 (3)丙", "答：(1)、(3)",
+              "2. 应选择哪一项？", "A. 甲 B. 乙", "答：", "B"]
+    selected = ["normalize_numbered_options", "extract_annotated_bank"]
+    def inspect(_):
+        return model_response(json.dumps({"toolCalls": [{"name": name} for name in selected]}))
+    job = upload_docx(tmp_path, source, lambda _: pytest.fail("unexpected extra model call"),
+                      inspect=inspect, source_layout="annotated-docx")
+    assert job["status"] == "complete", job["error"]
+    assert job["requestedInspectionTools"] == selected
+    assert job["inspectionTools"] == ["normalize_numbered_options", "join_detached_keys", "extract_annotated_bank"]
+    assert "答：AC" in job["result"]["text"] and "答：B" in job["result"]["text"]
+    assert len(job["result"]["sourceLayout"]["edits"]) == 2
+
+    from modules.study.recall.bank_intake import SourceInspection
+    original = "\n".join(source)
+    assert SourceInspection(original).apply(["organize_questions"]) == (original, [], [])

@@ -55,4 +55,23 @@ describe('document inspection', () => {
     expect(result.questions?.map(({ stem }) => stem)).toEqual(['题目见原图', '计算 2 + 3。'])
     expect(result.questions?.[0].figureAssetIds).toEqual(['fig'])
   })
+
+  it('drops numbered placeholders, dangling figure IDs, empty punctuation and answer headings without hiding real prompts', async () => {
+    const placeholders = ['题目文字待核对', '第十二题（如图所示）。', '3. 见题图 F2', '题干缺失',
+      '（十一）', '三、', '第六题：', '（。）？！', '4. 参考答案与解析', '二、选择题', '答案：B']
+    const prompts = ['如图所示，线程何时进入就绪态？', '3.14 与 π 相差多少？', '解析函数 f(x) 的导数是什么？']
+    const input = document([...placeholders.map((stem) => question(stem, { figureAssetIds: ['missing'] })),
+      ...prompts.map((stem) => question(stem))])
+    const result = await finishDocumentInspection(input, new File([], 'ok.txt'), new AbortController().signal)
+    expect(result.questions?.map(({ stem }) => stem)).toEqual(prompts)
+  })
+
+  it('keeps a figure-only prompt together with its actual image', async () => {
+    const picture = { id: 'F2', mimeType: 'image/png', width: 1, height: 1, dataUrl: 'data:image/png;base64,AA==' }
+    const input = { ...document([question('如图所示', { explanationFigureAssetIds: ['F2'] }),
+      question('见题图 F2', { figureAssetIds: ['F2'] })]), figureAssets: [picture] }
+    const result = await finishDocumentInspection(input, new File([], 'ok.txt'), new AbortController().signal)
+    expect(result.questions).toMatchObject([{ stem: '题目见原图', figureAssetIds: ['F2'] }])
+    expect(result.figureAssets).toEqual([picture])
+  })
 })

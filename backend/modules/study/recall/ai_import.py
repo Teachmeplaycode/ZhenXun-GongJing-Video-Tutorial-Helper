@@ -343,7 +343,8 @@ class AiImportService:
                     plan = await self.inspect_bank(job, client, settings, [
                         {"type": "text", "text": json.dumps(inspection.preview(), ensure_ascii=False)},
                     ], inspection.tools)
-                    text, edits = inspection.apply(plan)
+                    text, edits, applied = inspection.apply(plan)
+                    job["inspectionTools"] = [*applied, bank_intake.EXTRACT if bank_intake.EXTRACT in plan else bank_intake.ORGANIZE]
                     if bank_intake.EXTRACT in plan:
                         # The opted-in client holds the original Word file and binds its embedded images.
                         result = {"title": Path(filename).stem, "sourceFile": filename,
@@ -387,6 +388,7 @@ class AiImportService:
                     await self.inspect_bank(job, client, settings, [
                         *parts, {"type": "text", "text": "当前是原始版面，可用工具为 organize_questions。"},
                     ], {bank_intake.ORGANIZE})
+                    job["inspectionTools"] = [bank_intake.ORGANIZE]
                     questions = []
                     for index in range(100):
                         job.update(stage=f"整理第 {index + 1} 批题目，已识别 {len(questions)} 题")
@@ -480,7 +482,7 @@ class AiImportService:
         plan = await self.chat(client, {**settings, "reasoningEffort": "none"}, bank_intake.INSPECT_PROMPT,
                                parts, "检查原文后调用合适的工具。",
                                lambda raw: bank_intake.tool_plan(raw, tools), output_limit=512)
-        job.update(stage="正在依据原文修复题目结构", inspectionTools=plan)
+        job.update(stage="正在依据原文修复题目结构", requestedInspectionTools=plan)
         self.put_job(job)
         return plan
 
