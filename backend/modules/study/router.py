@@ -22,15 +22,11 @@ from modules.llm import ChatClient, LLMError, OllamaClient, Usage
 from . import question_agent
 from .evidence import (MAX_SOURCES, MAX_STUDY_IMAGE_BYTES, MAX_VIDEO_IMAGES, Evidence, VideoFrame, conversation_evidence,
                        material_evidence, read_frame_image, safe_url)
+from .question_types import (CHOICE_VARIANTS, QUESTION_TYPES, RecallQuestionType, RequestedQuestionType, choice_variant,
+                             matches_allowed_types, normalize_programming, resolve_question_type,
+                             variant_prompt_instructions)
 
-RecallQuestionType = Literal[
-    "choice", "true_false", "blank", "short", "calculation", "proof", "drawing",
-    "reading", "passage_cloze", "vocabulary", "translation", "writing",
-]
-RequestedQuestionType = Literal[RecallQuestionType, "single_choice", "multiple_choice"]
-QUESTION_TYPES = set(get_args(RecallQuestionType))
 CHOICE_TYPES = {"choice", "reading"}
-CHOICE_VARIANTS = {"single_choice", "multiple_choice"}
 WEB_RESULT_LIMIT = 6
 WEB_SEARCH_TIMEOUT = 25
 MAX_QUESTION_FRAMES = 2
@@ -49,9 +45,9 @@ SYSTEM = """你是一个学习出题助手。用户消息中有出题要求和�
 只返回 JSON 对象，结构如下：
 {"knowledge":[{"id":"k1","title":"知识点","chapter":"章节","summary":"背诵内容","keyPoints":["要点"],"terms":["原样出现在摘要或要点中的词"],"importance":2,"prerequisites":[],"related":[]}],
 "questions":[{"type":"choice","stem":"题面","options":[{"label":"A","text":"选项甲"},{"label":"B","text":"选项乙"}],"answer":"A","explanation":"解析","knowledgeIds":["k1"],"evidenceId":"E1","questionFigureEvidenceIds":[],"explanationFigureEvidenceIds":[]}]}
-题型使用 choice, true_false, blank, short, calculation, proof, drawing, reading, passage_cloze, vocabulary, translation, writing。choice 和 reading 的 options 至少两个，答案为选项字母（多选连续写）；reading 和 passage_cloze 要有自足的 passage。判断题答案为 √ 或 ×。填空题用 ______ 表示空位，blankAnswers 使用形如 [["答案","同义表达"]] 的分空二维数组。写作和翻译题要说明作答语言。每题知识点编号只能引用本次 knowledge，evidenceId 必须使用提供的来源编号。知识点关联使用本次知识点的编号。
+题型使用 choice, true_false, blank, short, code, calculation, proof, drawing, reading, passage_cloze, vocabulary, translation, writing。choice 和 reading 的 options 至少两个，答案为选项字母（多选连续写）；reading 和 passage_cloze 要有自足的 passage。判断题答案为 √ 或 ×。填空题用 ______ 表示空位，blankAnswers 使用形如 [["答案","同义表达"]] 的分空二维数组。编程题（code）的 answer 为完整参考代码，可附 programming（{"language":"python"|"cpp","tests":[{"input":"...","expected":"...","public":true}]}）。写作和翻译题要说明作答语言。每题知识点编号只能引用本次 knowledge，evidenceId 必须使用提供的来源编号。知识点关联使用本次知识点的编号。
 计算题、证明题的题干、参考答案与解析中，数学式用行内 $...$ 或独立行 $$...$$ 标记，中文说明写在公式外，LaTeX 的反斜杠须按 JSON 字符串规则转义。
-如果用户消息包含「允许题型」，只能生成其中的题型，且这项设置优先于「本轮出题要求」中的题型描述。single_choice 和 multiple_choice 均输出 type 为 choice 的题目，single_choice 的 answer 必须只有一个正确选项字母，multiple_choice 的 answer 至少有两个不同的正确选项字母。选择了多种题型时，有素材支持就适当分配。"""
+如果用户消息包含「允许题型」，只能生成其中的题型，且这项设置优先于「本轮出题要求」中的题型描述。若用户消息包含「题型要求说明」，须按对应专业题型要求出题，并输出说明中指定的标准 type 值。single_choice 和 multiple_choice 均输出 type 为 choice 的题目，single_choice 的 answer 必须只有一个正确选项字母，multiple_choice 的 answer 至少有两个不同的正确选项字母。选择了多种题型时，有素材支持就适当分配。"""
 
 
 class StudyMaterial(BaseModel):
@@ -156,15 +152,9 @@ def normalized_options(value) -> list[dict]:
     return [{"label": label, "text": text} for label, text in sorted(result.items())]
 
 
-def choice_variant(answer: str) -> str:
-    return "single_choice" if len(answer) == 1 else "multiple_choice"
-
-
 def normalize_question(row: dict, refs: dict[str, Evidence], point_ids: dict[str, str]) -> dict | None:
-    kind, stem, answer = clean(row.get("type"), 40), clean(row.get("stem"), 2400), clean(row.get("answer"), 3000)
-    variant = kind if kind in CHOICE_VARIANTS else None
-    if variant:
-        kind = "choice"
+    raw_kind, stem, answer = clean(row.get("type"), 40), clean(row.get("stem"), 2400), clean(row.get("answer"), 3000)
+    kind, requested_variant = resolve_question_type(raw_kind)
     evidence = refs.get(clean(row.get("evidenceId"), 12))
     passage = clean(row.get("passage"), 5000)
     linked = point_refs(row.get("knowledgeIds"), point_ids)
@@ -181,7 +171,7 @@ def normalize_question(row: dict, refs: dict[str, Evidence], point_ids: dict[str
         if len(options) < 2 or len({item["text"] for item in options}) < 2 or not answer or not set(answer) <= option_ids:
             return None
         answer = "".join(sorted(set(answer)))
-        if variant and variant != choice_variant(answer):
+        if requested_variant in CHOICE_VARIANTS and requested_variant != choice_variant(answer):
             return None
     if kind == "true_false" and answer not in {"√", "×"}:
         return None
@@ -192,6 +182,8 @@ def normalize_question(row: dict, refs: dict[str, Evidence], point_ids: dict[str
         "explanation": clean(row.get("explanation"), 1800), "answerSource": "ai", "sourceLabel": evidence.label,
         "knowledgeIds": linked, "blankAnswers": blank_answers, "warnings": [], "raw": stem, "confidence": 1, "enabled": True,
     }
+    if kind == "code" and (programming := normalize_programming(row.get("programming"))):
+        result["programming"] = programming
     language = row.get("answerLanguage")
     if kind == "writing" and language in ("zh", "en"):
         result["answerLanguage"] = language
@@ -396,9 +388,9 @@ def parse_answer(raw: str, refs: dict[str, Evidence], wanted: int, allowed: set[
         if not isinstance(row, dict) or not (question := normalize_question(row, refs, point_ids)):
             continue
         kind = question["type"]
-        if allowed and kind not in allowed:
-            if kind != "choice" or choice_variant(question["answer"]) not in allowed:
-                continue
+        _, requested_variant = resolve_question_type(clean(row.get("type"), 40))
+        if allowed and not matches_allowed_types(kind, question["answer"], allowed, requested_variant):
+            continue
         key = re.sub(r"\s+", "", question["stem"]).casefold()
         if used_stems and key in used_stems:
             raise HTTPException(422, "新题与已保留或已生成的题目重复")
@@ -468,6 +460,8 @@ async def draft_questions(client, request, sources, wanted, adjustment=None):
         payload["出题主题"] = request.topic
     if request.question_types:
         payload["允许题型"] = list(dict.fromkeys(request.question_types))
+        if instructions := variant_prompt_instructions(request.question_types):
+            payload["题型要求说明"] = instructions
     if adjustment:
         payload.pop("上轮题干（修订时参考）", None)
         payload["本轮工作单"] = adjustment

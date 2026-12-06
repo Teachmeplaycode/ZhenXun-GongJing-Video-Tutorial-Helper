@@ -14,6 +14,8 @@ from pydantic import BaseModel, Field, model_validator
 
 from modules.llm import LLMError, Usage
 
+from .question_types import matches_allowed_types
+
 
 class Turn(BaseModel):
     role: Literal["user", "assistant"]
@@ -214,10 +216,7 @@ def composition(layout, request):
         seen.add(match[2])
         source = previous.questions[int(match[2]) - 1]
         if match[1] == "keep" and request.question_types:
-            kind = source["type"]
-            if kind == "choice" and kind not in request.question_types:
-                kind = "single_choice" if len(str(source.get("answer", ""))) == 1 else "multiple_choice"
-            if kind not in request.question_types:
+            if not matches_allowed_types(source["type"], str(source.get("answer", "")), set(request.question_types)):
                 raise ValueError(f"第 {match[2]} 题的原题型不在允许范围，请用 revise 修改")
         plan.append((match[1], source))
     target = exclusive_target(request.instruction)

@@ -43,3 +43,17 @@ it('limits the number of historical conversations but keeps the current bank sel
   expect(wrapper.emitted('apply')).toEqual([[{ ...original.preferences, sources: [...original.preferences.sources, 'bank'], count: '30' }]])
   wrapper.unmount()
 })
+
+it('renders and emits domain-specific question types across programming, translation, and practice', async () => {
+  const original = settings()
+  const wrapper = mount(StudyQuizSettings, { props: { settings: original } })
+  for (const slug of ['code_debug', 'en_to_zh', 'case_analysis']) {
+    await wrapper.get(`input[value="${slug}"]`).setValue(true)
+  }
+  await wrapper.get('form').trigger('submit')
+  expect(wrapper.emitted('apply')).toEqual([[{
+    ...original.preferences,
+    types: ['single_choice', 'code_debug', 'en_to_zh', 'case_analysis'],
+  }]])
+  wrapper.unmount()
+})

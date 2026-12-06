@@ -14,7 +14,7 @@ const props = defineProps<{ embedded?: boolean }>()
 
 const store = useReviewStore()
 
-const typeOptions = questionTypePickerOptions(['choice', 'true_false', 'blank', 'short', ...MATH_QUESTION_TYPES, ...READING_WRITING_QUESTION_TYPES])
+const typeOptions = questionTypePickerOptions(['choice', 'true_false', 'blank', 'short', 'code', ...MATH_QUESTION_TYPES, ...READING_WRITING_QUESTION_TYPES])
 
 const materialMode = computed(() => store.importMode === 'material')
 const canSearchPractice = computed(() => store.aiSettings?.provider === 'deepseek' && store.aiSettings.hasApiKey)

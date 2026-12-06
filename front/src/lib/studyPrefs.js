@@ -24,32 +24,64 @@ export const QUESTION_TYPE_GROUPS = [
     ],
   },
   {
-    label: '理工科',
+    label: '编程与技术',
+    options: [
+      { value: 'code', label: '编程实现' },
+      { value: 'code_debug', label: '代码排错' },
+      { value: 'code_reading', label: '代码阅读' },
+      { value: 'algorithm_design', label: '算法设计' },
+      { value: 'system_design', label: '系统与架构' },
+      { value: 'sql_cli', label: 'SQL 与命令' },
+    ],
+  },
+  {
+    label: '理工与实验',
     options: [
       { value: 'calculation', label: '计算题' },
       { value: 'drawing', label: '作图题' },
       { value: 'proof', label: '证明题' },
+      { value: 'formula_derivation', label: '公式推导' },
+      { value: 'experiment_design', label: '实验分析' },
     ],
   },
   {
-    label: '阅读与表达',
+    label: '语言与翻译',
     options: [
       { value: 'reading', label: '阅读理解' },
       { value: 'writing', label: '写作' },
-      { value: 'cloze', label: '完形填空' },
+      { value: 'passage_cloze', label: '完形填空' },
       { value: 'translation', label: '翻译' },
+      { value: 'en_to_zh', label: '英译汉' },
+      { value: 'zh_to_en', label: '汉译英' },
+      { value: 'term_translation', label: '术语互译' },
       { value: 'vocabulary', label: '词汇' },
+    ],
+  },
+  {
+    label: '专业与实务',
+    options: [
+      { value: 'case_analysis', label: '案例分析' },
+      { value: 'concept_compare', label: '概念辨析' },
+      { value: 'workflow_steps', label: '流程与实操' },
+      { value: 'material_analysis', label: '材料分析' },
+      { value: 'essay', label: '论述题' },
     ],
   },
 ]
 
+const LEGACY_TYPE_ALIASES = { cloze: 'passage_cloze' }
 const VALID_TYPES = new Set(QUESTION_TYPE_GROUPS.flatMap((group) => group.options.map((option) => option.value)))
 const VALID_MODELS = new Set(STUDY_MODEL_CHOICES.map((choice) => choice.id))
 
 export function normalizeStudyPrefs(raw = {}) {
   const input = raw && typeof raw === 'object' ? raw : {}
   const types = Array.isArray(input.types)
-    ? [...new Set(input.types.filter((item) => typeof item === 'string' && VALID_TYPES.has(item)))]
+    ? [...new Set(
+        input.types
+          .filter((item) => typeof item === 'string')
+          .map((item) => LEGACY_TYPE_ALIASES[item] || item)
+          .filter((item) => VALID_TYPES.has(item)),
+      )]
     : []
   const model = typeof input.model === 'string' && VALID_MODELS.has(input.model)
     ? input.model

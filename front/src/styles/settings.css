@@ -732,13 +732,13 @@
 }
 .study-pref-type-groups { display: flex; flex-direction: column; gap: var(--sp-10); }
 .study-pref-type-group { display: flex; flex-direction: column; gap: var(--sp-6); }
-.study-pref-type-group__label { color: var(--text-secondary); font-size: 12px; }
+.study-pref-type-group__label { color: var(--text-secondary); font-size: 12px; font-weight: 500; }
 .study-pref-types { display: flex; flex-wrap: wrap; gap: var(--sp-6); }
 .study-pref-type {
   position: relative;
   display: inline-flex;
   align-items: center;
-  min-height: 30px;
+  min-height: 29px;
   padding: 0 var(--sp-10);
   border: var(--border-hairline);
   border-radius: 999px;

@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { DEFAULT_STUDY_PREFS, loadStudyPrefs, normalizeStudyPrefs, saveStudyPrefs } from '../src/lib/studyPrefs.js'
+import {
+  DEFAULT_STUDY_PREFS,
+  loadStudyPrefs,
+  normalizeStudyPrefs,
+  QUESTION_TYPE_GROUPS,
+  saveStudyPrefs,
+} from '../src/lib/studyPrefs.js'
 
 function memoryStorage(initial = {}) {
   const store = new Map(Object.entries(initial))
@@ -10,14 +16,24 @@ function memoryStorage(initial = {}) {
   }
 }
 
-test('normalizeStudyPrefs clamps count, dedupes valid question types, and filters invalid values', () => {
+test('QUESTION_TYPE_GROUPS covers 5 domain groups with unique values', () => {
+  assert.equal(QUESTION_TYPE_GROUPS.length, 5)
+  const values = QUESTION_TYPE_GROUPS.flatMap((group) => group.options.map((option) => option.value))
+  assert.equal(new Set(values).size, values.length)
+  assert.equal(values.length, 29)
+  for (const expected of ['code', 'code_debug', 'en_to_zh', 'zh_to_en', 'term_translation', 'case_analysis', 'formula_derivation', 'essay', 'passage_cloze']) {
+    assert.ok(values.includes(expected), `missing ${expected}`)
+  }
+})
+
+test('normalizeStudyPrefs clamps count, dedupes valid question types, migrates legacy cloze, and filters invalid values', () => {
   assert.deepEqual(
     normalizeStudyPrefs({
-      types: ['single_choice', 'calculation', 'single_choice', 'bogus_type', 42],
+      types: ['single_choice', 'calculation', 'single_choice', 'code_debug', 'cloze', 'passage_cloze', 'bogus_type', 42],
       model: 'recall-ollama',
       count: '99',
     }),
-    { types: ['single_choice', 'calculation'], model: 'recall-ollama', count: '30' },
+    { types: ['single_choice', 'calculation', 'code_debug', 'passage_cloze'], model: 'recall-ollama', count: '30' },
   )
   assert.deepEqual(
     normalizeStudyPrefs({ types: null, model: 'unknown-model', count: '-4' }),

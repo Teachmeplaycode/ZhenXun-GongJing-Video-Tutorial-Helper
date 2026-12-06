@@ -71,6 +71,7 @@ QUESTION_FORMATS = {
     "true_false": "answer 仅为 √ 或 ×。",
     "blank": "用 ______ 表示空位，blankAnswers 为按空位排序的同义答案数组。",
     "short": "answer 给出参考要点，explanation 说明评分要点。",
+    "code": "明确要求编写或补全代码，说明编程语言（python 或 cpp）及输入输出或功能要求。answer 给出完整参考代码，explanation 说明实现要点与复杂度，可选附 programming 字段。",
     "calculation": "给足已知条件、数值、单位和假设，明确要求计算或求解的结果。answer 给出完整计算步骤与结果，explanation 给出关键步骤的评分要点。options 与 blankAnswers 均为空。",
     "drawing": "明确要求绘制作答图形，题干包含作图需要的全部条件，不引用未提供的图。answer 用文字描述参考图的关键节点、连线方向、坐标或标签，explanation 给出作图得分点。options 与 blankAnswers 均为空。",
     "proof": "清楚写出假设、定义和待证命题，要求证明资料支持的结论。answer 给出从假设到结论的完整论证，explanation 给出关键推理和评分要点。options 与 blankAnswers 均为空。",

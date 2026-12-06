@@ -832,3 +832,119 @@ def test_parse_answer_synthesizes_knowledge_and_recite_terms_when_omitted(setup)
     assert "圆盘法" in points[0]["summary"]
     assert points[0]["keyPoints"]
     assert "圆盘法" in points[0]["terms"]
+
+
+def test_code_question_normalizes_programming_metadata_and_drops_invalid_tests(setup):
+    client, model, _ = setup
+    model.response = {
+        "knowledge": [{"id": "k1", "title": "二分查找", "summary": "在有序数组上按中点缩小搜索区间"}],
+        "questions": [
+            {
+                "type": "code",
+                "stem": "实现整数二分查找函数，读入数组与目标值输出下标。",
+                "answer": "def search(nums, target):\n    ...",
+                "explanation": "注意左右闭区间终止条件。",
+                "evidenceId": "E1",
+                "knowledgeIds": ["k1"],
+                "programming": {
+                    "language": "python",
+                    "tests": [
+                        {"input": "3\n1 3 5\n3", "expected": "1", "public": True},
+                        {"input": 123, "expected": "bad"},
+                    ],
+                },
+            },
+            {
+                "type": "code",
+                "stem": "用 C++ 输出数组最大值下标。",
+                "answer": "int main() { return 0; }",
+                "evidenceId": "E1",
+                "knowledgeIds": ["k1"],
+                "programming": {"language": "javascript", "tests": []},
+            },
+        ],
+    }
+    result = client.post("/api/study/questions", json={
+        "material": {"title": "算法基础", "text": "二分查找时间复杂度 O(log n)。"},
+        "question_types": ["code"],
+        "question_count": 2,
+    })
+    assert result.status_code == 200
+    one, two = result.json()["questions"]
+    assert one["type"] == "code"
+    assert one["programming"] == {"language": "python", "tests": [{"input": "3\n1 3 5\n3", "expected": "1", "public": True}]}
+    assert two["type"] == "code"
+    assert "programming" not in two
+    prompt = json.loads(model.calls[0][0][1]["content"][0]["text"])
+    assert "题型要求说明" not in prompt
+
+
+@pytest.mark.parametrize("variant,base_type,extra", [
+    ("code_debug", "code", {}),
+    ("en_to_zh", "translation", {}),
+    ("term_translation", "vocabulary", {"blankAnswers": [["梯度下降", "Gradient Descent"]]}),
+    ("formula_derivation", "calculation", {}),
+    ("case_analysis", "short", {}),
+    ("essay", "writing", {"answerLanguage": "zh"}),
+])
+def test_domain_question_variants_inject_guidance_and_normalize_to_native_types(setup, variant, base_type, extra):
+    client, model, _ = setup
+    model.response = {
+        "knowledge": [{"id": "k1", "title": "专业核心", "summary": "用于检验多专业题型生成的要点"}],
+        "questions": [
+            {
+                "type": variant,
+                "stem": f"测试变体输出 {variant}",
+                "answer": "参考作答内容",
+                "evidenceId": "E1",
+                "knowledgeIds": ["k1"],
+                **extra,
+            },
+            {
+                "type": base_type,
+                "stem": f"测试基础映射输出 {base_type}",
+                "answer": "标准作答内容",
+                "evidenceId": "E1",
+                "knowledgeIds": ["k1"],
+                **extra,
+            },
+            {
+                "type": "choice",
+                "stem": "不应保留的不相关选择题",
+                "options": [{"label": "A", "text": "一"}, {"label": "B", "text": "二"}],
+                "answer": "A",
+                "evidenceId": "E1",
+                "knowledgeIds": ["k1"],
+            },
+        ],
+    }
+    result = client.post("/api/study/questions", json={
+        "material": {"title": "专业讲义", "text": "专业课程内容材料。"},
+        "question_types": [variant],
+        "question_count": 3,
+    })
+    assert result.status_code == 200
+    questions = result.json()["questions"]
+    assert [q["type"] for q in questions] == [base_type, base_type]
+    prompt = json.loads(model.calls[0][0][1]["content"][0]["text"])
+    assert prompt["允许题型"] == [variant]
+    assert variant in prompt["题型要求说明"]
+
+
+def test_question_agent_composition_allows_keeping_matching_variant_base_type():
+    from types import SimpleNamespace
+    from modules.study.question_agent import PreviousBank, composition
+
+    bank = PreviousBank(
+        title="旧题库",
+        questions=[
+            {"id": "q1", "type": "code", "stem": "修复快排死循环问题。", "answer": "code"},
+            {"id": "q2", "type": "choice", "stem": "单选旧题", "answer": "A"},
+        ],
+    )
+    req_ok = SimpleNamespace(previous_bank=bank, question_count=2, instruction="", question_types=["code_debug"])
+    assert len(composition(["keep:1", "revise:2"], req_ok)) == 2
+
+    req_bad = SimpleNamespace(previous_bank=bank, question_count=2, instruction="", question_types=["en_to_zh"])
+    with pytest.raises(ValueError, match="不在允许范围"):
+        composition(["keep:2", "revise:1"], req_bad)
