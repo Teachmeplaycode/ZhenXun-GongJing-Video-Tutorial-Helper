@@ -1,4 +1,5 @@
 import type { ImportedOcrAsset, ParsedQuestion } from '../../types'
+import { annotatedChapterHeading, annotatedQuestionSection } from '../parser/annotatedQuestions'
 
 const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/bmp'])
 const FIGURE_SOURCE = 'data:,'
@@ -6,9 +7,8 @@ const MAX_FIGURE_BASE64_LENGTH = Math.ceil(25 * 1024 * 1024 / 3) * 4
 const BLOCK_SELECTOR = 'p,li,td,th,caption,pre,h1,h2,h3,h4,h5,h6'
 const ANSWER_HEADING = /^(?:第?[一二三四五六七八九十\d]+[.．、)）]\s*)?(?:(?:参考|标准)?答案(?:与解析|及解析|解析|部分|汇总|表)?|参考解析|答案及评分标准|answers?|answer key)(?:\s*[（(][^）)]*[）)])?\s*[:：]?$/i
 const QUESTION_HEADING = /^(?:[一二三四五六七八九十\d]+[.．、)）]\s*)?(?:试题|题目(?:部分)?|(?:单项|多项)?选择题|填空题|判断题|简答题|计算题|作图题|证明题|编程题)(?:[（(][^）)]*[）)])?\s*[:：]?$/
-const ANSWER_START = /(^|[\s。；;])(?:参考答案|标准答案|答案|参考解析|解题思路|解析|解答|答|解|answer|explanation|solution)\s*[:：]/i
-const CHAPTER_HEADING = /^(?:第[一二三四五六七八九十\d]+章\s|chapter\s+\d+\b)/i
-const NUMBERED_QUESTION = /^\s*(?:#{1,6}\s*)?(?:(?:第\s*\d+\s*题)[.．、:：]?|\d+[.．、)](?!\d))\s*/
+const ANSWER_START = /(^|[\s。；;])(?:参考答案|标准答案|答案|参考解析|解题思路|解析|解答|答|解|answer|explanation|solution)\s*[:：;；，]/i
+const NUMBERED_QUESTION = /^\s*(?:#{1,6}\s*)?(?:(?:第\s*\d+\s*题)[.．、:：]?|\d+\s*(?:[.．:：](?!\d)|[、)）]))\s*/
 const NUMBER_ONLY = /^(?:第\s*)?(\d{1,3})(?:\s*题|[.．、)])?$/
 
 type FigureBlock = {
@@ -101,7 +101,7 @@ function claimAnchor(index: Map<string, number | null>, key: string, position: n
   index.set(key, previous === undefined || previous === position ? position : null)
 }
 
-function imageOnlyQuestion(number: string, figures: string[]): ParsedQuestion {
+function imageOnlyQuestion(number: string, figures: string[], sourceSection?: string): ParsedQuestion {
   return {
     id: `q_${figures[0]}`,
     type: 'short',
@@ -109,6 +109,7 @@ function imageOnlyQuestion(number: string, figures: string[]): ParsedQuestion {
     options: [],
     answer: '',
     raw: number,
+    ...(sourceSection ? { sourceSection, sourceLabel: `${sourceSection} ${number}` } : {}),
     confidence: 0.75,
     warnings: [],
     enabled: true,
@@ -131,6 +132,7 @@ export function bindDocxFigures(html: string, figureAssets: ImportedOcrAsset[], 
   let current: ParsedQuestion | undefined
   let lastPosition = -1
   let questionSection = false
+  let sourceSection: string | undefined
   let inSolution = false
   let answerSection = false
   const blocks = readBlocks(html, remaining)
@@ -141,16 +143,19 @@ export function bindDocxFigures(html: string, figureAssets: ImportedOcrAsset[], 
       current = undefined
       continue
     }
-    if (QUESTION_HEADING.test(text)) {
+    const section = annotatedQuestionSection(text)
+    if (section || QUESTION_HEADING.test(text)) {
       answerSection = false
       questionSection = true
+      sourceSection = section?.label
       inSolution = false
       current = undefined
       continue
     }
-    if (CHAPTER_HEADING.test(text)) {
+    if (annotatedChapterHeading.test(text)) {
       answerSection = false
       questionSection = false
+      sourceSection = undefined
       inSolution = false
       current = undefined
       continue
@@ -171,7 +176,7 @@ export function bindDocxFigures(html: string, figureAssets: ImportedOcrAsset[], 
       const next = blocks[blockIndex + 1]
       const imagePrompt = block.figures.length ? block : next && !next.text.trim() ? next : undefined
       if (questionSection && !inSolution && number && imagePrompt?.figures.length) {
-        current = imageOnlyQuestion(number, imagePrompt.figures.map(({ id }) => id))
+        current = imageOnlyQuestion(number, imagePrompt.figures.map(({ id }) => id), sourceSection)
         const at = lastPosition + 1
         imageOnlyByPosition.set(at, [...(imageOnlyByPosition.get(at) ?? []), current])
       } else if (NUMBERED_QUESTION.test(prompt.normalize('NFKC'))) {

@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { expect, test } from '@playwright/test'
-import { MockApi } from './mock-api.js'
+import { MockApi, zipFiles } from './mock-api.js'
 
 const VIDEO = 'https://www.bilibili.com/video/BV1TEST00001'
 const POINT = {
@@ -51,6 +51,21 @@ async function captureQuestions(page) {
     available: true, url: 'http://127.0.0.1:11434', version: '0.20.0', models: [{ name: 'qwen3:8b' }],
   } }))
   return requests
+}
+
+async function storedQuestionFields(embed, title, stem) {
+  return embed.locator('html').evaluate(async (_root, { title, stem }) => {
+    const read = (request) => new Promise((resolve, reject) => {
+      request.onsuccess = () => resolve(request.result)
+      request.onerror = () => reject(request.error)
+    })
+    const db = await read(indexedDB.open('review-slide-tool'))
+    try {
+      const banks = await read(db.transaction('studySets').objectStore('studySets').getAll())
+      const question = banks.find((bank) => bank.title === title)?.questions.find((item) => item.stem === stem)
+      return question ? { answer: question.answer, explanation: question.explanation } : null
+    } finally { db.close() }
+  }, { title, stem })
 }
 
 async function openQuestionSettings(study, embed, trigger = '出题设置') {
@@ -420,94 +435,126 @@ test('Recall keeps Word figures with the right question and shows solution figur
   await expect(first.getByRole('img', { name: explanationName })).toHaveCount(1)
 })
 
-test('Recall suggests a missing choice answer and lets the user confirm it inline', async ({ page }) => {
+test('Recall keeps Word source sections and automatically suggests an answer with an explanation for a blank', async ({ page }) => {
   const mock = new MockApi(page)
   await mock.install()
   await captureQuestions(page)
-  const source = [
-    '一、选择题',
-    '1. 哪一项是质数？',
-    'A. 4',
-    'B. 5',
-    '2. 三加二等于几？',
-    'A. 5',
-    'B. 6',
-    '答案：A',
-  ].join('\n')
-  const requests = []
-  let releaseSuggestion
-  const suggestionGate = new Promise((resolve) => { releaseSuggestion = resolve })
-  await page.route('**/api/study/recall/api/ai/answers/suggest', async (route) => {
-    const request = route.request().postDataJSON()
-    requests.push(request)
-    if (requests.length === 1) {
-      await route.fulfill({ status: 503, json: { detail: '模拟模型服务暂时不可用' } })
-      return
-    }
-    await suggestionGate
-    await route.fulfill({ json: {
-      suggestions: {
-        [request.questions[0].id]: { suggestedAnswer: 'B', answerRepairNote: '5 的正因子只有 1 和 5。' },
-      },
-    } })
+  const choice = '哪种资源由操作系统分配？'
+  const blank = '管理进程和内存的软件称为____。'
+  const short = '简述时间片轮转的用途。'
+  const application = '计算 2 秒和 4 秒两个作业的平均周转时间。'
+  const title = '按原文题型分组示例'
+  const sourceFile = `${title}.docx`
+  const paragraphs = [
+    '第一章 示例', '一．选择题', `1．${choice}`, 'A．内存', 'B．源代码', '答案：A',
+    '二．填空题', `1．${blank}`,
+    '三．简答题', `1．${short}`, '答：轮流给就绪进程分配处理机时间。',
+    '四．应用题', `1．${application}`, '解：(2 + 4) / 2 = 3 秒。',
+  ]
+  const body = paragraphs.map((text) => `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`).join('')
+  const wordFile = zipFiles([
+    ['[Content_Types].xml', `
+      <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+        <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+        <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+      </Types>`],
+    ['_rels/.rels', `
+      <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+        <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+      </Relationships>`],
+    ['word/document.xml', `
+      <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+        <w:body>${body}</w:body>
+      </w:document>`],
+  ])
+
+  // Even when upstream calls the blank a short-answer item, the Word section is authoritative.
+  const job = {
+    id: 'word-sections-job', status: 'complete', stage: '整理完成', mode: 'questions',
+    sourceFile, completedBatches: 1, totalBatches: 1, questionCount: 1,
+    result: {
+      title, sourceFile, text: '', questions: [{
+        id: 'upstream-blank', type: 'short', stem: blank, raw: blank, options: [], answer: '',
+        answerSource: 'missing', confidence: 0.75, warnings: [], enabled: true,
+      }],
+    },
+  }
+  await page.route('**/api/study/recall/api/ai/imports', (route) => route.fulfill({ json: job }))
+  await page.route(`**/api/study/recall/api/ai/imports/${job.id}`, (route) => route.fulfill({ json: job }))
+  const suggestions = []
+  const answer = '操作系统'
+  const explanation = '操作系统统一管理进程、内存和设备资源。'
+  await page.route('**/api/study/recall/api/ai/answers/suggest', (route) => {
+    const payload = route.request().postDataJSON()
+    suggestions.push(payload)
+    const proposed = Object.fromEntries(payload.questions.filter(({ stem }) => stem === blank).map(({ id }) =>
+      [id, { suggestedAnswer: answer, answerRepairNote: explanation }],
+    ))
+    return route.fulfill({ json: { suggestions: proposed } })
   })
 
   await page.goto('/')
-  const { study, embed } = await openPractice(page)
+  const { rail, study, embed } = await openPractice(page)
   await study.getByRole('button', { name: '导入资料出题', exact: true }).click()
   await embed.getByRole('radio', { name: '现成题库' }).click()
-  await embed.getByRole('checkbox', { name: '用 AI 整理题干、选项和答案' }).uncheck()
+  await embed.getByRole('checkbox', { name: '用 AI 整理题干、选项和答案' }).check()
   await embed.getByLabel('选择题库文件').setInputFiles({
-    name: '缺答案练习.txt', mimeType: 'text/plain', buffer: Buffer.from(source),
+    name: sourceFile, mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: wordFile,
   })
 
-  const missing = embed.locator('.question-editor').nth(0)
-  const ready = embed.locator('.question-editor').nth(1)
-  const answer = missing.getByRole('textbox', { name: '标准答案' })
-  const suggest = missing.getByRole('button', { name: 'AI 给答案', exact: true })
-  await expect(missing.getByRole('textbox', { name: '题干' })).toHaveValue('哪一项是质数？')
-  await expect(answer).toHaveValue('')
-  await expect(ready.getByRole('textbox', { name: '标准答案' })).toHaveValue('A')
-  await expect(ready.getByRole('button', { name: 'AI 给答案', exact: true })).toHaveCount(0)
-  await suggest.click()
-  await expect(missing.getByRole('alert')).toHaveText('模拟模型服务暂时不可用')
-  try {
-    await suggest.click()
-    await expect(missing.getByRole('button', { name: '正在给答案…', exact: true })).toBeDisabled()
-    await expect(answer).toHaveValue('')
-  } finally {
-    releaseSuggestion()
-  }
-  await expect(missing.getByText('AI 建议答案：B', { exact: true })).toBeVisible()
-  await expect(missing.getByText('5 的正因子只有 1 和 5。', { exact: true })).toBeVisible()
-  await expect(answer).toHaveValue('')
-  expect(requests).toHaveLength(2)
-  expect(requests[1].questions).toEqual([{
-    id: expect.any(String), stem: '哪一项是质数？',
-    options: [{ label: 'A', text: '4' }, { label: 'B', text: '5' }],
-  }])
-  await page.screenshot({ path: test.info().outputPath('recall-ai-missing-answer.png'), animations: 'disabled' })
-  await missing.getByRole('button', { name: '确认 AI 建议', exact: true }).click()
-  await expect(answer).toHaveValue('B')
-  await expect(missing.getByRole('textbox', { name: '解析', exact: true })).toHaveValue('5 的正因子只有 1 和 5。')
-  await expect(suggest).toHaveCount(0)
+  const categories = embed.getByRole('group', { name: '按原文题型筛选' })
+  const titleInputs = embed.getByRole('textbox', { name: '题干', exact: true })
+  await expect(categories.getByRole('button')).toHaveText(['全部题型', '选择题 1', '填空题 1', '简答题 1', '应用题 1'])
+  await expect(titleInputs).toHaveCount(4)
+  expect(await titleInputs.evaluateAll((inputs) => inputs.map((input) => input.value))).toEqual([choice, blank, short, application])
+
+  await categories.getByRole('button', { name: '应用题 1', exact: true }).click()
+  await expect(titleInputs).toHaveValue(application)
+  await expect(embed.getByRole('combobox', { name: '题型', exact: true })).toHaveValue('calculation')
+
+  await categories.getByRole('button', { name: '填空题 1', exact: true }).click()
+  await expect(titleInputs).toHaveValue(blank)
+  await expect(embed.getByRole('textbox', { name: '标准答案', exact: true })).toHaveValue('')
+  await expect(embed.getByText(`AI 建议答案：${answer}`, { exact: true })).toBeVisible()
+  await expect(embed.getByText(explanation, { exact: true })).toBeVisible()
+  await page.screenshot({ path: test.info().outputPath('recall-word-source-sections.png'), animations: 'disabled' })
+  expect(suggestions).toHaveLength(1)
+  expect(suggestions[0].questions).toEqual([expect.objectContaining({ stem: blank, type: 'blank', options: [] })])
+  await embed.getByRole('button', { name: '待确认 1', exact: true }).click()
+  await expect(categories.getByRole('button', { name: '填空题 1', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await expect(categories.getByRole('button', { name: '应用题 0', exact: true })).toBeVisible()
+
+  await embed.getByRole('button', { name: '确认 AI 建议', exact: true }).click()
+  await expect(embed.getByRole('button', { name: '待确认 0', exact: true })).toBeVisible()
+  await embed.getByRole('button', { name: '全部 4', exact: true }).click()
+  await expect(embed.getByRole('textbox', { name: '标准答案', exact: true })).toHaveValue(answer)
+  await expect(embed.getByRole('textbox', { name: '解析', exact: true })).toHaveValue(explanation)
+  await expect.poll(() => storedQuestionFields(embed, title, blank)).toEqual({ answer, explanation })
+
+  await page.reload()
+  await rail.getByRole('button', { name: '个人知识库' }).click()
+  const bank = embed.getByRole('listitem').filter({ hasText: title })
+  await bank.getByRole('button', { name: '查看题目', exact: true }).click()
+  await categories.getByRole('button', { name: '填空题 1', exact: true }).click()
+  await expect(embed.getByRole('textbox', { name: '标准答案', exact: true })).toHaveValue(answer)
+  await expect(embed.getByRole('textbox', { name: '解析', exact: true })).toHaveValue(explanation)
+  expect(suggestions).toHaveLength(1)
 })
 
-test('Recall generates a missing explanation for a known answer and keeps it through review', async ({ page }) => {
+test('Recall honors the local-only import setting without offering per-card model requests', async ({ page }) => {
   const mock = new MockApi(page)
   await mock.install()
   await captureQuestions(page)
-  const title = '已有标答但缺解析'
-  const stem = '哪一项是质数？'
-  const explanation = '5 的正因数只有 1 和 5，所以选择 B。'
   const requests = []
-  let releaseFirstGeneration
-  const firstGeneration = new Promise((resolve) => { releaseFirstGeneration = resolve })
-  await page.route('**/api/study/recall/api/ai/answers/explain', async (route) => {
-    requests.push(route.request().postDataJSON())
-    if (requests.length === 1) await firstGeneration
-    await route.fulfill({ json: { explanation } })
+  page.on('request', (request) => {
+    if (request.method() === 'POST' && /\/api\/ai\/answers\//.test(new URL(request.url()).pathname)) requests.push(request.url())
   })
+  const source = [
+    '一、选择题',
+    '1. 哪一项是质数？', 'A. 4', 'B. 5',
+    '2. 三加二等于几？', 'A. 5', 'B. 6', '答案：A',
+  ].join('\n')
+  const title = '本地导入缺答案练习'
 
   await page.goto('/')
   const { rail, study, embed } = await openPractice(page)
@@ -515,55 +562,141 @@ test('Recall generates a missing explanation for a known answer and keeps it thr
   await embed.getByRole('radio', { name: '现成题库' }).click()
   await embed.getByRole('checkbox', { name: '用 AI 整理题干、选项和答案' }).uncheck()
   await embed.getByLabel('选择题库文件').setInputFiles({
-    name: `${title}.txt`,
-    mimeType: 'text/plain',
-    buffer: Buffer.from(`1. ${stem}\nA. 4\nB. 5\n答案：B`),
+    name: `${title}.txt`, mimeType: 'text/plain', buffer: Buffer.from(source),
   })
 
-  const editor = embed.locator('.question-editor')
-  const answer = editor.getByRole('textbox', { name: '标准答案', exact: true })
-  const analysis = editor.getByRole('textbox', { name: '解析', exact: true })
-  const generate = editor.getByRole('button', { name: 'AI 生成解析', exact: true })
-  await expect(answer).toHaveValue('B')
-  await expect(analysis).toHaveValue('')
-  await page.screenshot({ path: test.info().outputPath('recall-generate-explanation-entry.png'), animations: 'disabled' })
-  try {
-    await generate.click()
-    await expect(editor.getByRole('button', { name: '正在生成解析…', exact: true })).toBeDisabled()
-    await analysis.fill('我刚刚补充的解析')
-  } finally {
-    releaseFirstGeneration()
-  }
-  await expect(editor.getByRole('button', { name: '正在生成解析…', exact: true })).toHaveCount(0)
-  await expect(analysis).toHaveValue('我刚刚补充的解析')
-  await expect(generate).toHaveCount(0)
-  await analysis.clear()
-  await generate.click()
-  await expect(analysis).toHaveValue(explanation)
-  await expect(answer).toHaveValue('B')
-  expect(requests).toEqual(Array.from({ length: 2 }, () => ({
-    stem, options: [{ label: 'A', text: '4' }, { label: 'B', text: '5' }], answer: 'B',
-  })))
-  await expect(editor.getByText('· AI 生成', { exact: true })).toBeVisible()
-  await page.screenshot({ path: test.info().outputPath('recall-generated-explanation.png'), animations: 'disabled' })
+  const editors = embed.locator('.question-editor')
+  await expect(editors).toHaveCount(2)
+  await expect(editors.first().getByRole('textbox', { name: '标准答案', exact: true })).toHaveValue('')
+  await expect(editors.last().getByRole('textbox', { name: '标准答案', exact: true })).toHaveValue('A')
 
   await page.reload()
   await rail.getByRole('button', { name: '个人知识库' }).click()
   const bank = embed.getByRole('listitem').filter({ hasText: title })
   await bank.getByRole('button', { name: '查看题目', exact: true }).click()
-  await expect(analysis).toHaveValue(explanation)
-  await expect(answer).toHaveValue('B')
+  await expect(editors.first().getByRole('textbox', { name: '标准答案', exact: true })).toHaveValue('')
+  await expect(editors.last().getByRole('textbox', { name: '解析', exact: true })).toHaveValue('')
+  await expect(embed.getByRole('button', { name: 'AI 给答案', exact: true })).toHaveCount(0)
+  await expect(embed.getByRole('button', { name: 'AI 生成解析', exact: true })).toHaveCount(0)
+  expect(requests).toHaveLength(0)
+})
+
+test('Recall supplements existing banks automatically and keeps explanations through review', async ({ page }) => {
+  const mock = new MockApi(page)
+  await mock.install()
+  await captureQuestions(page)
+  const title = '旧版题库自动补全'
+  const missing = {
+    id: 'old-missing', type: 'choice', stem: '哪一项是质数？', answer: '', answerSource: 'missing',
+    options: [{ label: 'A', text: '4' }, { label: 'B', text: '5' }],
+  }
+  const known = {
+    id: 'old-known', type: 'choice', stem: '三加二等于几？', answer: 'B', answerSource: 'source',
+    options: [{ label: 'A', text: '4' }, { label: 'B', text: '5' }],
+  }
+  const handEdited = {
+    id: 'old-manual', type: 'choice', stem: '五减二等于几？', answer: 'A', answerSource: 'source', explanation: '我已经写好的解析。',
+    options: [{ label: 'A', text: '3' }, { label: 'B', text: '5' }],
+  }
+  const explanation = '从 3 开始数 2 个数，得到 5。'
+  const reason = '5 的正因数只有 1 和 5。'
+  const suggestions = []
+  const explanations = []
+  let releaseExplanations
+  const explanationGate = new Promise((resolve) => { releaseExplanations = resolve })
+  await page.route('**/api/study/recall/api/ai/answers/suggest', (route) => {
+    suggestions.push(route.request().postDataJSON())
+    return route.fulfill({ json: { suggestions: { [missing.id]: { suggestedAnswer: 'B', answerRepairNote: reason } } } })
+  })
+  await page.route('**/api/study/recall/api/ai/answers/explain/batch', async (route) => {
+    explanations.push(route.request().postDataJSON())
+    await explanationGate
+    await route.fulfill({ json: { explanations: { [known.id]: explanation } } })
+  })
+
+  await page.goto('/')
+  const { rail, study, embed } = await openPractice(page)
+  await study.getByRole('button', { name: '导入资料出题', exact: true }).click()
+  await expect(embed.getByRole('heading', { name: '导入资料出题' })).toBeVisible()
+  await embed.locator('html').evaluate(async (_root, seed) => {
+    const opened = indexedDB.open('review-slide-tool')
+    const db = await new Promise((resolve, reject) => {
+      opened.onsuccess = () => resolve(opened.result)
+      opened.onerror = () => reject(opened.error)
+    })
+    try {
+      const tx = db.transaction('studySets', 'readwrite')
+      const timestamp = Date.now()
+      tx.objectStore('studySets').put({
+        id: 'legacy-mixed-bank', title: seed.title, sourceFile: `${seed.title}.txt`,
+        origin: 'questions', createdAt: timestamp, updatedAt: timestamp,
+        questions: seed.questions.map((question) => ({
+          ...question, raw: question.stem, warnings: [], enabled: true, confidence: 0.95,
+        })),
+      })
+      await new Promise((resolve, reject) => {
+        tx.oncomplete = resolve
+        tx.onerror = () => reject(tx.error)
+      })
+    } finally { db.close() }
+  }, { title, questions: [missing, known, handEdited] })
+
+  await page.reload()
+  await rail.getByRole('button', { name: '个人知识库' }).click()
+  const bank = embed.getByRole('listitem').filter({ hasText: title })
+  await bank.getByRole('button', { name: '查看题目', exact: true }).click()
+  const editors = embed.locator('.question-editor')
+  const missingEditor = editors.nth(0)
+  const knownEditor = editors.nth(1)
+  const knownAnswerInput = knownEditor.getByRole('textbox', { name: '标准答案', exact: true })
+  const knownAnalysisInput = knownEditor.getByRole('textbox', { name: '解析', exact: true })
+  try {
+    await expect(knownAnswerInput).toHaveValue('B')
+    await expect(knownAnalysisInput).toHaveValue('')
+    await expect.poll(() => explanations.length).toBe(1)
+    await expect(embed.getByRole('button', { name: 'AI 给答案', exact: true })).toHaveCount(0)
+    await expect(embed.getByRole('button', { name: 'AI 生成解析', exact: true })).toHaveCount(0)
+  } finally {
+    releaseExplanations()
+  }
+  await expect(knownAnalysisInput).toHaveValue(explanation)
+  await expect(knownAnswerInput).toHaveValue('B')
+  await expect(editors.nth(2).getByRole('textbox', { name: '解析', exact: true })).toHaveValue(handEdited.explanation)
+  expect(explanations[0].questions).toEqual([expect.objectContaining({
+    id: known.id, stem: known.stem, options: known.options, answer: 'B',
+  })])
+
+  await expect(missingEditor.getByText('AI 建议答案：B', { exact: true })).toBeVisible()
+  await expect(missingEditor.getByText(reason, { exact: true })).toBeVisible()
+  await expect(missingEditor.getByRole('textbox', { name: '标准答案', exact: true })).toHaveValue('')
+  expect(suggestions).toHaveLength(1)
+  expect(suggestions[0].questions).toEqual([expect.objectContaining({
+    id: missing.id, type: 'choice', stem: missing.stem, options: missing.options,
+  })])
+  await missingEditor.getByRole('button', { name: '确认 AI 建议', exact: true }).click()
+  await expect(missingEditor.getByRole('textbox', { name: '标准答案', exact: true })).toHaveValue('B')
+  await expect(missingEditor.getByRole('textbox', { name: '解析', exact: true })).toHaveValue(reason)
+  await expect.poll(() => storedQuestionFields(embed, title, missing.stem)).toEqual({ answer: 'B', explanation: reason })
+
+  await page.reload()
+  await rail.getByRole('button', { name: '个人知识库' }).click()
+  await bank.getByRole('button', { name: '查看题目', exact: true }).click()
+  await expect(knownAnalysisInput).toHaveValue(explanation)
+  await expect(knownAnswerInput).toHaveValue('B')
+  await expect(missingEditor.getByRole('textbox', { name: '解析', exact: true })).toHaveValue(reason)
+  await page.screenshot({ path: test.info().outputPath('recall-existing-bank-auto-explanations.png'), animations: 'disabled' })
   await embed.getByRole('button', { name: '保存并练习' }).click()
   await embed.getByRole('button', { name: '开始作答' }).click()
   const quiz = embed.locator('.quiz-page')
-  await expect(quiz.getByRole('heading', { level: 2 })).toHaveText(stem)
   await expect(quiz.getByText(explanation, { exact: true })).toHaveCount(0)
   await quiz.getByRole('button', { name: '交卷', exact: true }).click()
   await quiz.getByRole('button', { name: '仍然交卷', exact: true }).click()
-  const result = embed.locator('.result-review')
+  const result = embed.locator('.result-review').filter({ hasText: known.stem })
   await expect(result.locator('.answer-explanation').getByText(explanation, { exact: true })).toBeVisible()
   await embed.getByRole('button', { name: '隐藏答案', exact: true }).click()
   await expect(result.getByText(explanation, { exact: true })).toHaveCount(0)
+  expect(suggestions).toHaveLength(1)
+  expect(explanations).toHaveLength(1)
 })
 
 test('Recall keeps conflicting keys and incomplete choices out of practice until confirmed', async ({ page }) => {

@@ -131,6 +131,59 @@ B. 6
     expect(questions[1]).toMatchObject({ answer: 'A', answerSource: 'source' })
   })
 
+  it('uses chapter and source section headings while keeping unanswered numbered items', () => {
+    const questions = parseQuestions(`第一章 操作系统引论
+一．选择题
+1．哪个选项正确？
+A．甲
+B．乙
+答；B
+二．填空题
+7：补充第一项______。
+三．简答题
+1．说明原因。
+第二章 进程管理
+一．应用题
+1．计算给定作业的平均周转时间。
+解：第一项用时
+1.0
+依次求平均。
+2、按扇区数据计算长度。`)
+
+    expect(questions.map(({ sourceSection, sourceLabel, type, answerSource }) =>
+      [sourceSection, sourceLabel, type, answerSource],
+    )).toEqual([
+      ['选择题', '选择题 1', 'choice', 'source'],
+      ['填空题', '填空题 7', 'blank', 'missing'],
+      ['简答题', '简答题 1', 'short', 'missing'],
+      ['应用题', '应用题 1', 'calculation', 'source'],
+      ['应用题', '应用题 2', 'short', 'missing'],
+    ])
+    expect(questions[0].answer).toBe('B')
+    expect(questions[2].stem).toBe('说明原因。')
+    expect(questions[3].answer).toContain('1.0')
+  })
+
+  it('normalizes ordered numeric choice options and their marked multi-answer', () => {
+    const questions = parseQuestions(`一．选择题
+20．哪些选项符合条件？
+(1)第一项    (2)第二项
+（3）第三项    （4）第四项
+答： (1)、（3）、（4）
+21．下一道题？
+A．第一项
+B．第二项
+答：B`)
+    expect(questions).toHaveLength(2)
+    expect(questions[0]).toMatchObject({
+      sourceSection: '选择题', sourceLabel: '选择题 20', stem: '哪些选项符合条件？', answer: 'ACD',
+      options: [
+        { label: 'A', text: '第一项' }, { label: 'B', text: '第二项' },
+        { label: 'C', text: '第三项' }, { label: 'D', text: '第四项' },
+      ],
+    })
+  })
+
   it('parses true false questions', () => {
     const questions = parseQuestions(`
 1.开发软件就是编写程序。（  ）

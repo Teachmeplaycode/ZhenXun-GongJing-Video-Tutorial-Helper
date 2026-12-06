@@ -1,11 +1,9 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { ChevronDown, Combine, EyeOff, Loader2, Plus, RotateCcw, Scissors, Trash2 } from 'lucide-vue-next'
+import { ChevronDown, Combine, EyeOff, Plus, RotateCcw, Scissors, Trash2 } from 'lucide-vue-next'
 import { MATH_QUESTION_TYPES, QUESTION_TYPES, type ParsedQuestion, type QuestionOption, type QuestionType } from '../types'
 import { isChoiceQuestion, isVisualOnlyQuestion, QUESTION_TYPE_LABELS, visualQuestionTypeLabel } from '../services/questions/visualQuestion'
 import { canConfirmQuestionAnswer, canConfirmSuggestedAnswer } from '../services/questions/questionTypes'
-import { canSuggestChoiceAnswer } from '../services/importers/choiceSuggestions'
-import { canGenerateQuestionExplanation } from '../services/importers/questionExplanation'
 import { isMathQuestionType } from '../services/questions/mathResponse'
 import QuestionVisualImage from './QuestionVisualImage.vue'
 import QuestionFigures from './QuestionFigures.vue'
@@ -20,17 +18,11 @@ const props = defineProps<{
   assetUrl?: string
   figureUrls?: Record<string, string>
   passageMissing?: boolean
-  suggestingAnswer?: boolean
-  answerSuggestionError?: string
-  generatingExplanation?: boolean
-  explanationError?: string
 }>()
 
 const emit = defineEmits<{
   patch: [id: string, patch: Partial<ParsedQuestion>]
   confirmAnswer: [id: string, useSuggestion?: boolean]
-  suggestAnswer: [id: string]
-  generateExplanation: [id: string]
   option: [id: string, optionIndex: number, patch: Partial<QuestionOption>]
   addOption: [id: string]
   removeOption: [id: string, optionIndex: number]
@@ -45,10 +37,6 @@ const typeOptions = computed<readonly QuestionType[]>(() => hasQuestionCrop.valu
 const allowsOptions = computed(() => ['choice', 'reading', 'passage_cloze'].includes(props.question.type))
 const allowsAliases = computed(() => ['vocabulary', 'passage_cloze', 'translation'].includes(props.question.type) && !isChoiceQuestion(props.question))
 const aliases = computed(() => props.question.blankAnswers?.map((group) => group.join(' | ')).join('\n') ?? '')
-const canSuggestAnswer = computed(() => !props.passageMissing
-  && canSuggestChoiceAnswer(props.question) && !canConfirmSuggestedAnswer(props.question))
-
-const canGenerateExplanation = computed(() => !props.passageMissing && canGenerateQuestionExplanation(props.question))
 const explanationLabel = computed(() => isMathQuestionType(props.question.type) ? '解析与评分要点' : '解析')
 
 function patchText(field: 'stem' | 'passage' | 'answer' | 'explanation', event: Event) {
@@ -94,6 +82,7 @@ function patchOption(optionIndex: number, field: keyof QuestionOption, event: Ev
       <span v-else class="mono visual-index">{{ String(index + 1).padStart(2, '0') }}</span>
 
       <div class="editor-meta">
+        <span v-if="question.sourceSection && question.sourceSection !== visualQuestionTypeLabel(question)" class="muted">原文：{{ question.sourceSection }}</span>
         <span v-if="question.visual" class="page-meta">第 {{ question.visual.pageNumber }} 页</span>
         <span v-if="question.visual?.engine" class="engine-meta">{{ question.visual.engine }}</span>
         <span class="confidence">{{ Math.round(question.confidence * 100) }}%</span>
@@ -168,22 +157,8 @@ function patchOption(optionIndex: number, field: keyof QuestionOption, event: Ev
       </div>
 
       <div class="field">
-        <div class="answer-field-heading">
-          <label :for="`standard-answer-${question.id}`"><span>标准答案</span></label>
-          <button
-            v-if="canSuggestAnswer || suggestingAnswer"
-            type="button"
-            class="mini-command"
-            :disabled="suggestingAnswer"
-            :aria-busy="suggestingAnswer || undefined"
-            @click="emit('suggestAnswer', question.id)"
-          >
-            <Loader2 v-if="suggestingAnswer" class="spin" :size="14" aria-hidden="true" />
-            {{ suggestingAnswer ? '正在给答案…' : 'AI 给答案' }}
-          </button>
-        </div>
+        <label :for="`standard-answer-${question.id}`">标准答案</label>
         <textarea :id="`standard-answer-${question.id}`" :value="question.answer" rows="3" @input="patchText('answer', $event)" />
-        <small v-if="answerSuggestionError && canSuggestAnswer" class="warning" role="alert">{{ answerSuggestionError }}</small>
       </div>
       <template v-if="question.answerNeedsReview || question.optionNeedsReview">
         <div v-if="question.suggestedOptions?.length">
@@ -194,7 +169,7 @@ function patchOption(optionIndex: number, field: keyof QuestionOption, event: Ev
         </div>
         <div v-if="question.suggestedAnswer || question.answerRepairNote" class="type-review-note">
           <strong v-if="question.suggestedAnswer">AI 建议答案：{{ question.suggestedAnswer }}</strong>
-          <small v-if="question.answerRepairNote" class="muted">{{ question.answerRepairNote }}</small>
+          <div v-if="question.answerRepairNote"><span class="muted">AI 解析</span><p class="pending-answer-explanation">{{ question.answerRepairNote }}</p></div>
           <button v-if="question.suggestedAnswer && !question.answer.trim()" type="button" class="mini-command" :disabled="!canConfirmSuggestedAnswer(question)" @click="emit('confirmAnswer', question.id, true)">确认 AI 建议</button>
         </div>
         <div class="type-review-note">
@@ -211,26 +186,12 @@ function patchOption(optionIndex: number, field: keyof QuestionOption, event: Ev
       </label>
       <div class="question-explanation-block">
         <div class="field">
-          <div class="answer-field-heading">
-            <label :for="`explanation-${question.id}`">
-              <span>{{ explanationLabel }}</span>
-              <small v-if="question.explanationSource === 'ai'"> · AI 生成</small>
-              <small v-else-if="question.answerSource === 'ai'"> · AI 生成答案</small>
-            </label>
-            <button
-              v-if="canGenerateExplanation || generatingExplanation"
-              type="button"
-              class="mini-command"
-              :disabled="generatingExplanation"
-              :aria-busy="generatingExplanation || undefined"
-              @click="emit('generateExplanation', question.id)"
-            >
-              <Loader2 v-if="generatingExplanation" class="spin" :size="14" aria-hidden="true" />
-              {{ generatingExplanation ? '正在生成解析…' : 'AI 生成解析' }}
-            </button>
-          </div>
+          <label :for="`explanation-${question.id}`">
+            <span>{{ explanationLabel }}</span>
+            <small v-if="question.explanationSource === 'ai'"> · AI 生成</small>
+            <small v-else-if="question.answerSource === 'ai'"> · AI 生成答案</small>
+          </label>
           <textarea :id="`explanation-${question.id}`" :aria-label="explanationLabel" :value="question.explanation || ''" rows="2" @input="patchText('explanation', $event)" />
-          <small v-if="explanationError && !generatingExplanation" class="warning" role="alert">{{ explanationError }}</small>
         </div>
         <QuestionFigures :asset-ids="question.explanationFigureAssetIds" :asset-urls="figureUrls" label="解析图" />
       </div>
@@ -257,10 +218,8 @@ function patchOption(optionIndex: number, field: keyof QuestionOption, event: Ev
 </template>
 
 <style scoped>
-.answer-field-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+.pending-answer-explanation {
+  margin: 4px 0 0;
+  white-space: pre-wrap;
 }
 </style>

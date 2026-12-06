@@ -53,16 +53,15 @@ import { buildQuestionsFromImport, buildQuestionsFromOcrPages } from '../service
 import { importedAssetsToStudyAssets } from '../services/importers/ocrVisuals'
 import { questionFigureFields, questionFigureIds } from '../services/questions/questionFigureFields'
 import { restoreStoredDocxFigures } from '../services/importers/restoreStoredDocxFigures'
-import { recoverBankExplanations } from '../services/importers/bankOrganization'
-import { applyDocxFigureSnapshot, applyOrganizationExplanations } from '../services/db/organizationSnapshot'
+import { restoreStoredDocxSections } from '../services/importers/restoreStoredDocxSections'
+import { applyDocxFigureSnapshot, applyDocxSectionSnapshot } from '../services/db/organizationSnapshot'
 import { createManualVisualQuestion } from '../services/questions/manualVisualQuestion'
 import { canConfirmQuestionAnswer, canConfirmSuggestedAnswer, hasCompleteChoiceOptions, isPracticeQuestion, needsReadingPassage } from '../services/questions/questionTypes'
 import { isChoiceQuestion } from '../services/questions/visualQuestion'
 import { restoreLegacyWriting } from '../services/questions/legacyWriting'
 import { buildQuizSession } from '../services/quiz/session'
 import { aiRequest, getAiSettings, PENDING_IMPORT_KEY, startAiImport, startKnowledgeImport, waitForAiImport } from '../services/importers/aiImporter'
-import { applyChoiceSuggestion, canSuggestChoiceAnswer, choiceSuggestionInput, requestChoiceSuggestions } from '../services/importers/choiceSuggestions'
-import { canGenerateQuestionExplanation, questionExplanationInput, requestQuestionExplanation } from '../services/importers/questionExplanation'
+import { canSuggestAnswer } from '../services/importers/answerSuggestions'
 import { fetchAssistStatus, hintPenalty, writeAssistSettings, type AssistSettings } from '../services/assist/answerAssist'
 import { scheduleRecall } from '../services/knowledge/recall'
 import { ratingsFromRound } from '../services/knowledge/roundMemory'
@@ -89,7 +88,6 @@ let ocrPollTimer: ReturnType<typeof setTimeout> | null = null
 let ocrPollGeneration = 0
 let fileImportController: AbortController | null = null
 const retryingOrganizations = new Set<string>()
-const recoveringExplanations = new Set<string>()
 
 function canonicalChoiceKey(answer: string): string {
   return [...new Set(normalizeAnswer(answer).toUpperCase())].join('')
@@ -97,7 +95,13 @@ function canonicalChoiceKey(answer: string): string {
 
 function validateIntakeQuestion(question: ParsedQuestion) {
   const partialLanguageOptions = ['reading', 'passage_cloze'].includes(question.type) && question.options.length === 1
-  if (!isChoiceQuestion(question) && !partialLanguageOptions) return
+  if (!isChoiceQuestion(question) && !partialLanguageOptions) {
+    if (canSuggestAnswer(question)) {
+      question.answerSource = 'missing'
+      question.answerNeedsReview = true
+    }
+    return
+  }
   const completeOptions = hasCompleteChoiceOptions(question.options)
   if (completeOptions && canConfirmQuestionAnswer(question)) {
     question.answer = canonicalChoiceKey(question.answer)
@@ -313,7 +317,7 @@ export const useReviewStore = defineStore('review', {
               if (multiFile) imported = await this.collectOcrImport(imported, signal)
               signal.throwIfAborted()
               set = await this.persistImportedFile(imported, item.jobId,
-                settings.mode === 'questions' ? { file, organize: false } : undefined)
+                settings.mode === 'questions' ? { file, organize: false, aiReviewDisabled: true } : undefined)
             }
             item.studySetId = set.id
             item.importWarnings = set.importWarnings
@@ -439,7 +443,7 @@ export const useReviewStore = defineStore('review', {
       return { ...imported, text, ocr: { ...ocr, assets: [...assets.values()] } }
     },
 
-    async persistImportedFile(imported: ImportedText, jobId?: string, source?: { file: File; organize: boolean }): Promise<StudySet> {
+    async persistImportedFile(imported: ImportedText, jobId?: string, source?: { file: File; organize: boolean; aiReviewDisabled?: boolean }): Promise<StudySet> {
       const id = jobId ? `set_${jobId}` : createId('set')
       const existing = this.recentSets.find((set) => set.id === id)
       if (existing) return existing
@@ -450,11 +454,12 @@ export const useReviewStore = defineStore('review', {
       }
       const now = Date.now()
       const sourceAssetId = source ? `${id}_source` : undefined
+      const isDocx = /\.docx$/i.test(imported.sourceFile)
       const figureAssets = imported.figureAssets ?? []
       const figureIds = new Set(figureAssets.map(({ id }) => id))
       const pendingFigures = new Set(imported.unassignedFigureAssetIds)
       for (const question of questions) {
-        if (source?.organize) validateIntakeQuestion(question)
+        if (source && !source.aiReviewDisabled) validateIntakeQuestion(question)
         for (const field of questionFigureFields) {
           const ids = question[field]
           if (ids) question[field] = [...new Set(ids.filter((id) => figureIds.has(id) && !pendingFigures.has(id)))]
@@ -467,7 +472,9 @@ export const useReviewStore = defineStore('review', {
         title: imported.title,
         sourceFile: imported.sourceFile,
         ...(sourceAssetId ? { sourceAssetId } : {}),
-        ...(/\.docx$/i.test(imported.sourceFile) && figureAssets.length ? { docxFigureRecovery: { addedQuestionIds: [] } } : {}),
+        ...(isDocx && figureAssets.length ? { docxFigureRecovery: { addedQuestionIds: [] } } : {}),
+        ...(isDocx && questions.some((question) => question.sourceSection) ? { docxSectionsRecovered: true } : {}),
+        ...(source?.aiReviewDisabled ? { aiReviewDisabled: true } : {}),
         ...(source?.organize ? { aiOrganization: { status: 'queued' as const, requestId: crypto.randomUUID() } } : {}),
         questions,
         knowledge,
@@ -521,6 +528,7 @@ export const useReviewStore = defineStore('review', {
       this.codeLanguages = {}
       this.hintUsage = {}
       this.unlockedIndex = 1
+      this.loadedStudySetId = ''
       this.currentSet = cloneStudySet(studySet)
       const activeSet = this.currentSet
       const questions = activeSet.questions.map((question) => restoreLegacyWriting(question, studySet.sourceFile))
@@ -544,22 +552,15 @@ export const useReviewStore = defineStore('review', {
         }
       }
       if (this.currentSet !== activeSet) return
-      if (activeSet.aiOrganization?.status === 'complete' && activeSet.aiOrganization.jobId &&
-        !activeSet.aiOrganization.explanationsMerged && !recoveringExplanations.has(activeSet.id) &&
-        activeSet.questions.some((question) => !question.ignored && question.answer.trim() && !question.explanation?.trim())) {
-        const requestId = activeSet.aiOrganization.requestId
-        recoveringExplanations.add(activeSet.id)
-        void recoverBankExplanations(activeSet).then((saved) => {
-          if (!saved || saved.aiOrganization?.requestId !== requestId || !saved.aiOrganization.explanationsMerged) return
+      if (activeSet.sourceAssetId && !activeSet.docxSectionsRecovered && /\.docx$/i.test(activeSet.sourceFile)) {
+        const saved = await restoreStoredDocxSections(activeSet).catch(() => undefined)
+        if (saved) {
           this.recentSets = this.recentSets.map((set) => set.id === saved.id ? saved : set)
-          const current = this.currentSet
-          if (current?.id !== saved.id || current.aiOrganization?.requestId !== requestId) return
-          applyOrganizationExplanations(current, saved)
-          current.aiOrganization = saved.aiOrganization
-        }).catch(() => {
-          // Opening a saved bank does not depend on the AI service being available.
-        }).finally(() => recoveringExplanations.delete(activeSet.id))
+          if (this.currentSet === activeSet) applyDocxSectionSnapshot(activeSet, saved)
+        }
       }
+      if (this.currentSet !== activeSet) return
+      this.loadedStudySetId = activeSet.id
       this.reviewStats = await listReviewStats(studySet.id)
       this.knowledgeStats = await listKnowledgeStats(studySet.id)
       ;[this.mistakes, this.snapshots] = await Promise.all([listMistakes(studySet.id), listSnapshots(studySet.id)])
@@ -614,6 +615,7 @@ export const useReviewStore = defineStore('review', {
 
     resetActiveStudySet() {
       this.stopOcrPolling()
+      this.loadedStudySetId = ''
       this.currentSet = null
       this.replaceAssetUrls({})
       this.reviewStats = []
@@ -654,63 +656,6 @@ export const useReviewStore = defineStore('review', {
       this.touchCurrentSet()
     },
 
-    async generateQuestionExplanation(id: string) {
-      const set = this.currentSet
-      const question = set?.questions.find((item) => item.id === id)
-      if (!set || !question || !canGenerateQuestionExplanation(question) || needsReadingPassage(question, set.origin)) return
-      const key = `${set.id}:${id}`
-      if (this.explanationRequestsPending[key]) return
-      const input = questionExplanationInput(question)
-      const original = JSON.stringify(input)
-      const type = question.type
-      this.explanationRequestsPending[key] = true
-      delete this.explanationErrors[key]
-      try {
-        const { explanation } = await requestQuestionExplanation(input)
-        if (this.currentSet !== set || !set.questions.includes(question) || question.type !== type
-          || !canGenerateQuestionExplanation(question)
-          || JSON.stringify(questionExplanationInput(question)) !== original) return
-
-        const text = explanation?.trim()
-        if (!text) {
-          this.explanationErrors[key] = 'AI 暂无足够依据生成解析。'
-          return
-        }
-        question.explanation = text
-        question.explanationSource = 'ai'
-        await this.saveCurrentSet()
-      } catch (error) {
-        if (this.currentSet === set) this.explanationErrors[key] = error instanceof Error ? error.message : '暂时无法生成解析，请重试。'
-      } finally {
-        delete this.explanationRequestsPending[key]
-      }
-    },
-
-    async suggestQuestionAnswer(id: string) {
-      const set = this.currentSet
-      const question = set?.questions.find((item) => item.id === id)
-      if (!set || !question || !canSuggestChoiceAnswer(question)) return
-      const key = `${set.id}:${id}`
-      if (this.answerSuggestionsPending[key]) return
-      const original = JSON.stringify(choiceSuggestionInput(question))
-      this.answerSuggestionsPending[key] = true
-      delete this.answerSuggestionErrors[key]
-      try {
-        const { suggestions } = await requestChoiceSuggestions([question])
-        if (this.currentSet !== set || !set.questions.includes(question)
-          || JSON.stringify(choiceSuggestionInput(question)) !== original) return
-        if (!applyChoiceSuggestion(question, suggestions[id])) {
-          this.answerSuggestionErrors[key] = 'AI 没有足够依据判断这道题。'
-          return
-        }
-        await this.saveCurrentSet()
-      } catch (error) {
-        if (this.currentSet === set) this.answerSuggestionErrors[key] = error instanceof Error ? error.message : '暂时无法给出答案，请重试。'
-      } finally {
-        delete this.answerSuggestionsPending[key]
-      }
-    },
-
     confirmQuestionAnswer(id: string, useSuggestion = false) {
       const question = this.currentSet?.questions.find((item) => item.id === id)
       if (!question || !(question.answerNeedsReview || question.optionNeedsReview)) return
@@ -740,6 +685,12 @@ export const useReviewStore = defineStore('review', {
       if (isChoiceQuestion(question)) question.answer = canonicalChoiceKey(question.answer)
       this.touchCurrentSet()
       this.clampQuizCount()
+      if (useSuggestion) {
+        const confirmedSet = this.currentSet
+        void this.saveCurrentSet().catch(() => {
+          if (this.currentSet === confirmedSet) this.error = '确认结果暂未保存，请重试保存。'
+        })
+      }
     },
 
     updateQuestionVisual(id: string, box: OcrBox) {

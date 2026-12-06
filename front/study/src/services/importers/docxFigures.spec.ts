@@ -78,7 +78,7 @@ describe('bindDocxFigures', () => {
       ['第 1 题（题目见原图）', ''],
       ['解释上下文切换。', '保存并恢复状态'],
     ])
-    expect(bound.questions[0].figureAssetIds).toEqual(['question-only'])
+    expect(bound.questions[0]).toMatchObject({ sourceSection: '简答题', figureAssetIds: ['question-only'] })
     expect(bound.unassignedFigureAssetIds).toEqual([])
   })
 })

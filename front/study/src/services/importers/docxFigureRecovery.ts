@@ -37,8 +37,7 @@ function withRecoveredFigures(question: ParsedQuestion, recovered: ParsedQuestio
   return changed ?? question
 }
 
-/** Recover Word figures without changing saved answers, edits, question IDs, or bank order. */
-export function reconcileDocxFigureQuestions(existing: ParsedQuestion[], recovered: ParsedQuestion[]): ParsedQuestion[] {
+function matchingDocxRows(existing: ParsedQuestion[], recovered: ParsedQuestion[]) {
   const pairs = new Map<number, number>()
   const pairedOld = new Set<number>()
   const existingRaw = indexBy(existing, rawAnchor)
@@ -56,6 +55,23 @@ export function reconcileDocxFigureQuestions(existing: ParsedQuestion[], recover
       pairedOld.add(oldIndices[0])
     }
   }
+  return { pairs, existingRaw, existingStem }
+}
+
+
+/** Carry the original section to exact, unique matches without changing saved quiz fields. */
+export function reconcileDocxQuestionSections(existing: ParsedQuestion[], recovered: ParsedQuestion[]): ParsedQuestion[] {
+  const { pairs } = matchingDocxRows(existing, recovered)
+  const sectionsByIndex = new Map([...pairs].map(([newIndex, oldIndex]) => [oldIndex, recovered[newIndex].sourceSection]))
+  return existing.map((question, index) => {
+    const sourceSection = sectionsByIndex.get(index)
+    return sourceSection && !question.sourceSection ? { ...question, sourceSection } : question
+  })
+}
+
+/** Recover Word figures without changing saved answers, edits, question IDs, or bank order. */
+export function reconcileDocxFigureQuestions(existing: ParsedQuestion[], recovered: ParsedQuestion[]): ParsedQuestion[] {
+  const { pairs, existingRaw, existingStem } = matchingDocxRows(existing, recovered)
   if (!pairs.size) return existing
 
   const before = new Map<number, ParsedQuestion[]>()
@@ -73,7 +89,7 @@ export function reconcileDocxFigureQuestions(existing: ParsedQuestion[], recover
       return
     }
     const raw = rawAnchor(question)
-    const numbered = /^(?:\d{1,4}(?:[.、)]|$)|第\d{1,4}题)/.test(raw)
+    const numbered = /^(?:\d{1,4}(?:[.、):：]|$)|第\d{1,4}题)/.test(raw)
     if (!numbered || !questionFigureIds(question).length || existingIds.has(question.id)
       || existingRaw.has(raw) || existingStem.has(stemAnchor(question))) return
     const insertions = previousMatch === undefined ? before : after

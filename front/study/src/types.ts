@@ -102,6 +102,7 @@ export type ParsedQuestion = {
   suggestedOptions?: QuestionOption[]
   answerRepairNote?: string
   sourceLabel?: string
+  sourceSection?: string
   blankAnswers?: string[][]
   programming?: ProgrammingQuestion
   knowledgeIds?: string[]
@@ -136,6 +137,9 @@ export type StudySet = {
   sourceFile: string
   sourceAssetId?: string
   docxFigureRecovery?: { addedQuestionIds: string[] }
+  docxSectionsRecovered?: boolean
+  aiReviewDisabled?: boolean
+  aiSupplemented?: boolean
   aiOrganization?: StudySetAiOrganization
   questions: ParsedQuestion[]
   knowledge?: KnowledgePoint[]

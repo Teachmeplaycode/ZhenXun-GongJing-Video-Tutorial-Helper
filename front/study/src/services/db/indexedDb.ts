@@ -4,7 +4,7 @@ import { isManualAssessment, summarizeScore } from '../grading/grader'
 import { applyResults, mistakeId } from '../mistakes/mistakeBook'
 import { restoreQuestionType } from '../questions/questionTypes'
 import { restoreLegacyWriting } from '../questions/legacyWriting'
-import { applyDocxFigureSnapshot, applyOrganizationExplanations, applyOrganizationSnapshot } from './organizationSnapshot'
+import { applyDocxFigureSnapshot, applyDocxSectionSnapshot, applyOrganizationExplanations, applyOrganizationSnapshot } from './organizationSnapshot'
 
 const DEFERRED_BY_USER = '保留为待复习'
 
@@ -193,14 +193,21 @@ export async function saveStudySet(studySet: StudySet): Promise<void> {
   const saved = await tx.store.get(studySet.id)
   const next = cloneForDb(studySet)
   if (saved?.docxFigureRecovery && !next.docxFigureRecovery) applyDocxFigureSnapshot(next, saved)
+  if (saved?.docxSectionsRecovered && !next.docxSectionsRecovered) applyDocxSectionSnapshot(next, saved)
   if (saved?.aiOrganization) {
     if (saved.aiOrganization.status === 'complete' &&
       (saved.aiOrganization.requestId !== studySet.aiOrganization?.requestId || studySet.aiOrganization?.status !== 'complete')) {
       applyOrganizationSnapshot(next, saved)
-    } else if (saved.aiOrganization.explanationsMerged && !next.aiOrganization?.explanationsMerged) {
-      applyOrganizationExplanations(next, saved)
+    } else {
+      if (saved.aiOrganization.explanationsMerged && !next.aiOrganization?.explanationsMerged) {
+        applyOrganizationExplanations(next, saved)
+      }
     }
     next.aiOrganization = saved.aiOrganization
+  }
+  if (saved?.aiSupplemented !== undefined && !next.aiSupplemented) {
+    applyOrganizationSnapshot(next, saved)
+    next.aiSupplemented = saved.aiSupplemented
   }
   await tx.store.put(next)
   await tx.done
@@ -222,6 +229,18 @@ export async function updateOrganizingStudySet(
     update(set)
     return true
   }, assets)
+}
+
+export async function updateBankSupplement(
+  id: string,
+  update: (set: StudySet) => void,
+): Promise<StudySet | undefined> {
+  return updateStudySetWithAssets(id, (set) => {
+    if (set.aiReviewDisabled || set.aiSupplemented || set.aiOrganization?.status === 'queued' ||
+      set.aiOrganization?.status === 'processing') return false
+    update(set)
+    return true
+  }, [], true)
 }
 
 export async function updateCompletedOrganization(
@@ -250,6 +269,19 @@ export async function updateDocxFigureLayout(
     update(set)
     return true
   }, assets, true)
+}
+
+export async function updateDocxQuestionSections(
+  id: string,
+  sourceAssetId: string,
+  update: (set: StudySet) => void,
+): Promise<StudySet | undefined> {
+  return updateStudySetWithAssets(id, (set) => {
+    if (set.sourceAssetId !== sourceAssetId || set.docxSectionsRecovered) return false
+    update(set)
+    set.docxSectionsRecovered = true
+    return true
+  }, [], true)
 }
 
 async function updateStudySetWithAssets(

@@ -68,6 +68,7 @@ function isQuizPayload(payload: unknown): payload is ImportedText {
 }
 
 function isStructuredQuestion(question: ParsedQuestion, hasSection: boolean) {
+  if (question.sourceSection && question.stem.trim()) return true
   if (hasSection && question.figureAssetIds?.length && /^\d{1,3}$/.test(question.raw.trim()) && /（题目见原图）$/.test(question.stem)) return true
   const [firstLine = '', ...lines] = question.raw.trim().split('\n')
   const stem = firstLine.replace(NUMBERED_STEM, '').trim() || question.stem

@@ -1,10 +1,14 @@
 import type { ParsedQuestion, QuestionType, ReadingWritingQuestionType } from '../../types'
 import { hasCompleteChoiceOptions, isReadingWritingQuestionType } from '../questions/questionTypes'
 
-export const annotatedAnswerMarker = /^\s*(?:参考答案|答案|回答|答|解|(?:reference\s+)?answer|solution)\s*[:：]\s*(.*)$/i
-const sectionMarker = /^\s*[一二三四五六七八九十]+[、.．]\s*(单项选择|多项选择|选择|填空|判断|简答|编程|计算|论述)题/
-const numberedMarker = /^\s*(?:#{1,6}\s*)?\d+[.．、)]\s*(.+)$/
-const typeMap: Record<string, QuestionType> = { 单项选择: 'choice', 多项选择: 'choice', 选择: 'choice', 填空: 'blank', 判断: 'true_false', 简答: 'short', 编程: 'code', 计算: 'calculation', 论述: 'short' }
+export const annotatedAnswerMarker = /^\s*(?:参考答案|答案|回答|答|解|(?:reference\s+)?answer|solution)\s*[:：;；，]\s*(.*)$/i
+const sectionMarker = /^\s*(?:#{1,6}\s*)?(?:[一二三四五六七八九十]+[、.．）)]\s*)?(单项选择|多项选择|选择|填空|判断|是非|简答|问答|编程|计算|论述|应用)题\s*(?:[（(][^\n）)]*[）)])?\s*[:：]?\s*$/
+export const annotatedChapterHeading = /^\s*(?:#{1,6}\s*)?(?:第[一二三四五六七八九十百\d]+章(?:\s|[、：:]|$)|chapter\s+\d+\b)/i
+const numberedMarker = /^\s*(?:#{1,6}\s*)?(\d+)\s*(?:[.．:：](?!\d)|[、)）])\s*(.+)$/
+const typeMap: Record<string, QuestionType> = {
+  单项选择: 'choice', 多项选择: 'choice', 选择: 'choice', 填空: 'blank', 判断: 'true_false', 是非: 'true_false',
+  简答: 'short', 问答: 'short', 编程: 'code', 计算: 'calculation', 论述: 'short', 应用: 'short',
+}
 const specializedSectionMarker = /^\s*(?:#{1,6}\s*)?(?:(?:[一二三四五六七八九十]+|\d+)[、.．)]\s*)?(?:(?:高数|高等数学|数学)\s*)?(计算|运算|作图|绘图|画图|证明)题\s*(?:[（(][^\n）)]*[）)])?\s*[:：]?\s*$/
 const specializedAnalysisMarker = /^\s*(?:参考解析|解析|解题思路|评分标准|评分要点|评分细则)\s*[:：]\s*(.*)$/
 const languageSectionMarker = /^\s*(?:#{1,6}\s*)?(?:(?:[一二三四五六七八九十]+|\d+)[、.．)]\s*)?(?:(?:Part|Section)\s+[A-Z\d]+[.：:\s]+)?(?:英语\s*|English\s+)?(词汇拼写|词汇题?|阅读理解题?|阅读题|完形填空题?|英汉互译|翻译题?|写作题?|作文|Vocabulary|Reading(?:\s+Comprehension)?|Cloze(?:\s+Test)?|Translation|Writing)\s*(?:[（(][^\n）)]*[）)])?\s*[:：]?\s*$/i
@@ -15,7 +19,7 @@ const labels: Record<QuestionType, string> = {
   reading: '阅读理解', writing: '写作', passage_cloze: '完形填空', translation: '翻译', vocabulary: '词汇',
 }
 
-type Block = { lines: string[]; hint?: QuestionType; passage: string; number: number }
+type Block = { lines: string[]; hint?: QuestionType; sourceSection?: string; passage: string; number: number }
 
 function languageSectionType(line: string): ReadingWritingQuestionType | undefined {
   const heading = line.match(languageSectionMarker)?.[1].toLowerCase()
@@ -34,8 +38,15 @@ function specializedSectionType(line: string): QuestionType | undefined {
   return heading === '计算' || heading === '运算' ? 'calculation' : 'drawing'
 }
 
+export function annotatedQuestionSection(line: string) {
+  const section = line.match(sectionMarker)?.[1]
+  if (section) return { label: `${section}题`, type: typeMap[section] }
+  const type = languageSectionType(line) ?? specializedSectionType(line)
+  return type ? { label: labels[type], type } : undefined
+}
+
 export function specializedPromptType(line: string): QuestionType | undefined {
-  const prompt = (line.match(numberedMarker)?.[1] ?? line).trim().replace(/^请\s*/, '')
+  const prompt = (line.match(numberedMarker)?.[2] ?? line).trim().replace(/^请\s*/, '')
   if (/^(?:作图|绘图|画图|画出|绘制|绘出)/.test(prompt)) return 'drawing'
   if (/^(?:证明|求证|试证|证[:：])/.test(prompt)) return 'proof'
   if (/^(?:计算(?!机)|求解|求出|求(?=函数|导数|极限|积分|下列|最大|最小|和|值|面积|体积|[:：\s]))/.test(prompt)) return 'calculation'
@@ -46,24 +57,25 @@ function isSpecializedType(type: QuestionType | undefined): boolean {
 }
 
 export function hasAnnotatedSections(text: string): boolean {
-  return text.split('\n').some((line) => languageSectionType(line) || specializedSectionType(line))
+  return text.split('\n').some((line) => annotatedQuestionSection(line))
 }
 
 export function parseAnnotatedQuestions(text: string): ParsedQuestion[] {
   const blocks: Block[] = []
   let current: Block | undefined
   let hint: QuestionType | undefined
+  let sourceSection: string | undefined
   let passage: string[] = []
   let number = 0
   let answered = false
 
   for (const line of text.split('\n')) {
-    const section = line.match(sectionMarker)
-    const sectionType = languageSectionType(line) ?? specializedSectionType(line) ?? (section ? typeMap[section[1]] : undefined)
-    if (sectionType) {
+    const section = annotatedQuestionSection(line)
+    if (section || annotatedChapterHeading.test(line)) {
       if (current) blocks.push(current)
       current = undefined
-      hint = sectionType
+      hint = section?.type
+      sourceSection = section?.label
       passage = []
       number = 0
       answered = false
@@ -82,11 +94,12 @@ export function parseAnnotatedQuestions(text: string): ParsedQuestion[] {
       else if (passage.length) passage.push(line)
       continue
     }
-    const numbered = numberedMarker.test(line) || /^\s*编程题[一二三四五六七八九十\d]+/.test(line)
+    const numberedMatch = line.match(numberedMarker)
     const isAnswer = annotatedAnswerMarker.test(line)
+    const numbered = Boolean(numberedMatch) || /^\s*编程题[一二三四五六七八九十\d]+/.test(line)
     if (sharedPassage && !current && !numbered) {
       if (isAnswer && passage.length) {
-        current = { lines: passage, hint, passage: '', number: ++number }
+        current = { lines: passage, hint, sourceSection, passage: '', number: ++number }
         passage = []
       } else {
         passage.push(line)
@@ -96,7 +109,8 @@ export function parseAnnotatedQuestions(text: string): ParsedQuestion[] {
     const nextUnnumbered = answered && ['choice', 'blank', 'true_false'].includes(hint ?? '') && !isAnswer
     if (numbered || nextUnnumbered || (!current && hint)) {
       if (current) blocks.push(current)
-      current = { lines: [], hint, passage: passage.join('\n').trim(), number: ++number }
+      number = numberedMatch ? Number(numberedMatch[1]) : number + 1
+      current = { lines: [], hint, sourceSection, passage: passage.join('\n').trim(), number }
       answered = false
     }
     if (!current) continue
@@ -107,12 +121,22 @@ export function parseAnnotatedQuestions(text: string): ParsedQuestion[] {
   return blocks.filter((block) => isReadingWritingQuestionType(block.hint) || isSpecializedType(block.hint)
     || (!block.hint && specializedPromptType(block.lines[0] ?? ''))
     || block.lines.some((line) => annotatedAnswerMarker.test(line))
+    || (block.sourceSection && numberedMarker.test(block.lines[0] ?? ''))
     || hasNumberedChoiceOptions(block)).map(parseBlock)
 }
 
 function parseOptions(lines: string[]) {
   return Array.from(lines.join('\n').matchAll(/(?:^|\n|(?<=[^A-Za-z]))([A-H])\s*[.．、]\s*([\s\S]*?)(?=\s*[A-H]\s*[.．、]|$)/g))
     .map((match) => ({ label: match[1], text: match[2].trim() }))
+}
+
+const numericOptionPrefix = /^\s*[（(][1-8][）)]/
+
+function parseNumericOptions(lines: string[]) {
+  if (!numericOptionPrefix.test(lines[0] ?? '')) return []
+  const rows = [...lines.join('\n').matchAll(/(?:^|\s)[（(]([1-8])[）)]\s*([\s\S]*?)(?=\s+[（(][1-8][）)]|$)/g)]
+  if (rows.length < 2 || rows.some((row, index) => Number(row[1]) !== index + 1 || !row[2].trim())) return []
+  return rows.map((row, index) => ({ label: 'ABCDEFGH'[index], text: row[2].trim() }))
 }
 
 function hasNumberedChoiceOptions(block: Block): boolean {
@@ -123,24 +147,35 @@ function hasNumberedChoiceOptions(block: Block): boolean {
 function parseBlock(block: Block, index: number): ParsedQuestion {
   const markerIndex = block.lines.findIndex((line) => annotatedAnswerMarker.test(line))
   const inferredType = specializedPromptType(block.lines[0] ?? '')
-  const analysisIndex = isSpecializedType(block.hint ?? inferredType)
+  const typeHint = block.sourceSection === '应用题' ? inferredType ?? 'short' : block.hint
+  const analysisIndex = isSpecializedType(typeHint ?? inferredType)
     ? block.lines.findIndex((line) => specializedAnalysisMarker.test(line)) : -1
   const stemEnd = Math.min(markerIndex < 0 ? block.lines.length : markerIndex, analysisIndex < 0 ? block.lines.length : analysisIndex)
   const before = block.lines.slice(0, stemEnd).filter((line) => line.trim())
-  const first = before.shift()?.replace(/^\s*(?:#{1,6}\s*)?\d+[.．、)]\s*/, '').trim() ?? ''
-  const detectedOptions = parseOptions(before)
+  const firstLine = before.shift() ?? ''
+  const first = (firstLine.match(numberedMarker)?.[2] ?? firstLine).trim()
+  const letteredOptions = parseOptions(before)
+  const numericOptions = typeHint === 'choice' && !letteredOptions.length ? parseNumericOptions(before) : []
+  const detectedOptions = numericOptions.length ? numericOptions : letteredOptions
   const answerTail = block.lines.slice(markerIndex + 1, analysisIndex > markerIndex ? analysisIndex : undefined)
   const rawAnswer = markerIndex < 0 ? '' : [block.lines[markerIndex].match(annotatedAnswerMarker)?.[1] ?? '', ...answerTail].join('\n').trim()
-  const type = block.hint ?? (detectedOptions.length >= 2 ? 'choice' : /^[√×]/.test(rawAnswer) ? 'true_false' : /_{2,}/.test(first) ? 'blank' : inferredType ?? 'short')
-  const options = isSpecializedType(type) ? [] : detectedOptions
+  const type = typeHint ?? (detectedOptions.length >= 2 ? 'choice' : /^[√×]/.test(rawAnswer) ? 'true_false' : /_{2,}/.test(first) ? 'blank' : inferredType ?? 'short')
+  const options = ['choice', 'reading', 'passage_cloze'].includes(type) ? detectedOptions : []
   const choice = type === 'choice' || ((type === 'reading' || type === 'passage_cloze') && options.length >= 2)
   let answer = rawAnswer
   let explanation = ''
   if (choice || type === 'true_false') {
-    const token = rawAnswer.match(choice ? /^([A-H](?:[\s、,，]*[A-H])*)/i : /^([√×对错])/)
+    const token = rawAnswer.match(numericOptions.length
+      ? /^([（(][1-8][）)](?:[\s、,，]+[（(][1-8][）)])*)/
+      : choice ? /^([A-H](?:[\s、,，]*[A-H])*)/i : /^([√×对错])/)
     if (token) {
-      answer = token[1].replace(/[\s、,，]/g, '').toUpperCase().replace('对', '√').replace('错', '×')
-      explanation = rawAnswer.slice(token[0].length).trim().replace(/^[（(]([\s\S]*)[）)]$/, '$1')
+      const normalized = numericOptions.length
+        ? [...token[1].matchAll(/[（(]([1-8])[）)]/g)].map((match) => numericOptions[Number(match[1]) - 1]?.label)
+        : [token[1].replace(/[\s、,，]/g, '').toUpperCase().replace('对', '√').replace('错', '×')]
+      if (normalized.length && normalized.every(Boolean)) {
+        answer = normalized.join('')
+        explanation = rawAnswer.slice(token[0].length).trim().replace(/^[（(]([\s\S]*)[）)]$/, '$1')
+      }
     }
   } else if (isSpecializedType(type)) {
     if (analysisIndex >= 0) {
@@ -154,7 +189,8 @@ function parseBlock(block: Block, index: number): ParsedQuestion {
       explanation = rawAnswer.slice(split).trim().replace(/^[（(]([\s\S]*)[）)]$/, '$1')
     }
   }
-  const questionText = [first, ...(options.length ? before.filter((line) => !/^\s*[A-H]\s*[.．、]/.test(line)) : before)].join('\n').trim()
+  const optionPrefix = numericOptions.length ? numericOptionPrefix : /^\s*[A-H]\s*[.．、]/
+  const questionText = [first, ...(options.length ? before.filter((line) => !optionPrefix.test(line)) : before)].join('\n').trim()
   const stem = [block.passage, questionText].filter(Boolean).join('\n\n')
   const aliases = answer.match(/^(.+?)[（(]([^（）()]+)[）)]$/)
   const blankAnswers = type === 'blank'
@@ -164,7 +200,8 @@ function parseBlock(block: Block, index: number): ParsedQuestion {
     : choice ? undefined : parseLanguageKeys(type, stem, answer)
   return {
     id: `q_${Date.now().toString(36)}_${index}`, type, stem, options, answer, explanation, blankAnswers,
-    sourceLabel: `${labels[type]} ${block.number}`,
+    sourceLabel: `${block.sourceSection === '应用题' ? block.sourceSection : labels[type]} ${block.number}`,
+    ...(block.sourceSection ? { sourceSection: block.sourceSection } : {}),
     answerSource: answer ? 'source' : 'missing', raw: block.lines.join('\n'), confidence: answer ? 0.95 : 0.5,
     warnings: answer ? [] : ['未识别到标准答案'], enabled: true,
   }

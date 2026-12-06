@@ -1,28 +1,25 @@
-import type { ParsedQuestion } from '../../types'
-import { canConfirmQuestionAnswer } from '../questions/questionTypes'
+import type { ImportMode, ParsedQuestion } from '../../types'
+import { canConfirmQuestionAnswer, needsReadingPassage } from '../questions/questionTypes'
 import { isVisualOnlyQuestion } from '../questions/visualQuestion'
+import { answerSuggestionInput } from './answerSuggestions'
 import { aiRequest } from './aiImporter'
 
-export function canGenerateQuestionExplanation(question: ParsedQuestion) {
+export function canGenerateQuestionExplanation(question: ParsedQuestion, origin?: ImportMode) {
   return !question.ignored && !question.answerNeedsReview && !question.optionNeedsReview
     && !question.explanation?.trim() && Boolean(question.stem.trim())
     && !isVisualOnlyQuestion(question) && canConfirmQuestionAnswer(question)
+    && !needsReadingPassage(question, origin)
 }
 
 export function questionExplanationInput(question: ParsedQuestion) {
-  const passage = question.passage?.trim()
-  return {
-    stem: question.stem.trim(),
-    options: question.options.map(({ label, text }) => ({ label: label.trim().toUpperCase(), text: text.trim() })),
-    answer: question.answer.trim(),
-    ...(passage ? { passage } : {}),
-  }
+  return { ...answerSuggestionInput(question), answer: question.answer.trim() }
 }
 
-export function requestQuestionExplanation(input: ReturnType<typeof questionExplanationInput>) {
-  return aiRequest<{ explanation: string }>('/answers/explain', {
+export function requestQuestionExplanations(questions: ParsedQuestion[], signal?: AbortSignal) {
+  return aiRequest<{ explanations: Record<string, string> }>('/answers/explain/batch', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(input),
+    body: JSON.stringify({ questions: questions.map(questionExplanationInput) }),
+    signal,
   })
 }

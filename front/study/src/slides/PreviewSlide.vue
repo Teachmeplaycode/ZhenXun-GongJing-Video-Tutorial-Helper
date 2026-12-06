@@ -5,6 +5,7 @@ import ImportOrganizationStatus from '../components/ImportOrganizationStatus.vue
 import OcrPageInspector from '../components/OcrPageInspector.vue'
 import QuestionEditor from '../components/QuestionEditor.vue'
 import { needsReadingPassage } from '../services/questions/questionTypes'
+import { visualQuestionTypeLabel } from '../services/questions/visualQuestion'
 import { useReviewStore } from '../stores/review'
 import type { OcrBox, ParsedQuestion, QuestionType } from '../types'
 
@@ -17,6 +18,7 @@ const showSettings = ref(false)
 const draggedQuestionId = ref('')
 const previewFilter = ref<PreviewFilter>('current')
 const missingOnly = ref(false)
+const selectedSourceSection = ref('')
 
 const questions = computed(() => store.currentSet?.questions ?? [])
 const missingPassageIds = computed(() => new Set(
@@ -34,7 +36,7 @@ const typeReviewText = computed(() => {
 })
 const ocrPages = computed(() => store.currentSet?.ocr?.pages ?? [])
 const currentPageQuestions = computed(() => questions.value.filter((question) => question.visual?.pageNumber === selectedPageNumber.value))
-const visibleQuestions = computed(() => {
+const questionsByStatus = computed(() => {
   let items = questions.value
 
   if (previewFilter.value === 'current' && ocrPages.value.length) {
@@ -53,6 +55,27 @@ const visibleQuestions = computed(() => {
 
   return items
 })
+
+function sectionForQuestion(question: ParsedQuestion): string {
+  return question.sourceSection || visualQuestionTypeLabel(question)
+}
+
+const sourceSections = computed(() => {
+  if (!questions.value.some((question) => question.sourceSection)) return []
+  const counts = new Map(questions.value.map((question) => [sectionForQuestion(question), 0]))
+  for (const question of questionsByStatus.value) {
+    const section = sectionForQuestion(question)
+    counts.set(section, (counts.get(section) ?? 0) + 1)
+  }
+  return [...counts].map(([label, count]) => ({ label, count }))
+})
+const visibleQuestions = computed(() => {
+  const section = selectedSourceSection.value
+  if (!section || !sourceSections.value.some(({ label }) => label === section)) return questionsByStatus.value
+  return questionsByStatus.value.filter((question) => sectionForQuestion(question) === section)
+})
+
+const isBackfillingAnswers = computed(() => Boolean(store.currentSet?.id && store.answerBackfillBankId === store.currentSet.id))
 
 const lowConfidenceCount = computed(() => questions.value.filter((question) => question.confidence < 0.65 && !question.ignored).length)
 const missingAnswerCount = computed(() => questions.value.filter((question) => !question.answer.trim() && !question.ignored).length)
@@ -79,6 +102,8 @@ watch(
   },
   { immediate: true },
 )
+
+watch(() => store.currentSet?.id, () => { selectedSourceSection.value = '' })
 
 watch(
   visibleQuestions,
@@ -180,12 +205,13 @@ function updateMissingAnswerType(event: Event) {
       </div>
     </header>
 
-    <div v-if="store.currentSet?.aiOrganization || ocrProgressText || typeReviewText || (store.importing && store.aiJob) || store.error || store.browserOcrMessage" class="banners">
+    <div v-if="store.currentSet?.aiOrganization || ocrProgressText || typeReviewText || (store.importing && store.aiJob) || store.error || store.browserOcrMessage || isBackfillingAnswers" class="banners">
       <ImportOrganizationStatus
         v-if="store.currentSet?.aiOrganization"
         :organization="store.currentSet.aiOrganization"
         @retry="store.currentSet && store.retryAiOrganization(store.currentSet.id)"
       />
+      <p v-if="isBackfillingAnswers" class="banner" role="status"><Loader2 :size="15" class="spin" /> AI 正在补全缺失答案与解析</p>
       <p v-if="store.importing && store.aiJob" class="banner" role="status"><Loader2 :size="15" class="spin" /> {{ store.aiJob.stage }}</p>
       <p v-if="ocrProgressText" class="banner" :class="{ 'banner--error': store.currentSet?.ocr?.status === 'failed' }">{{ ocrProgressText }}</p>
       <p v-if="typeReviewText" class="banner" role="status">{{ typeReviewText }}</p>
@@ -204,6 +230,18 @@ function updateMissingAnswerType(event: Event) {
         <button type="button" :class="{ active: previewFilter === 'ignored' }" :aria-pressed="previewFilter === 'ignored'" @click="previewFilter = 'ignored'">已忽略 {{ ignoredCount }}</button>
       </div>
       <button type="button" class="chip" :aria-pressed="missingOnly" :disabled="!missingAnswerCount" @click="missingOnly = !missingOnly">只看缺答案 {{ missingAnswerCount }}</button>
+    </div>
+
+    <div v-if="sourceSections.length" class="source-section-filter" role="group" aria-label="按原文题型筛选">
+      <span class="source-section-filter__label">原文题型</span>
+      <button type="button" :aria-pressed="!selectedSourceSection" @click="selectedSourceSection = ''">全部题型</button>
+      <button
+        v-for="{ label, count } in sourceSections"
+        :key="label"
+        type="button"
+        :aria-pressed="selectedSourceSection === label"
+        @click="selectedSourceSection = label"
+      >{{ label }} <span class="source-section-filter__count">{{ count }}</span></button>
     </div>
 
     <div class="bank-body">
@@ -246,15 +284,9 @@ function updateMissingAnswerType(event: Event) {
             :asset-url="question.visual ? store.assetUrls[question.visual.assetId] : undefined"
             :figure-urls="store.assetUrls"
             :passage-missing="missingPassageIds.has(question.id)"
-            :suggesting-answer="store.answerSuggestionsPending[`${store.currentSet?.id}:${question.id}`]"
-            :answer-suggestion-error="store.answerSuggestionErrors[`${store.currentSet?.id}:${question.id}`]"
-            :generating-explanation="store.explanationRequestsPending[`${store.currentSet?.id}:${question.id}`]"
-            :explanation-error="store.explanationErrors[`${store.currentSet?.id}:${question.id}`]"
             :can-merge-next="questionIndex(question) < questions.length - 1"
             @patch="store.updateQuestion"
             @confirm-answer="store.confirmQuestionAnswer"
-            @suggest-answer="store.suggestQuestionAnswer"
-            @generate-explanation="store.generateQuestionExplanation"
             @option="store.updateOption"
             @add-option="store.addOption"
             @remove-option="store.removeOption"
@@ -275,3 +307,39 @@ function updateMissingAnswerType(event: Event) {
     </div>
   </section>
 </template>
+
+<style scoped>
+.source-section-filter {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  column-gap: 14px;
+  margin: -4px 0 16px;
+  border-bottom: 1px solid var(--line);
+}
+
+.source-section-filter__label,
+.source-section-filter__count {
+  color: var(--muted);
+  font-size: 0.85em;
+}
+
+.source-section-filter button {
+  min-height: 36px;
+  padding: 4px 2px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  color: var(--muted);
+  background: transparent;
+  transition: color 150ms ease, border-color 150ms ease;
+}
+
+.source-section-filter button:hover,
+.source-section-filter button[aria-pressed='true'] {
+  color: inherit;
+}
+
+.source-section-filter button[aria-pressed='true'] {
+  border-bottom-color: currentColor;
+}
+</style>

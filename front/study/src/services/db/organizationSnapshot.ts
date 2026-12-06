@@ -22,8 +22,10 @@ export function applyOrganizationSnapshot(current: StudySet, stored: StudySet) {
       for (const id of figures) assigned.add(id)
     }
     applyQuestionExplanation(question, saved)
-    if ((question.answerNeedsReview || question.optionNeedsReview) && !question.answer.trim() &&
-      !question.suggestedAnswer && saved.suggestedAnswer && JSON.stringify(question.options) === JSON.stringify(saved.options)) {
+    if (!question.answer.trim() && saved.answerNeedsReview && saved.suggestedAnswer &&
+      question.passage === saved.passage && JSON.stringify(question.options) === JSON.stringify(saved.options) &&
+      (!question.suggestedAnswer || (question.suggestedAnswer === saved.suggestedAnswer && !question.answerRepairNote))) {
+      question.answerNeedsReview = true
       question.suggestedAnswer = saved.suggestedAnswer
       question.suggestedOptions = saved.suggestedOptions
       question.answerRepairNote = saved.answerRepairNote
@@ -39,6 +41,17 @@ export function applyOrganizationExplanations(current: StudySet, stored: StudySe
     const saved = byId.get(question.id)
     if (saved) applyQuestionExplanation(question, saved)
   }
+}
+
+/** Retain section labels when synchronizing an open or older saved copy of the same bank. */
+export function applyDocxSectionSnapshot(current: StudySet, stored: StudySet) {
+  if (!stored.docxSectionsRecovered) return
+  const byId = new Map(stored.questions.map((question) => [question.id, question.sourceSection]))
+  for (const question of current.questions) {
+    const section = byId.get(question.id)
+    if (section && !question.sourceSection) question.sourceSection = section
+  }
+  current.docxSectionsRecovered = true
 }
 
 /** Copy the original Word layout onto the same question IDs, preserving all other edits. */

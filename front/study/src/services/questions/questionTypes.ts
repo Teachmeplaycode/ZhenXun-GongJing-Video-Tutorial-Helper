@@ -56,7 +56,7 @@ export function canConfirmSuggestedAnswer(question: ParsedQuestion): boolean {
   const answer = question.suggestedAnswer
   if (!(question.answerNeedsReview || question.optionNeedsReview) || !answer || question.answer.trim()) return false
   const proposal = { ...question, options: question.suggestedOptions ?? question.options, answer }
-  return isChoiceQuestion(proposal) && canConfirmQuestionAnswer(proposal)
+  return canConfirmQuestionAnswer(proposal)
 }
 
 // Keep banks and in-progress rounds created with the early grouped type usable.

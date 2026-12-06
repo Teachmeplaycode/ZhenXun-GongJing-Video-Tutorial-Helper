@@ -79,6 +79,15 @@ it.each([
   expect(await result('open')).toMatchObject({ type: 'open-result', ok: true })
 })
 
+it('recognizes numbered material under explicit question headings even without a generic prompt or answer marker', async () => {
+  const { read, result } = await setupBridge()
+  read(new File(['二．应用题\n6、请求分页系统中，按给定数据算出页内偏移。'], '分组题库.txt'))
+  expect(await result('read')).toMatchObject({
+    type: 'material-result', ok: true,
+    quiz: { questions: [{ sourceSection: '应用题', sourceLabel: '应用题 6', answer: '' }] },
+  })
+})
+
 it('finishes a PDF scan and retains the native OCR question, crop, pages and asset', async () => {
   const { persist, read, result } = await setupBridge()
   const text = '1. 哪种修改器可制作对称模型？\nA. 镜像\nB. 倒角\n答案：A'

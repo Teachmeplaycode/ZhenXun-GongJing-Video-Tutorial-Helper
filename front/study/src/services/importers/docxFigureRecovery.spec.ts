@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ParsedQuestion } from '../../types'
-import { reconcileDocxFigureQuestions } from './docxFigureRecovery'
+import { reconcileDocxFigureQuestions, reconcileDocxQuestionSections } from './docxFigureRecovery'
 
 function question(id: string, raw: string, extra: Partial<ParsedQuestion> = {}): ParsedQuestion {
   return {
@@ -44,4 +44,22 @@ describe('reconcileDocxFigureQuestions', () => {
 
     expect(reconcileDocxFigureQuestions(existing, source)).toEqual([imageOnly, ...existing])
   })
+})
+
+it('restores original section labels independently of the saved quiz type, preserving edits and avoiding ambiguous rows', () => {
+  const existing = [
+    question('saved-a', '1. 计算数据。', { stem: '我编辑了题干', answer: '保留我的答案' }),
+    question('saved-b', '2. 重复题'),
+    question('saved-c', '2. 重复题'),
+  ]
+  const sources = [
+    question('source-a', '１．计算数据。', { sourceSection: '应用题', type: 'calculation', answer: '原文答案' }),
+    question('source-b', '2. 重复题', { sourceSection: '简答题' }),
+  ]
+  expect(reconcileDocxQuestionSections(existing, sources)).toEqual([
+    { ...existing[0], sourceSection: '应用题' },
+    existing[1],
+    existing[2],
+  ])
+  expect(existing[0].sourceSection).toBeUndefined()
 })

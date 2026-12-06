@@ -9,8 +9,8 @@ const CLIP = readFileSync(fileURLToPath(new URL('./fixtures/playback.mp4', impor
 const API_PATH = new URL(process.env.VITE_API_BASE || '/', 'http://localhost').pathname.replace(/\/$/, '')
 const sse = (events) => events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join('')
 
-// Valid uncompressed ZIPs keep the offline download tests honest without another dependency.
-function zipFiles(files) {
+// Valid uncompressed ZIPs support offline downloads and DOCX fixtures without another dependency.
+export function zipFiles(files) {
   const chunks = [], directory = []
   let offset = 0
   for (const [name, bytes] of files) {
