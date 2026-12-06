@@ -97,6 +97,31 @@ export function readingOrder(blocks) {
   return rows.flatMap((row) => row.sort((a, c) => a.x - c.x))
 }
 
+export const DOC_WIDTH = 760
+const DOC_STEP_Y = 200
+
+// Strict linear order for WYSIWYG document editing. If a legacy 3-column canvas placed the
+// mindmap beside section 1 (x >= 900), place it at the end so it doesn't interrupt section 1.
+export function documentOrder(blocks) {
+  const ordered = readingOrder(blocks)
+  const isLegacyMultiCol = ordered.some((b) => b.type === 'mindmap' && Number(b.x) >= 900)
+  if (!isLegacyMultiCol) return ordered
+  const maps = ordered.filter((b) => b.type === 'mindmap')
+  const rest = ordered.filter((b) => b.type !== 'mindmap')
+  return [...rest, ...maps]
+}
+
+// Re-assign strictly increasing y coordinates (>= 200 px apart, x = 0) so backend export's
+// `reading_order` (40 px row threshold) produces the exact same sequence as the document editor.
+export function reindexDocumentOrder(ordered) {
+  return ordered.map((block, index) => ({
+    ...block,
+    x: 0,
+    y: index * DOC_STEP_Y,
+    w: block.type === 'figure' ? Math.min(DOC_WIDTH, Math.max(480, Number(block.w) || DOC_WIDTH)) : DOC_WIDTH,
+  }))
+}
+
 export function bounds(blocks, heights) {
   if (!blocks.length) return { x: 0, y: 0, w: 1, h: 1 }
   const xs = blocks.map((b) => b.x)

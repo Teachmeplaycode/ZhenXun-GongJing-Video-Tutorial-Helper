@@ -111,16 +111,19 @@ def to_zip(note: dict, board: dict | None, picture: Callable[[str], Path | None]
 
 
 PREVIEW_STYLE = """
-body { margin: 0; padding: 28px 32px 48px; background: #fff; color: #1a1a1a; font: 15px/1.8 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
-main { max-width: 760px; margin: 0 auto; }
-h1 { font-size: 26px; line-height: 1.3; margin: 0 0 12px; } h2 { font-size: 19px; margin: 28px 0 8px; } h3 { font-size: 16px; }
-blockquote { margin: 0 0 16px; padding: 8px 14px; border-left: 3px solid #c8f04a; background: #f7f6f2; color: #555; }
-img { display: block; max-width: 100%; border-radius: 6px; margin: 8px 0 2px; }
-img + em, p > em:only-child { color: #777; font-size: 13px; }
-code { background: #f2f1ed; padding: 1px 4px; border-radius: 3px; font-size: 13px; }
-hr { border: 0; border-top: 1px solid #e3e1db; margin: 28px 0 12px; }
-li { margin: 2px 0; }
-@media (max-width: 600px) { body { padding: 18px 16px 32px; } }
+body { margin: 0; padding: 28px 20px 48px; background: #f6f5f1; color: #1a1a1a; font: 15px/1.8 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
+main { max-width: 760px; margin: 0 auto; background: #ffffff; padding: 36px 40px 48px; border-radius: 14px; border: 1px solid #e7e5df; box-shadow: 0 4px 20px rgba(0, 0, 0, 0.04); }
+h1 { font-size: 28px; line-height: 1.3; letter-spacing: -0.02em; margin: 0 0 14px; }
+h2 { font-size: 19px; margin: 30px 0 10px; padding-bottom: 6px; border-bottom: 1px solid #eceae4; }
+h3 { font-size: 16px; margin: 20px 0 6px; }
+blockquote { margin: 0 0 18px; padding: 10px 14px; border-left: 3px solid #1a1a1a; border-radius: 0 8px 8px 0; background: #f7f6f2; color: #4a4945; }
+img { display: block; max-width: 100%; border-radius: 8px; border: 1px solid #e7e5df; margin: 10px auto 4px; }
+img + em, p > em:only-child { display: block; text-align: center; color: #706e68; font-size: 13px; margin-bottom: 10px; }
+code { background: #f2f1ed; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+hr { border: 0; border-top: 1px solid #e3e1db; margin: 28px 0 14px; }
+ul, ol { padding-left: 1.4em; }
+li { margin: 4px 0; }
+@media (max-width: 640px) { body { padding: 0; background: #fff; } main { padding: 22px 16px 32px; border: 0; border-radius: 0; box-shadow: none; } }
 """
 
 

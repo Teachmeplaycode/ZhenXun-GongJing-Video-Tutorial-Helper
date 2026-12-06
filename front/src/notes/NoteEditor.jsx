@@ -3,7 +3,7 @@ import { getNotes, notesExportUrl, notesImageUrl, saveNoteBoard } from '../api/c
 import PreviewDialog from '../components/PreviewDialog'
 import { captureWindowOrigin } from '../lib/window-motion'
 import { BlockEdit, BlockView } from './blocks'
-import { bounds, defaultBoard, flow, readingOrder, settleRevision } from './layout'
+import { bounds, defaultBoard, documentOrder, flow, readingOrder, reindexDocumentOrder, settleRevision } from './layout'
 import './notes.css'
 
 const MIN_ZOOM = 0.15
@@ -21,10 +21,12 @@ const TYPE_LABEL = { title: '标题', section: '小节', figure: '图片', mindm
 export default function NoteEditor({ jobId }) {
   const [state, setState] = useState({ loading: true, error: '', note: null })
   const [board, setBoard] = useState(null)
+  const [viewMode, setViewMode] = useState('document') // document (WYSIWYG export layout) | canvas
   const [selected, setSelected] = useState(null)
   const [editing, setEditing] = useState(null)
   const [saveState, setSaveState] = useState('saved') // saved | pending | saving | error
   const canvasRef = useRef(null)
+  const docItemRefs = useRef({})
   const blockRefs = useRef({})
   const heights = useRef({})
   const past = useRef([])
@@ -125,7 +127,7 @@ export default function NoteEditor({ jobId }) {
 
   // First open: wait for the pictures, measure, place everything without overlaps, fit to screen.
   useEffect(() => {
-    if (!needsFlow || !board) return
+    if (!needsFlow || !board || viewMode !== 'canvas') return
     let stopped = false
     const imgs = [...(canvasRef.current?.querySelectorAll('img') || [])]
     const ready = Promise.race([Promise.all(imgs.map((i) => (i.complete ? null : i.decode().catch(() => null)))), new Promise((r) => setTimeout(r, 2500))])
@@ -182,7 +184,7 @@ export default function NoteEditor({ jobId }) {
     }
     el.addEventListener('wheel', onWheel, { passive: false })
     return () => el.removeEventListener('wheel', onWheel)
-  }, [zoomAt, setViewport, board === null]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [zoomAt, setViewport, viewMode, board === null]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // ---- pointer: pan the background, move or resize a block ------------------------------------------
   const gesture = useRef(null)
@@ -236,13 +238,45 @@ export default function NoteEditor({ jobId }) {
     }
   }
 
-  // ---- edit, add, delete, undo ------------------------------------------------------------------------
+  // ---- edit, add, delete, reorder, undo --------------------------------------------------------------
   const patch = (id, change) => commit((b) => ({ ...b, blocks: b.blocks.map((x) => (x.id === id ? { ...x, ...change } : x)) }))
   const remove = (id) => {
-    commit((b) => ({ ...b, blocks: b.blocks.filter((x) => x.id !== id) }))
+    commit((b) => {
+      const remaining = b.blocks.filter((x) => x.id !== id)
+      return { ...b, blocks: viewMode === 'document' ? reindexDocumentOrder(documentOrder(remaining)) : remaining }
+    })
     setSelected(null)
+    if (editing === id) setEditing(null)
+  }
+  const moveBlock = (id, delta) => {
+    commit((b) => {
+      const ordered = documentOrder(b.blocks)
+      const idx = ordered.findIndex((x) => x.id === id)
+      const target = idx + delta
+      if (idx < 0 || target < 0 || target >= ordered.length) return b
+      const next = [...ordered]
+      ;[next[idx], next[target]] = [next[target], next[idx]]
+      return { ...b, blocks: reindexDocumentOrder(next) }
+    })
+  }
+  const insertTextAfter = (afterId = null) => {
+    const id = `text-${Date.now().toString(36)}`
+    commit((b) => {
+      const ordered = documentOrder(b.blocks)
+      const fresh = { id, type: 'text', x: 0, y: 0, w: 760, text: '' }
+      const idx = afterId ? ordered.findIndex((x) => x.id === afterId) : ordered.length - 1
+      const next = [...ordered]
+      next.splice(idx >= 0 ? idx + 1 : ordered.length, 0, fresh)
+      return { ...b, blocks: reindexDocumentOrder(next) }
+    })
+    setSelected(id)
+    setEditing(id)
   }
   const addText = () => {
+    if (viewMode === 'document') {
+      insertTextAfter(selected)
+      return
+    }
     const el = canvasRef.current
     const v = board.viewport
     const id = `text-${Date.now().toString(36)}`
@@ -252,10 +286,25 @@ export default function NoteEditor({ jobId }) {
     setSelected(id)
     setEditing(id)
   }
+  const syncDocOrderToExport = () => {
+    commit((b) => ({ ...b, blocks: reindexDocumentOrder(documentOrder(b.blocks)) }))
+  }
   const relayout = () => {
     measure()
     commit((b) => ({ ...b, blocks: flow(b.blocks, heights.current) }))
     requestAnimationFrame(() => fit())
+  }
+  const switchMode = (nextMode) => {
+    if (nextMode === viewMode) return
+    setEditing(null)
+    setViewMode(nextMode)
+    if (nextMode === 'canvas') {
+      requestAnimationFrame(() => fit())
+    }
+  }
+  const scrollToBlock = (id) => {
+    setSelected(id)
+    docItemRefs.current[id]?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   }
   const undo = useCallback(() => {
     if (!past.current.length) return
@@ -284,9 +333,9 @@ export default function NoteEditor({ jobId }) {
       else if ((e.key === 'Delete' || e.key === 'Backspace') && selected) { e.preventDefault(); remove(selected) }
       else if (e.key === 'Enter' && selected) { e.preventDefault(); setEditing(selected) }
       else if (e.key === 'Escape') setSelected(null)
-      else if (mod && (e.key === '=' || e.key === '+')) { e.preventDefault(); zoomCenter(1.2) }
-      else if (mod && e.key === '-') { e.preventDefault(); zoomCenter(1 / 1.2) }
-      else if (mod && e.key === '0') { e.preventDefault(); fit() }
+      else if (mod && (e.key === '=' || e.key === '+') && viewMode === 'canvas') { e.preventDefault(); zoomCenter(1.2) }
+      else if (mod && e.key === '-' && viewMode === 'canvas') { e.preventDefault(); zoomCenter(1 / 1.2) }
+      else if (mod && e.key === '0' && viewMode === 'canvas') { e.preventDefault(); fit() }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
@@ -311,6 +360,8 @@ export default function NoteEditor({ jobId }) {
   if (state.error || !board) return <div className="nb-page nb-page--message"><p>{state.error}</p></div>
 
   const v = board.viewport
+  const docBlocks = documentOrder(board.blocks)
+  const tocItems = docBlocks.filter((b) => b.type === 'section' || b.type === 'mindmap')
   const savedLabel = { saved: '已保存', pending: '有改动', saving: '保存中…', error: '保存失败，请重试', conflict: '版本已更新，保存已暂停' }[saveState]
   return (
     <div className="nb-page">
@@ -321,16 +372,31 @@ export default function NoteEditor({ jobId }) {
           <span className="mono-sm nb-bar__save" data-state={saveState} role="status">{savedLabel}</span>
         </div>
         <div className="nb-bar__tools">
-          <div className="nb-bar__group" role="group" aria-label="画布编辑">
-            <button type="button" className="btn btn--ghost" onClick={addText}>添加文字</button>
-            <button type="button" className="btn btn--ghost" onClick={relayout} title="按页面顺序重新排列标题、小节和图片">整理布局</button>
+          <div className="nb-mode-switch" role="tablist" aria-label="编辑视图">
+            <button type="button" role="tab" aria-selected={viewMode === 'document'}
+              className={viewMode === 'document' ? 'active' : undefined} onClick={() => switchMode('document')}>文档排版</button>
+            <button type="button" role="tab" aria-selected={viewMode === 'canvas'}
+              className={viewMode === 'canvas' ? 'active' : undefined} onClick={() => switchMode('canvas')}>自由画布</button>
           </div>
           <span className="nb-bar__divider" aria-hidden="true" />
-          <span className="nb-zoom">
-            <button type="button" className="icon-btn" onClick={() => zoomCenter(1 / 1.2)} aria-label="缩小">−</button>
-            <button type="button" className="nb-zoom__value mono-sm" onClick={fit} title="适应宽度，回到顶部（⌘/Ctrl + 0）">{Math.round(v.zoom * 100)}%</button>
-            <button type="button" className="icon-btn" onClick={() => zoomCenter(1.2)} aria-label="放大">+</button>
-          </span>
+          <div className="nb-bar__group" role="group" aria-label="内容编辑">
+            <button type="button" className="btn btn--ghost" onClick={addText}>添加文字</button>
+            {viewMode === 'document' ? (
+              <button type="button" className="btn btn--ghost" onClick={syncDocOrderToExport} title="将当前文档顺序写入导出数据，确保导出与当前视图完全一致">对齐导出顺序</button>
+            ) : (
+              <button type="button" className="btn btn--ghost" onClick={relayout} title="按页面顺序重新排列标题、小节和图片">整理布局</button>
+            )}
+          </div>
+          {viewMode === 'canvas' ? (
+            <>
+              <span className="nb-bar__divider" aria-hidden="true" />
+              <span className="nb-zoom">
+                <button type="button" className="icon-btn" onClick={() => zoomCenter(1 / 1.2)} aria-label="缩小">−</button>
+                <button type="button" className="nb-zoom__value mono-sm" onClick={fit} title="适应宽度，回到顶部（⌘/Ctrl + 0）">{Math.round(v.zoom * 100)}%</button>
+                <button type="button" className="icon-btn" onClick={() => zoomCenter(1.2)} aria-label="放大">+</button>
+              </span>
+            </>
+          ) : null}
           <span className="nb-bar__divider" aria-hidden="true" />
           <div className="nb-bar__group" role="group" aria-label="导出与预览">
             <button type="button" className="btn btn--ghost" onClick={(event) => previewExport('page', event.currentTarget)}>预览</button>
@@ -355,34 +421,92 @@ export default function NoteEditor({ jobId }) {
         </PreviewDialog>
       ) : null}
 
-      <div ref={canvasRef} className="nb-canvas" style={{ '--grid': `${24 * v.zoom}px`, backgroundPosition: `${v.x}px ${v.y}px` }}
-        onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp}
-        data-panning={gesture.current?.kind === 'pan' || undefined}>
-        <div className="nb-world" style={{ transform: `translate(${v.x}px, ${v.y}px) scale(${v.zoom})` }}>
-          {board.blocks.map((b) => (
-            <div key={b.id} ref={(el) => { blockRefs.current[b.id] = el }} data-block={b.id} data-type={b.type}
-              className="nb-block" data-selected={selected === b.id || undefined} data-editing={editing === b.id || undefined}
-              style={{ left: b.x, top: b.y, width: b.w }}
-              onDoubleClick={() => setEditing(b.id)}>
-              {editing === b.id ? (
-                <BlockEdit block={b} onCancel={() => setEditing(null)} onDone={(change) => { patch(b.id, change); setEditing(null) }} />
-              ) : <BlockView block={b} />}
-              {selected === b.id && editing !== b.id ? (
-                <>
-                  <span className="nb-block__tag mono-sm">{TYPE_LABEL[b.type]} · 双击编辑</span>
-                  <button type="button" className="nb-block__delete" aria-label="删除这一块" onPointerDown={(e) => e.stopPropagation()} onClick={() => remove(b.id)}>×</button>
-                  <span className="nb-block__resize" data-resize aria-hidden="true" />
-                </>
-              ) : null}
-            </div>
-          ))}
+      {viewMode === 'document' ? (
+        <div className="nb-doc-shell">
+          {tocItems.length > 0 ? (
+            <aside className="nb-doc-outline" aria-label="笔记目录">
+              <span className="nb-doc-outline__label">文档大纲 · {tocItems.length}</span>
+              <ol>
+                {tocItems.map((item) => (
+                  <li key={item.id}>
+                    <button type="button" className={selected === item.id ? 'active' : undefined} onClick={() => scrollToBlock(item.id)}>
+                      {item.type === 'mindmap' ? '思维导图' : item.title || '未命名小节'}
+                    </button>
+                  </li>
+                ))}
+              </ol>
+            </aside>
+          ) : null}
+          <main className="nb-doc-scroll" onClick={(e) => { if (e.target === e.currentTarget) setSelected(null) }}>
+            <article className="nb-doc-paper" aria-label="所见即所导文档编辑器">
+              <div className="nb-doc-banner">
+                <span>所见即所导</span>
+                <small>当前单栏顺序与排版将直接用于预览、长图、PDF 与 Markdown 导出；双击任意块或点击右上角按钮即可编辑或调序。</small>
+              </div>
+              {docBlocks.map((b, idx) => (
+                <section
+                  key={b.id}
+                  ref={(el) => { docItemRefs.current[b.id] = el }}
+                  className="nb-doc-block"
+                  data-type={b.type}
+                  data-selected={selected === b.id || undefined}
+                  data-editing={editing === b.id || undefined}
+                  onClick={() => setSelected(b.id)}
+                  onDoubleClick={() => setEditing(b.id)}
+                >
+                  {editing !== b.id ? (
+                    <div className="nb-doc-block__bar" onClick={(e) => e.stopPropagation()}>
+                      <span className="nb-doc-block__kind">{TYPE_LABEL[b.type]}</span>
+                      <div className="nb-doc-block__ops">
+                        <button type="button" onClick={() => setEditing(b.id)} title="编辑这一块">编辑</button>
+                        <button type="button" disabled={idx === 0} onClick={() => moveBlock(b.id, -1)} title="上移" aria-label="上移">↑</button>
+                        <button type="button" disabled={idx === docBlocks.length - 1} onClick={() => moveBlock(b.id, 1)} title="下移" aria-label="下移">↓</button>
+                        <button type="button" onClick={() => insertTextAfter(b.id)} title="在下方插入文字块">+ 文字</button>
+                        <button type="button" className="danger" onClick={() => remove(b.id)} title="删除这一块" aria-label="删除这一块">删除</button>
+                      </div>
+                    </div>
+                  ) : null}
+                  {editing === b.id ? (
+                    <BlockEdit block={b} onCancel={() => setEditing(null)} onDone={(change) => { patch(b.id, change); setEditing(null) }} />
+                  ) : (
+                    <BlockView block={b} />
+                  )}
+                </section>
+              ))}
+              <button type="button" className="nb-doc-append" onClick={() => insertTextAfter(null)}>+ 在文档末尾添加文字段落</button>
+            </article>
+          </main>
         </div>
-        <p className="nb-hint caption">拖动空白处移动画布 · ⌘/Ctrl + 滚轮缩放 · 拖动方块调整位置，拖右下角改宽度 · 双击编辑 · Delete 删除 · ⌘/Ctrl + Z 撤销</p>
-      </div>
+      ) : (
+        <div ref={canvasRef} className="nb-canvas" style={{ '--grid': `${24 * v.zoom}px`, backgroundPosition: `${v.x}px ${v.y}px` }}
+          onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp}
+          data-panning={gesture.current?.kind === 'pan' || undefined}>
+          <div className="nb-world" style={{ transform: `translate(${v.x}px, ${v.y}px) scale(${v.zoom})` }}>
+            {board.blocks.map((b) => (
+              <div key={b.id} ref={(el) => { blockRefs.current[b.id] = el }} data-block={b.id} data-type={b.type}
+                className="nb-block" data-selected={selected === b.id || undefined} data-editing={editing === b.id || undefined}
+                style={{ left: b.x, top: b.y, width: b.w }}
+                onDoubleClick={() => setEditing(b.id)}>
+                {editing === b.id ? (
+                  <BlockEdit block={b} onCancel={() => setEditing(null)} onDone={(change) => { patch(b.id, change); setEditing(null) }} />
+                ) : <BlockView block={b} />}
+                {selected === b.id && editing !== b.id ? (
+                  <>
+                    <span className="nb-block__tag mono-sm">{TYPE_LABEL[b.type]} · 双击编辑</span>
+                    <button type="button" className="nb-block__delete" aria-label="删除这一块" onPointerDown={(e) => e.stopPropagation()} onClick={() => remove(b.id)}>×</button>
+                    <span className="nb-block__resize" data-resize aria-hidden="true" />
+                  </>
+                ) : null}
+              </div>
+            ))}
+          </div>
+          <p className="nb-hint caption">拖动空白处移动画布 · ⌘/Ctrl + 滚轮缩放 · 拖动方块调整位置，拖右下角改宽度 · 双击编辑 · Delete 删除 · ⌘/Ctrl + Z 撤销</p>
+        </div>
+      )}
 
       {/* What the printer (and "Save as PDF") gets: the blocks in reading order, as a document. */}
       <article className="nb-print" aria-hidden="true">
-        {readingOrder(board.blocks).map((b) => <div key={b.id} className="nb-print__block" data-type={b.type}><BlockView block={b} /></div>)}
+        {docBlocks.map((b) => <div key={b.id} className="nb-print__block" data-type={b.type}><BlockView block={b} /></div>)}
       </article>
     </div>
   )
