@@ -115,7 +115,7 @@ describe('image question answers', () => {
 
   it('renders all 6 blank inputs for multi-blank stems with space gaps even when answer is missing', () => {
     const blankQ: QuizQuestion = {
-      ...openQuestion('blank' as unknown as QuizQuestion['type']),
+      ...openQuestion('reading'),
       type: 'blank',
       sourceType: 'blank',
       stem: (
