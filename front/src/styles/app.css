@@ -285,11 +285,40 @@ img { display: block; }
 /* ---------- stage 3: chat ---------- */
 .chat-lobby {
   display: flex; flex-direction: column; align-items: center; justify-content: center;
-  gap: var(--sp-12); height: 100%; padding: var(--sp-24); text-align: center;
+  gap: var(--sp-16); height: 100%; padding: var(--sp-24); text-align: center;
 }
 .chat-lobby > p { margin: 0; color: var(--text-secondary); }
-.chat-lobby__import { width: min(100%, 720px); text-align: start; }
-.chat-lobby__import .import-entry { margin: 0; }
+.chat-lobby__import { width: min(100%, 700px); text-align: start; }
+.chat-lobby__import .import-entry { width: 100%; margin: 0; }
+.chat-lobby__hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--sp-8);
+  margin-bottom: var(--sp-24);
+  text-align: center;
+}
+.chat-lobby__mark {
+  width: 38px;
+  height: 28px;
+  color: var(--text-primary);
+  opacity: 0.92;
+  margin-bottom: var(--sp-4);
+}
+.chat-lobby__title {
+  margin: 0;
+  font-size: clamp(22px, 2.2vw, 28px);
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  color: var(--text-primary);
+}
+.chat-lobby__subtitle {
+  margin: 0;
+  max-width: 34em;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
 .chat { position: relative; height: 100%; display: flex; flex-direction: column; gap: var(--sp-12); width: 100%; margin: 0 auto; }
 .chat__thread, .composer { width: 100%; max-width: 920px; margin: 0 auto; }
 .chat__scroll {

@@ -48,6 +48,7 @@ export function buildCommandItems({
   activeSessionId = null,
   themeLabel = '跟随系统',
   publicDemo = false,
+  hideHome = false,
 } = {}) {
   const folderById = new Map(folders.map((folder) => [folder.id, folder.name]))
   const items = []
@@ -88,7 +89,7 @@ export function buildCommandItems({
   })
 
   const destinations = [
-    { id: 'home', title: '首页', subtitle: '导入新视频或链接', keywords: 'home import 导入 新建' },
+    ...(hideHome ? [] : [{ id: 'home', title: '首页', subtitle: '导入新视频或链接', keywords: 'home import 导入 新建' }]),
     { id: 'chat', title: '对话', subtitle: '进入视频分析与对话工作区', keywords: 'chat conversation 对话 视频' },
     { id: 'knowledge', title: '个人知识库', subtitle: '浏览笔记与知识卡片', keywords: 'knowledge notes 知识库 笔记' },
     { id: 'practice', title: '学习练习', subtitle: '按章节与知识点刷题巩固', keywords: 'practice quiz 练习 刷题 测验' },

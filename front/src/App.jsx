@@ -116,8 +116,9 @@ function rememberConversation(conversation) {
 }
 
 export default function App() {
+  const desktopApp = typeof window !== 'undefined' && Boolean(window.frameSeekDesktop)
   const mobile = useMobileViewport()
-  const [stage, setStage] = useState('idle')
+  const [stage, setStage] = useState(() => (desktopApp ? 'chat-lobby' : 'idle'))
   const [importPanelKey, setImportPanelKey] = useState(0)
   const [conversationId, setConversationId] = useState(null)
   const [studyView, setStudyView] = useState(null)
@@ -447,8 +448,8 @@ export default function App() {
 
   // Refresh after the backend has assigned the new conversation an ID.
   useEffect(() => {
-    if (stage === 'idle' || historyOpen || paletteOpen || (desktopLayout && sourceJob)) refreshSessions()
-  }, [stage, historyOpen, paletteOpen, desktopLayout, sourceJob, refreshSessions])
+    if (stage === 'idle' || chatLobby || historyOpen || paletteOpen || (desktopLayout && sourceJob)) refreshSessions()
+  }, [stage, chatLobby, historyOpen, paletteOpen, desktopLayout, sourceJob, refreshSessions])
 
   useEffect(() => {
     const onKeyDown = (e) => {
@@ -1195,7 +1196,7 @@ export default function App() {
     }
     if (sculptureLayerRef.current) gsap.set(sculptureLayerRef.current, { opacity: 1, scale: 1 })
     restoreImport()
-    setStage('idle')
+    setStage(desktopApp ? 'chat-lobby' : 'idle')
     setConversationId(null)
     setViewKey(null)
     setTimelineOpen(false)
@@ -1249,6 +1250,11 @@ export default function App() {
 
   const navigateWorkspace = (view) => {
     if (view === 'home') {
+      if (desktopApp) {
+        setStudyView(null)
+        newConversation()
+        return
+      }
       setStudyView(null)
       if (stage !== 'idle') void goBack()
     } else if (view === 'chat') {
@@ -1405,7 +1411,7 @@ export default function App() {
 
   const mobileProcessing = mobile && meta && ['uploading', 'analyzing', 'ready'].includes(stage)
   const desktopTitle = chatLobby ? '对话' : video?.title
-  const workspaceView = studyView || (inConversation || chatLobby ? 'chat' : 'home')
+  const workspaceView = studyView || (desktopApp || inConversation || chatLobby ? 'chat' : 'home')
   const studyConversation = conversationId ? { conversationId, sourceId: video?.jobId } : lastConversation.current
 
   const handlePaletteSelect = (payload) => {
@@ -1435,6 +1441,7 @@ export default function App() {
     <WorkspaceRail
       active={workspaceView}
       onNavigate={navigateWorkspace}
+      hideHome={desktopApp}
       settingsOpen={Boolean(settingsTab)}
       onOpenSettings={(tab, control) => openSettings(tab || 'model', null, control)}
       themeChoice={themeChoice}
@@ -1729,6 +1736,7 @@ export default function App() {
           activeSessionId={conversationId}
           themeChoice={themeChoice}
           publicDemo={publicDemo}
+          hideHome={desktopApp}
           onSelect={handlePaletteSelect}
         />
       </Suspense>

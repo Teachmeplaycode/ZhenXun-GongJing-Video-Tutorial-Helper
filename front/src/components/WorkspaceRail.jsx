@@ -17,6 +17,7 @@ const DESTINATIONS = [
 export default function WorkspaceRail({
   active,
   onNavigate,
+  hideHome = false,
   settingsOpen = false,
   onOpenSettings,
   themeChoice = 'system',
@@ -25,6 +26,7 @@ export default function WorkspaceRail({
   onOpenSearch,
   publicDemo = false,
 }) {
+  const destinations = hideHome ? DESTINATIONS.filter((item) => item.id !== 'home') : DESTINATIONS
   const [menuOpen, setMenuOpen] = useState(false)
   const [indicator, setIndicator] = useState({ top: 0, height: 50 })
   const [ready, setReady] = useState(false)
@@ -99,7 +101,7 @@ export default function WorkspaceRail({
   }, [menuOpen])
 
   const themeLabel = `主题：${THEME_LABEL[themeChoice] || '跟随系统'}`
-  const activeKnown = DESTINATIONS.some((item) => item.id === active)
+  const activeKnown = destinations.some((item) => item.id === active)
   return (
     <nav className="workspace-rail" aria-label="工作区导航">
       <svg className="workspace-rail__goo-defs" aria-hidden="true" focusable="false">
@@ -128,7 +130,7 @@ export default function WorkspaceRail({
             <span className="workspace-rail__blob workspace-rail__blob--lead" />
           </div>
         ) : null}
-        {DESTINATIONS.map(({ id, label, shortLabel, glyph }) => (
+        {destinations.map(({ id, label, shortLabel, glyph }) => (
           <button
             key={id}
             ref={(el) => {

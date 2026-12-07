@@ -7,6 +7,7 @@ import { animateWindowFrom, captureWindowOrigin } from '../lib/window-motion'
 import { linkPlatform } from '../lib/platforms'
 import { BRAND, WORKSPACE_CONTENT } from '../config/workspace'
 import Wordmark from '../components/Wordmark'
+import SnakeMark from '../components/SnakeMark'
 import HomeMotifs from '../components/HomeMotifs'
 import HomePointerScan from '../components/HomePointerScan'
 import SamplingOptions, { DEFAULT_SAMPLING, customized, presetLabel, samplingSpec } from '../components/SamplingOptions'
@@ -177,6 +178,13 @@ export default function ImportPanel({ compact = false, showDesktopDetails = true
         </div>
       </div>
       </> : null}
+      {compact ? (
+        <div className="chat-lobby__hero">
+          <SnakeMark className="chat-lobby__mark" />
+          <h2 className="chat-lobby__title">开始新的视频分析</h2>
+          <p className="chat-lobby__subtitle">粘贴任意视频链接，或拖入本地视频与图片，一键整理图文与知识卡片</p>
+        </div>
+      ) : null}
       <div className="import-entry">
         <div
           ref={slideRef}
@@ -185,10 +193,12 @@ export default function ImportPanel({ compact = false, showDesktopDetails = true
           onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setDragging(false) }}
           onDrop={(event) => { event.preventDefault(); setDragging(false); accept(event.dataTransfer.files) }}
         >
-          <div className="home-composer__header" data-exit>
-            <span className="home-composer__window-marks" aria-hidden="true"><i /><i /><i /></span>
-            <span>导入素材</span>
-          </div>
+          {!compact ? (
+            <div className="home-composer__header" data-exit>
+              <span className="home-composer__window-marks" aria-hidden="true"><i /><i /><i /></span>
+              <span>导入素材</span>
+            </div>
+          ) : null}
           <input ref={inputRef} type="file" accept="video/*,.mkv,.m4v,image/*" multiple hidden
             onChange={(event) => { accept(event.target.files); event.target.value = '' }} />
           <div className="import-slide__body home-composer__body">
@@ -215,7 +225,7 @@ export default function ImportPanel({ compact = false, showDesktopDetails = true
               </ul>
             ) : null}
             <div className="home-composer__prompt">
-              <span aria-hidden="true">›</span>
+              {!compact ? <span aria-hidden="true">›</span> : null}
               <textarea ref={draftRef} id="import-question" className="import-control__link home-composer__input" rows={2}
                 value={draft} aria-label="视频链接或问题" aria-describedby="import-link-hint" autoCapitalize="off"
                 placeholder={mode !== 'empty' ? '写下你想整理或提问的内容' : '粘贴任意视频链接，或写下你的问题'}

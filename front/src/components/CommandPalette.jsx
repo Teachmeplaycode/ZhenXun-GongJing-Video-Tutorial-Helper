@@ -13,6 +13,7 @@ export default function CommandPalette({
   activeSessionId = null,
   themeChoice = 'system',
   publicDemo = false,
+  hideHome = false,
   onSelect,
 }) {
   const dialogRef = useRef(null)
@@ -30,8 +31,9 @@ export default function CommandPalette({
       activeSessionId,
       themeLabel: THEME_LABEL[themeChoice] || '跟随系统',
       publicDemo,
+      hideHome,
     }),
-    [sessions, folders, chapters, activeSessionId, themeChoice, publicDemo],
+    [sessions, folders, chapters, activeSessionId, themeChoice, publicDemo, hideHome],
   )
 
   const filtered = useMemo(() => filterCommandItems(allItems, query), [allItems, query])
