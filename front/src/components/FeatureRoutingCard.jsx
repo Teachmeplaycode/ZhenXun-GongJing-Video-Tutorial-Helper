@@ -1,6 +1,17 @@
 import React, { useEffect, useMemo, useState } from 'react'
+import { apiUrl } from '../api/client'
 
 const LOCAL_ASR_BACKENDS = new Set(['local', 'mlx', 'faster-whisper', 'whisper', 'qwen-local'])
+
+const OVERVIEW_TASKS = [
+  { key: 'chat', field: 'ROUTE_CHAT', label: '对话' },
+  { key: 'notes', field: 'ROUTE_NOTES', label: '笔记' },
+  { key: 'quiz', field: 'ROUTE_QUIZ', label: '出题' },
+  { key: 'vision', field: 'ROUTE_VISION', label: '视觉' },
+  { key: 'light', field: 'ROUTE_LIGHT', label: '轻量' },
+]
+
+const TARGET_LABELS = { cloud: '云端', local: '本地', off: '关闭' }
 
 const PRESETS = [
   {
@@ -67,11 +78,12 @@ export default function FeatureRoutingCard({
   onOpenEnv,
 }) {
   const [ollamaState, setOllamaState] = useState({ checked: false, ok: false, models: [] })
+  const [healthRouting, setHealthRouting] = useState(null)
 
   useEffect(() => {
     if (publicDemo) return undefined
     const abort = new AbortController()
-    fetch('/api/study/recall/api/ai/ollama', { signal: abort.signal })
+    fetch(apiUrl('/api/study/recall/api/ai/ollama'), { signal: abort.signal })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (!data || abort.signal.aborted) return
@@ -85,6 +97,24 @@ export default function FeatureRoutingCard({
       })
     return () => abort.abort()
   }, [publicDemo])
+
+  useEffect(() => {
+    if (publicDemo) {
+      setHealthRouting(null)
+      return undefined
+    }
+    const abort = new AbortController()
+    fetch(apiUrl('/api/health'), { signal: abort.signal })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (abort.signal.aborted) return
+        setHealthRouting(data?.routing && typeof data.routing === 'object' ? data.routing : null)
+      })
+      .catch(() => {
+        if (!abort.signal.aborted) setHealthRouting(null)
+      })
+    return () => abort.abort()
+  }, [publicDemo, values])
 
   const fieldValue = (name, fallback = '') => form[name] || values[name]?.value || fallback
   const baseTextLocal = (fieldValue('LLM_PROVIDER', 'openai')).toLowerCase() === 'ollama'
@@ -136,6 +166,15 @@ export default function FeatureRoutingCard({
   const usesCloud = Object.entries(effectiveMap).some(([k, v]) => k !== 'ASR_BACKEND' && v === 'cloud')
   const localModel = fieldValue('LOCAL_LLM_MODEL', '')
   const fallbackOn = fieldValue('ROUTE_FALLBACK_CLOUD', 'on') !== 'off'
+  const effectiveFallback = healthRouting && typeof healthRouting.fallback_cloud === 'boolean'
+    ? healthRouting.fallback_cloud
+    : fallbackOn
+  const hasPendingRouting = Boolean(
+    healthRouting && (
+      OVERVIEW_TASKS.some((item) => (healthRouting[item.key] || effectiveMap[item.field]) !== effectiveMap[item.field])
+      || (typeof healthRouting.fallback_cloud === 'boolean' && healthRouting.fallback_cloud !== fallbackOn)
+    ),
+  )
 
   const toggleRow = (fieldName, target) => {
     if (fieldName === 'ASR_BACKEND') {
@@ -156,6 +195,37 @@ export default function FeatureRoutingCard({
     <section id="settings-role-routing" className="settings-model" aria-labelledby="settings-routing-title" tabIndex={-1}>
       <h3 id="settings-routing-title" className="settings-model__title">视频与全局功能分配</h3>
       <div className="settings-model__card routing-card">
+        {!publicDemo ? (
+          <div className="routing-overview" role="region" aria-label="当前生效路由总览">
+            <div className="routing-overview__head">
+              <span
+                className={`routing-ollama-badge routing-ollama-badge--${!ollamaState.checked ? 'checking' : ollamaState.ok ? 'ok' : 'down'}`}
+              >
+                本机 Ollama：{!ollamaState.checked ? '检测中…' : ollamaState.ok ? `已连接（${ollamaState.models.length} 个模型）` : '未检测到'}
+              </span>
+              <span className="routing-overview__fallback">
+                自动回退云端：{effectiveFallback ? '已开启' : '已关闭'}
+              </span>
+              {hasPendingRouting ? <span className="routing-overview__pending">有未保存更改</span> : null}
+            </div>
+            <div className="routing-overview__pills">
+              {OVERVIEW_TASKS.map((item) => {
+                const target = healthRouting?.[item.key] || effectiveMap[item.field]
+                return (
+                  <span
+                    key={item.key}
+                    className={`routing-pill routing-pill--${target}`}
+                    data-task={item.key}
+                    data-target={target}
+                  >
+                    {item.label}：{TARGET_LABELS[target] || target}
+                  </span>
+                )
+              })}
+            </div>
+          </div>
+        ) : null}
+
         <div className="routing-presets" role="group" aria-label="快速分流预设">
           <div className="study-presets">
             {PRESETS.map((preset) => (

@@ -851,8 +851,17 @@ img { display: block; }
 .md-link { color: var(--text-primary); text-decoration: underline; text-decoration-color: var(--border-strong); text-underline-offset: 3px; overflow-wrap: anywhere; }
 .md-link:hover { text-decoration-color: var(--text-primary); }
 
-.msg-footer { display: flex; align-items: center; gap: var(--sp-12); min-height: 24px; }
+.msg-footer { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-8) var(--sp-12); min-height: 24px; }
 .msg-footer__meta { color: var(--text-tertiary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.msg-footer__fallback {
+  display: inline-flex; align-items: center;
+  max-width: 100%; padding: 2px var(--sp-8);
+  border-radius: var(--radius-pill);
+  border: 1px solid color-mix(in srgb, var(--accent-processing) 38%, var(--border-default));
+  background: color-mix(in srgb, var(--accent-processing) 10%, var(--bg-surface-alt));
+  color: var(--text-secondary);
+  font-size: 11px; line-height: 1.4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
 .msg-footer__actions { display: flex; gap: var(--sp-2); margin-left: auto; }
 .bubble__options { color: var(--text-inverse-dim); }
 

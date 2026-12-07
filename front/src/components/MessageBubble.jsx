@@ -133,11 +133,23 @@ function Footer({ message, onRegenerate }) {
       setCopied(false)
     }
   }
+  const fallback = done?.fallback?.to ? done.fallback : null
   return (
     <div className="msg-footer">
       {done ? (
         <span className="msg-footer__meta mono-sm">
           {steps ? `${steps} 步 · ` : ''}{fmtElapsed(done.elapsedMs)}{done.summary ? ` · ${done.summary.split(' · ').slice(-2).join(' · ')}` : ''}
+        </span>
+      ) : null}
+      {fallback ? (
+        <span
+          className="msg-footer__fallback mono-sm"
+          role="status"
+          title={fallback.from
+            ? `本地模型 ${fallback.from} 不可用，已自动回退至云端 ${fallback.to}`
+            : `本地模型不可用，已自动回退至云端 ${fallback.to}`}
+        >
+          本地不可用 · 已回退云端 {fallback.to}
         </span>
       ) : null}
       <span className="msg-footer__actions">

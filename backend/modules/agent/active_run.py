@@ -620,18 +620,37 @@ async def run_active_agent(
                         event["frames"] = frames
                     yield event
 
-    async def collect_model(messages, usage, call_id, chunks, *, tools=None):
-        async with aclosing(stream_with_model_steps(
-            client, messages, usage, call_id=call_id, max_tokens=output_limit, tools=tools,
-        )) as stream:
-            async for item in stream:
-                if isinstance(item, str):
-                    chunks.append(item)
-                else:
-                    yield item
-
     prompt_tokens = completion_tokens = cached_tokens = 0
     usage_complete = {"prompt": True, "completion": True}
+    fallback_from: str | None = None
+    fallback_to: str | None = None
+
+    def record_fallback(usage_obj: Usage | dict | None) -> None:
+        nonlocal fallback_from, fallback_to
+        if usage_obj is None:
+            return
+        if isinstance(usage_obj, dict):
+            fb_from = usage_obj.get("fallback_from")
+            fb_to = usage_obj.get("fallback_to")
+        else:
+            fb_from = getattr(usage_obj, "fallback_from", None)
+            fb_to = getattr(usage_obj, "fallback_to", None)
+        if fb_to:
+            fallback_from = fb_from or fallback_from or model
+            fallback_to = fb_to
+
+    async def collect_model(messages, usage, call_id, chunks, *, tools=None):
+        try:
+            async with aclosing(stream_with_model_steps(
+                client, messages, usage, call_id=call_id, max_tokens=output_limit, tools=tools,
+            )) as stream:
+                async for item in stream:
+                    if isinstance(item, str):
+                        chunks.append(item)
+                    else:
+                        yield item
+        finally:
+            record_fallback(usage)
 
     def add_usage(prompt, completion, cached=None):
         nonlocal prompt_tokens, completion_tokens, cached_tokens
@@ -647,6 +666,24 @@ async def run_active_agent(
 
     if routing_usage is not None:
         add_usage(routing_usage.get("prompt_tokens"), routing_usage.get("completion_tokens"))
+        record_fallback(routing_usage)
+
+    def completed_event(summary_prefix: str, *, totals: dict | None = None) -> dict:
+        effective_model = fallback_to or model
+        model_label = f"{fallback_from or model} → {fallback_to}（本地回退云端）" if fallback_to else model
+        event = {
+            "type": "run.completed",
+            "steps": steps,
+            "elapsed_ms": round((time.perf_counter() - started) * 1000),
+            "model": effective_model,
+            "usage": totals if totals is not None else total_usage(),
+            "tool_calls": tool_calls,
+            "agent_state": state.as_summary_dict(),
+            "summary": f"{summary_prefix} · {model_label}",
+        }
+        if fallback_to:
+            event["fallback"] = {"from": fallback_from or model, "to": fallback_to}
+        return event
 
     def total_usage():
         return {
@@ -1207,19 +1244,11 @@ async def run_active_agent(
                     break
             totals = total_usage()
             stop_tag = "（局部证据足够）" if state.early_stopped else ""
-            yield {
-                "type": "run.completed",
-                "steps": steps,
-                "elapsed_ms": round((time.perf_counter() - started) * 1000),
-                "model": model,
-                "usage": totals,
-                "tool_calls": tool_calls,
-                "agent_state": state.as_summary_dict(),
-                "summary": (
-                    f"顺序观看 {len(state.memory_chain)} 条观察{stop_tag} · 证据池 {len(state.evidence_pool)} 条"
-                    f" · 调用工具 {tool_calls} 次 · {model}"
-                ),
-            }
+            yield completed_event(
+                f"顺序观看 {len(state.memory_chain)} 条观察{stop_tag} · 证据池 {len(state.evidence_pool)} 条"
+                f" · 调用工具 {tool_calls} 次",
+                totals=totals,
+            )
             return
 
         steps += 1
@@ -1260,16 +1289,7 @@ async def run_active_agent(
         yield tool_ev("stage2a", "completed", result_count=0)
         state.final_answer = state.stage1_draft_answer
         yield {"type": "assistant.message.delta", "delta": state.final_answer}
-        yield {
-            "type": "run.completed",
-            "steps": steps,
-            "elapsed_ms": round((time.perf_counter() - started) * 1000),
-            "model": model,
-            "usage": total_usage(),
-            "tool_calls": tool_calls,
-            "agent_state": state.as_summary_dict(),
-            "summary": f"顺序观看（全片复习降级兜底） · 调用工具 {tool_calls} 次 · {model}",
-        }
+        yield completed_event(f"顺序观看（全片复习降级兜底） · 调用工具 {tool_calls} 次")
         return
     finally:
         await stop_stage2a_prefetch()
@@ -1298,6 +1318,7 @@ async def run_active_agent(
         if diff.get("usage"):
             u_diff: Usage = diff["usage"]
             add_usage(u_diff.prompt_tokens, u_diff.completion_tokens, u_diff.cached_tokens)
+            record_fallback(u_diff)
     except LLMError:
         c1 = extract_choice(state.stage1_draft_answer)
         c2 = extract_choice(state.stage2_blind_answer)
@@ -1447,16 +1468,21 @@ async def run_active_agent(
         verdict_tag = f"冲突复核裁决（{fine_clock(state.conflict_window[0])}–{fine_clock(state.conflict_window[1])}）"
     else:
         verdict_tag = "差异对照未完成"
-    yield {
+    effective_model = fallback_to or model
+    model_label = f"{fallback_from or model} → {fallback_to}（本地回退云端）" if fallback_to else model
+    completed = {
         "type": "run.completed",
         "steps": steps,
         "elapsed_ms": round((time.perf_counter() - started) * 1000),
-        "model": model,
+        "model": effective_model,
         "usage": totals,
         "tool_calls": tool_calls,
         "agent_state": state.as_summary_dict(),
         "summary": (
             f"逐步观看 {len(state.memory_chain)} 段{stop_tag} · 全片复习+证据池 {len(state.evidence_pool)} 条 · {verdict_tag}"
-            f" · 工具 {tool_calls} 次 · {model} · 输入 {shown_p} · 输出 {shown_c} tokens"
+            f" · 工具 {tool_calls} 次 · {model_label} · 输入 {shown_p} · 输出 {shown_c} tokens"
         ),
     }
+    if fallback_to:
+        completed["fallback"] = {"from": fallback_from or model, "to": fallback_to}
+    yield completed
