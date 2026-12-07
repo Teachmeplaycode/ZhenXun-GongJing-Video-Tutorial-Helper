@@ -17,7 +17,7 @@ import DockNav from './components/DockNav'
 import ImportPanel, { loadSampling } from './stages/ImportPanel'
 import { apiUrl, createLinkJob, deleteSource, downloadClip, fetchChapters, fetchCuts, fetchSource, getHealth, getLinkJob, getSession, signOut, linkFrameUrl, retryLinkJob, streamLinkJob, uploadImages, uploadVideo } from './api/client'
 import useSessionLibrary from './hooks/useSessionLibrary'
-import { hasConfiguredCloudKey, missingRequiredItems, needsLocalAiSetup } from './lib/envCheck'
+import { hasConfiguredCloudKey, needsCloudApiSetup } from './lib/envCheck'
 import EvidenceBadge from './components/EvidenceBadge'
 import { EvidenceContext } from './lib/evidence'
 import { mockUpload } from './api/mock'
@@ -190,8 +190,6 @@ export default function App() {
   } = useSessionLibrary()
   const [historyOpen, setHistoryOpen] = useState(false)
   const [paletteOpen, setPaletteOpen] = useState(false)
-  const [envSetupStatus, setEnvSetupStatus] = useState(null)
-  const [envSetupLocalAi, setEnvSetupLocalAi] = useState(null)
   const [envSetupOpen, setEnvSetupOpen] = useState(false)
   const inConversation = stage === 'chat' || stage === 'pictures'
   const chatLobby = stage === 'chat-lobby'
@@ -303,39 +301,20 @@ export default function App() {
         let dismissed = false
         try { dismissed = sessionStorage.getItem('frameseek.envSetupDismissed') === '1' } catch { /* show */ }
         if (!dismissed) {
-          Promise.all([
-            fetch(apiUrl('/api/environment/status'), { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
-            fetch(apiUrl('/api/settings'), { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
-          ]).then(async ([envData, settingsData]) => {
-            if (!envData) return
-            const missingCount = missingRequiredItems(envData.items).length
-            const studyInstalled = Boolean(envData.items?.find((item) => item.id === 'study')?.installed)
-            let localStatus = null
-            let installedModels = []
-            if (studyInstalled && settingsData?.values && !hasConfiguredCloudKey(settingsData.values)) {
-              const [statusRes, ollamaRes] = await Promise.all([
-                fetch(apiUrl('/api/study/recall/api/local-models/status'), { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
-                fetch(apiUrl('/api/study/recall/api/ai/ollama'), { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
-              ])
-              localStatus = statusRes
-              installedModels = Array.isArray(ollamaRes?.models) ? ollamaRes.models : []
-            }
-            const needLocalAi = needsLocalAiSetup({
-              settingsValues: settingsData?.values,
-              localStatus,
-              installedModels,
+          fetch(apiUrl('/api/settings'), { cache: 'no-store' })
+            .then((r) => (r.ok ? r.json() : null))
+            .then(async (settingsData) => {
+              if (!settingsData?.values || hasConfiguredCloudKey(settingsData.values)) return
+              const ollamaRes = await fetch(apiUrl('/api/study/recall/api/ai/ollama'), { cache: 'no-store' })
+                .then((r) => (r.ok ? r.json() : null))
+                .catch(() => null)
+              const installedModels = Array.isArray(ollamaRes?.models) ? ollamaRes.models : []
+              const localStatus = ollamaRes ? { running: Boolean(ollamaRes.available ?? ollamaRes.running ?? installedModels.length) } : null
+              if (needsCloudApiSetup({ settingsValues: settingsData.values, localStatus, installedModels })) {
+                setEnvSetupOpen(true)
+              }
             })
-            if (missingCount > 0 || needLocalAi) {
-              setEnvSetupStatus(envData)
-              setEnvSetupLocalAi(needLocalAi ? {
-                show: true,
-                settingsValues: settingsData?.values,
-                localStatus,
-                installedModels,
-              } : null)
-              setEnvSetupOpen(true)
-            }
-          }).catch(() => {})
+            .catch(() => {})
         }
       }
     }).catch(() => {})
@@ -1790,13 +1769,10 @@ export default function App() {
         />
       </Suspense>
     ) : null}
-    {envSetupOpen && envSetupStatus ? (
+    {envSetupOpen ? (
       <Suspense fallback={null}>
         <EnvironmentSetupDialog
           open={envSetupOpen}
-          initialStatus={envSetupStatus}
-          initialLocalAi={envSetupLocalAi}
-          onStatusUpdate={setEnvSetupStatus}
           onOpenSettings={() => openSettings('env')}
           onOpenModelSettings={() => openSettings('model')}
           onClose={() => {

@@ -2,7 +2,8 @@
 from urllib.parse import parse_qsl, urlsplit, urlunsplit
 
 PRESETS = {
-    "qwen": ("千问 AI 平台（按量）", "https://maas.qianwenaiapi.com/compatible-mode/v1", "qwen3-vl-plus"),
+    "qwen": ("千问 AI 平台（qianwenai.com）", "https://maas.qianwenaiapi.com/compatible-mode/v1", "qwen3-vl-plus"),
+    "qwen-token-plan": ("千问 Token Plan", "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1", "qwen3.8-max"),
     "deepseek": ("DeepSeek", "https://api.deepseek.com", "deepseek-flash"),
     "openai": ("OpenAI", "https://api.openai.com/v1", "gpt-4.1-mini"),
     "dashscope": ("阿里百炼（中国内地）", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus"),

@@ -25,12 +25,14 @@ const embedded = window.parent !== window
 
 type Preset = { id: string; label: string; provider: AiSettings['provider']; baseUrl: string; model?: string }
 const presets: Preset[] = [
+  { id: 'qwen', label: '千问 AI 平台', provider: 'openai', baseUrl: 'https://maas.qianwenaiapi.com/compatible-mode/v1', model: 'qwen3-vl-plus' },
+  { id: 'qwen-token-plan', label: '千问 Token Plan', provider: 'openai', baseUrl: 'https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1', model: 'qwen3.8-max' },
   { id: 'deepseek', label: 'DeepSeek', provider: 'deepseek', baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash' },
   { id: 'openai', label: 'OpenAI', provider: 'openai', baseUrl: 'https://api.openai.com/v1' },
   { id: 'siliconflow', label: '硅基流动', provider: 'openai', baseUrl: 'https://api.siliconflow.cn/v1' },
   { id: 'moonshot', label: 'Moonshot', provider: 'openai', baseUrl: 'https://api.moonshot.cn/v1' },
   { id: 'zhipu', label: '智谱', provider: 'openai', baseUrl: 'https://open.bigmodel.cn/api/paas/v4' },
-  { id: 'dashscope', label: '通义千问', provider: 'openai', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1' },
+  { id: 'dashscope', label: '阿里百炼', provider: 'openai', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1' },
 ]
 
 type SettingsNavItem = { id: SettingsTab; label: string; icon: typeof Cloud }

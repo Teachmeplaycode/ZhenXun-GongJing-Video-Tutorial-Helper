@@ -4,22 +4,21 @@ const LOCAL_ASR_BACKENDS = new Set(['local', 'mlx', 'faster-whisper', 'whisper',
 
 const PRESETS = [
   {
-    id: 'local',
-    label: '全走本地（免 Key）',
-    desc: '文本、视觉、出题与语音转写全部在本机运行，无需云端 API Key',
+    id: 'cloud',
+    label: '全走云端（千问一站式 · 推荐）',
+    desc: '对话、视觉、整理出题与语音转写全部走云端 API（推荐千问 AI 平台 qianwenai.com），无需下载本地模型与重型运行环境',
     patch: {
-      ROUTE_CHAT: 'local',
-      ROUTE_NOTES: 'local',
-      ROUTE_QUIZ: 'local',
-      ROUTE_VISION: 'local',
-      ROUTE_LIGHT: 'local',
-      ASR_BACKEND: 'local',
-      ROUTE_FALLBACK_CLOUD: 'off',
+      ROUTE_CHAT: 'cloud',
+      ROUTE_NOTES: 'cloud',
+      ROUTE_QUIZ: 'cloud',
+      ROUTE_VISION: 'cloud',
+      ROUTE_LIGHT: 'cloud',
+      ASR_BACKEND: 'qwen-cloud',
     },
   },
   {
     id: 'hybrid',
-    label: '混合省流（推荐）',
+    label: '混合省流',
     desc: '核心问答与视觉走云端，笔记/出题/辅助走本机省额度；语音转写自动优先千问或本机',
     patch: {
       ROUTE_CHAT: 'cloud',
@@ -32,16 +31,17 @@ const PRESETS = [
     },
   },
   {
-    id: 'cloud',
-    label: '全走云端（千问一站式）',
-    desc: '对话、视觉、整理出题与语音转写全部走云端 API，对本机算力无要求',
+    id: 'local',
+    label: '全走本地（免 Key）',
+    desc: '文本、视觉、出题与语音转写全部在本机 Ollama 运行，需自行下载本地模型',
     patch: {
-      ROUTE_CHAT: 'cloud',
-      ROUTE_NOTES: 'cloud',
-      ROUTE_QUIZ: 'cloud',
-      ROUTE_VISION: 'cloud',
-      ROUTE_LIGHT: 'cloud',
-      ASR_BACKEND: 'qwen-cloud',
+      ROUTE_CHAT: 'local',
+      ROUTE_NOTES: 'local',
+      ROUTE_QUIZ: 'local',
+      ROUTE_VISION: 'local',
+      ROUTE_LIGHT: 'local',
+      ASR_BACKEND: 'local',
+      ROUTE_FALLBACK_CLOUD: 'off',
     },
   },
 ]
@@ -249,7 +249,7 @@ export default function FeatureRoutingCard({
 
         {usesCloud && !hasCloudKey ? (
           <p className="routing-warn" role="status">
-            部分功能选择了云端，但尚未填写云端 API Key；可点上方「全走本地（免 Key）」零成本使用，或在「云端 API」中填写密钥。
+            尚未填写云端 API Key；推荐前往「云端 API」填入千问 AI 平台（qianwenai.com）密钥即可一站式启用全部功能。
           </p>
         ) : null}
         {usesLocal && ollamaState.checked && !ollamaState.ok ? (
