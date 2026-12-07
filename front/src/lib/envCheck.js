@@ -34,10 +34,15 @@ export function pickRecommendedLocalModel(localStatus) {
   return { model: 'qwen3.5:9b', label: 'Qwen 3.5 9B（文本 + 视觉一体）', sizeBytes: 0 }
 }
 
+export function needsCloudApiSetup({ settingsValues, localStatus = null, installedModels = [] } = {}) {
+  if (!settingsValues) return false
+  if (hasConfiguredCloudKey(settingsValues)) return false
+  const localRunning = Boolean(localStatus?.running)
+  const hasModels = Array.isArray(installedModels) && installedModels.length > 0
+  return !(localRunning && hasModels)
+}
+
 export function needsLocalAiSetup({ settingsValues, localStatus, installedModels = [] } = {}) {
   if (!settingsValues || !localStatus) return false
-  if (hasConfiguredCloudKey(settingsValues)) return false
-  const running = Boolean(localStatus.running)
-  const hasModels = Array.isArray(installedModels) && installedModels.length > 0
-  return !running || !hasModels
+  return needsCloudApiSetup({ settingsValues, localStatus, installedModels })
 }

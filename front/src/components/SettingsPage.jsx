@@ -31,7 +31,10 @@ const ASR_LABELS = {
   paraformer: 'Paraformer（云端）',
 }
 const QWEN_BASE_URL = 'https://maas.qianwenaiapi.com/compatible-mode/v1'
+const QWEN_TOKEN_PLAN_BASE_URL = 'https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1'
+const QWEN_KEYS_URL = 'https://platform.qianwenai.com/home/api-keys'
 const QWEN_VISION_MODEL = 'qwen3-vl-plus'
+const QWEN_FLAGSHIP_MODEL = 'qwen4-max'
 const QWEN_DEEPSEEK_MODEL = 'deepseek-v3'
 const ASR_FIELDS = {
   QWEN_LOCAL_RUNTIME: 'qwen-local',
@@ -532,7 +535,10 @@ export default function SettingsPage({
     const result = diagnostics.text
     const native = service.id === 'ollama'
     const isQwen = service.id === 'qwen'
-    const qwenUnifiedActive = isQwen && visionMode === 'same' && (form.LLM_MODEL || service.profile?.model) === QWEN_VISION_MODEL
+    const isQwenTokenPlan = service.id === 'qwen-token-plan'
+    const currentModel = form.LLM_MODEL || service.profile?.model
+    const qwenUnifiedActive = isQwen && visionMode === 'same' && currentModel === QWEN_VISION_MODEL
+    const qwenFlagshipActive = isQwen && visionMode === 'same' && currentModel === QWEN_FLAGSHIP_MODEL
     const qwenSplitActive = isQwen && visionMode === 'separate' && form.VISION_REUSE_KEY === 'on'
     const applyQwenCombo = (combo) => {
       if (combo === 'unified') {
@@ -541,6 +547,15 @@ export default function SettingsPage({
           LLM_PRESET: 'qwen',
           LLM_BASE_URL: QWEN_BASE_URL,
           LLM_MODEL: QWEN_VISION_MODEL,
+          VISION_MODE: 'same',
+          ASR_BACKEND: 'auto',
+        })
+      } else if (combo === 'flagship') {
+        onBatchFields({
+          LLM_PROVIDER: 'openai',
+          LLM_PRESET: 'qwen',
+          LLM_BASE_URL: QWEN_BASE_URL,
+          LLM_MODEL: QWEN_FLAGSHIP_MODEL,
           VISION_MODE: 'same',
           ASR_BACKEND: 'auto',
         })
@@ -567,18 +582,30 @@ export default function SettingsPage({
         {isQwen ? (
           <div className="qwen-suite-card" role="region" aria-label="千问一站式组合">
             <p className="qwen-suite-card__desc">
-              千问平台一站式托管：只填这一个 API Key，即可同时驱动对话（Qwen / DeepSeek）、图像画面理解、千问语音转写（ASR）与联网搜索。
+              千问 AI 平台（qianwenai.com）一站式托管：只填这一个 API Key，即可同时驱动对话（Qwen / DeepSeek）、图像画面理解、千问语音转写（ASR）与联网搜索，无需下载本地运行环境。{' '}
+              <a href={QWEN_KEYS_URL} target="_blank" rel="noopener noreferrer">前往 qianwenai.com 获取 Key ↗</a>
             </p>
             <div className="qwen-suite-card__actions">
               <button type="button" className="settings-chip" disabled={disabled} aria-pressed={qwenUnifiedActive}
                 onClick={() => applyQwenCombo('unified')}>
                 Qwen3-VL 一体（默认）
               </button>
+              <button type="button" className="settings-chip" disabled={disabled} aria-pressed={qwenFlagshipActive}
+                onClick={() => applyQwenCombo('flagship')}>
+                Qwen4-Max 旗舰多模态
+              </button>
               <button type="button" className="settings-chip" disabled={disabled} aria-pressed={qwenSplitActive}
                 onClick={() => applyQwenCombo('deepseek-vl')}>
                 DeepSeek 文本 + Qwen3-VL 视觉
               </button>
             </div>
+          </div>
+        ) : isQwenTokenPlan ? (
+          <div className="qwen-suite-card" role="region" aria-label="千问 Token Plan 说明">
+            <p className="qwen-suite-card__desc">
+              千问 Token Plan（<code>{QWEN_TOKEN_PLAN_BASE_URL}</code>）请填写 <code>sk-sp-</code> 专属套餐 Key；如需同时复用千问云端语音转写（ASR）与联网搜索，建议选择上方「千问 AI 平台（qianwenai.com）」按量预设。{' '}
+              <a href={QWEN_KEYS_URL} target="_blank" rel="noopener noreferrer">管理 API Keys ↗</a>
+            </p>
           </div>
         ) : null}
         {drawStackedField(field('BASE_URL'), {

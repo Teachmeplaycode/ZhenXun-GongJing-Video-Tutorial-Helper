@@ -127,7 +127,7 @@ class LLMConfig:
             raise LLMError("invalid_provider", "请选择有效的模型协议和服务预设")
         _, default_url, default_model = PRESETS[preset]
         # Default presets (Qwen AI Platform and legacy DeepSeek) provide a default model when omitted.
-        model = value("MODEL", default_model if preset in ("qwen", "deepseek") else "")
+        model = value("MODEL", default_model if preset in ("qwen", "qwen-token-plan", "deepseek") else "")
         if require_model and not model:
             raise LLMError("no_model", "请填写模型名，或从服务的模型列表选择")
         try:

@@ -4,6 +4,7 @@ import {
   hasConfiguredCloudKey,
   installableMissingItems,
   missingRequiredItems,
+  needsCloudApiSetup,
   needsLocalAiSetup,
   pickRecommendedLocalModel,
 } from '../src/lib/envCheck.js'
@@ -23,11 +24,41 @@ test('missingRequiredItems prioritizes required missing components and excludes 
 
   const auto = installableMissingItems(items)
   assert.deepEqual(auto.map((item) => item.id), ['alcedo', 'study', 'playwright'])
+
+  const allOptional = items.map((item) => ({ ...item, optional: true }))
+  assert.deepEqual(missingRequiredItems(allOptional), [])
 })
 
-test('needsLocalAiSetup prompts only when no cloud key is set and local Ollama lacks a ready model', () => {
+test('needsCloudApiSetup prompts only when no cloud key is set and no local Ollama model is ready', () => {
   assert.equal(hasConfiguredCloudKey({ LLM_API_KEY: { configured: true } }), true)
   assert.equal(hasConfiguredCloudKey({ LLM_API_KEY: { configured: false } }), false)
+
+  assert.equal(
+    needsCloudApiSetup({
+      settingsValues: { LLM_API_KEY: { configured: false } },
+      localStatus: null,
+      installedModels: [],
+    }),
+    true,
+  )
+
+  assert.equal(
+    needsCloudApiSetup({
+      settingsValues: { LLM_API_KEY: { configured: false } },
+      localStatus: { running: true },
+      installedModels: [{ name: 'qwen3.5:9b' }],
+    }),
+    false,
+  )
+
+  assert.equal(
+    needsCloudApiSetup({
+      settingsValues: { LLM_API_KEY: { configured: true } },
+      localStatus: null,
+      installedModels: [],
+    }),
+    false,
+  )
 
   assert.equal(
     needsLocalAiSetup({
@@ -36,24 +67,6 @@ test('needsLocalAiSetup prompts only when no cloud key is set and local Ollama l
       installedModels: [],
     }),
     true,
-  )
-
-  assert.equal(
-    needsLocalAiSetup({
-      settingsValues: { LLM_API_KEY: { configured: false } },
-      localStatus: { running: true, installed: true },
-      installedModels: [{ name: 'qwen3.5:9b' }],
-    }),
-    false,
-  )
-
-  assert.equal(
-    needsLocalAiSetup({
-      settingsValues: { LLM_API_KEY: { configured: true } },
-      localStatus: { running: false, installed: false },
-      installedModels: [],
-    }),
-    false,
   )
 
   const picked = pickRecommendedLocalModel({

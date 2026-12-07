@@ -23,9 +23,8 @@ def test_environment_status_returns_items_and_no_store(monkeypatch):
     data = resp.json()
     by_id = {item["id"]: item for item in data["items"]}
     assert {"ffmpeg", "study", "playwright", "asr_local", "alcedo", "qwen_asr"} <= set(by_id)
-    assert by_id["alcedo"]["optional"] is False
+    assert all(item["optional"] is True for item in data["items"])
     assert by_id["alcedo"]["installable"] is True
-    assert by_id["study"]["optional"] is False
 
 
 def test_environment_blocks_remote_origin_and_public_demo(monkeypatch):

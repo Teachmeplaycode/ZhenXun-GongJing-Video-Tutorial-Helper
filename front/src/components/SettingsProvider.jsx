@@ -28,7 +28,7 @@ export function modelService(prefix, form, fields, savedValues = {}) {
 }
 
 function ProviderMark({ id }) {
-  const mark = id === 'qwen' ? 'dashscope' : id
+  const mark = id === 'qwen' || id === 'qwen-token-plan' ? 'dashscope' : id
   const url = marks[`../assets/providers/${mark}.svg`]
   return (
     <span className="settings-provider__mark" aria-hidden="true">
