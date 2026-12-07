@@ -36,7 +36,7 @@ export default function SamplingOptions({ value, onChange, onClose }) {
   const rate = ocrRate(value.ocr_fps)
   const mode = normalizeOcrMode(value.ocr_mode)
   return (
-    <div id="import-sampling" className="import-options sampling" data-exit>
+    <div id="import-sampling" className="import-options sampling">
       <div className="sampling__head"><div><h3 id="import-sampling-title">视频解析设置</h3><p>不确定怎么选？使用自动；已有的预设和自定义选择会保留。</p></div>{onClose ? <button type="button" className="import-settings__done" onClick={onClose}>完成</button> : null}</div>
       <div className="sampling__presets" role="radiogroup" aria-label="视频解析精细度">
         {PRESETS.map((p) => (

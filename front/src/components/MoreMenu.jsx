@@ -1,4 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { IconChevronDown, IconMore } from './Icons'
 import { animateWindowFrom, captureWindowOrigin } from '../lib/window-motion'
 
 // The top bar's 「更多」: the things used now and then (docs, settings, theme, one's accounts, the home
@@ -42,7 +43,7 @@ export default function MoreMenu({ children, footer = null, label = '更多', cl
           if (!open) origin.current = captureWindowOrigin(event.currentTarget)
           setOpen((v) => !v)
         }}>
-        {label === '更多' ? <>更多 <span aria-hidden="true">▾</span></> : <span aria-hidden="true">⋯</span>}
+        {label === '更多' ? <>更多 <IconChevronDown size={13} /></> : <IconMore size={15} />}
       </button>
       {open ? (
         <div ref={panel} className="more-menu__panel" role="menu" aria-label={label}

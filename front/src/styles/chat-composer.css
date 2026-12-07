@@ -188,7 +188,17 @@
   background: color-mix(in srgb, var(--text-primary) 12%, var(--bg-surface));
 }
 .composer__bar .chip-btn[data-on] svg { color: currentColor; }
-.chat-shell[data-desktop] .composer__scope { color: var(--text-secondary); }
+.chat-shell[data-desktop] .composer__scope {
+  margin-left: auto;
+  min-width: 0;
+  max-width: 280px;
+  padding-inline: var(--sp-6);
+  color: var(--text-secondary);
+  font-size: var(--fs-caption);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .chat-shell[data-desktop] .composer__send-label { display: inline; font-size: var(--fs-caption); font-weight: 600; }
 
 .chat-shell[data-desktop] .composer__command { padding-bottom: var(--sp-6); }

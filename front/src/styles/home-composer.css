@@ -686,16 +686,19 @@
 .sampling-dialog {
   width: min(660px, calc(100% - 32px));
   max-height: calc(100dvh - 32px);
+  margin: auto;
   padding: 0;
+  overflow-y: auto;
   border: var(--border-hairline);
-  border-radius: var(--radius-lg);
+  border-radius: 14px;
   background: var(--bg-surface);
   color: var(--text-primary);
+  text-align: left;
   box-shadow: 0 24px 80px rgb(0 0 0 / 25%);
   overscroll-behavior: contain;
 }
 .sampling-dialog::backdrop { background: rgb(0 0 0 / 42%); }
-.sampling-dialog .import-options { border: 0; border-radius: inherit; }
+.sampling-dialog .import-options { margin: 0; border: 0; border-radius: inherit; }
 
 @media (max-width: 760px) {
   .app--idle .magazine-hero { --home-column-width: 100%; }

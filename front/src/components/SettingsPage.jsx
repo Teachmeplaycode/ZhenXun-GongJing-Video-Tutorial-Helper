@@ -743,6 +743,8 @@ export default function SettingsPage({
 
   const activeTab = TABS.find((item) => item.id === effectiveTab) || TABS[0]
   const needsSaveBar = effectiveTab === 'routing' || (!['accounts', 'env'].includes(effectiveTab) && Boolean(activeGroup))
+  const pendingEdits = edits()
+  const isDirty = !readonly && (Object.keys(pendingEdits.values).length > 0 || pendingEdits.clear.length > 0)
 
   return (
     <dialog ref={dialogRef} className="settings-page" aria-labelledby="settings-title"
@@ -913,6 +915,7 @@ export default function SettingsPage({
 
           {needsSaveBar ? (
             <div className="settings-actions">
+              {isDirty ? <span className="settings-actions__dirty">有未保存的修改</span> : null}
               <button type="button" className="btn btn--ghost settings-actions__cancel" onClick={close}>关闭</button>
               <button type="button" className="btn btn--dark" onClick={save} disabled={effectiveTab === 'routing' ? busy : disabled}>
                 {busy ? '保存中…' : '保存'}
