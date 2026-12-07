@@ -43,7 +43,7 @@ test('resolvePythonCandidate checks explicit override, saved config, repo venv, 
     backendDir: '/app/backend',
     managedVenvDir: '/user/backend-venv',
   }
-  const existing = new Set([path.join('/app/backend', '.venv', 'bin', 'python')])
+  const existing = new Set([path.posix.join('/app/backend', '.venv', 'bin', 'python')])
   const found = resolvePythonCandidate({
     paths,
     savedConfig: {},
@@ -52,7 +52,7 @@ test('resolvePythonCandidate checks explicit override, saved config, repo venv, 
     existsSync: (p) => existing.has(p),
   })
   assert.equal(found.needsBootstrap, false)
-  assert.equal(found.python, path.join('/app/backend', '.venv', 'bin', 'python'))
+  assert.equal(found.python, path.posix.join('/app/backend', '.venv', 'bin', 'python'))
 
   const missing = resolvePythonCandidate({
     paths,
