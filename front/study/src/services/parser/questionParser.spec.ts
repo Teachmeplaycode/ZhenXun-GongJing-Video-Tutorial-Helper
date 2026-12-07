@@ -382,5 +382,21 @@ C. 等待时间   D触发时间
     })
     expect(coord.stem.match(/_{2,}/g)).toHaveLength(1)
     expect(coord.blankAnswers).toEqual([['(1,2)']])
+
+    // Decimal answers like "1.5；2.5" keep decimals intact, and bare line wraps don't inject extra blanks
+    const decimals = repairQuestionStructure({
+      id: 'q-decimals',
+      type: 'blank',
+      stem: '操作系统是\n系统软件，两个数值分别为 ______ 与 ______。',
+      options: [],
+      answer: '1.5；2.5',
+      blankAnswers: undefined as string[][] | undefined,
+      raw: '',
+      confidence: 0.9,
+      warnings: [],
+      enabled: true,
+    })
+    expect(decimals.stem.match(/_{2,}/g)).toHaveLength(2)
+    expect(decimals.blankAnswers).toEqual([['1.5'], ['2.5']])
   })
 })
