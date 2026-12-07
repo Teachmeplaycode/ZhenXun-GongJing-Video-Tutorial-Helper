@@ -31,7 +31,11 @@ const emit = defineEmits<{
   requestAiReview: [questionId: string]
 }>()
 
-const canRequestAi = computed(() => canRequestLanguageReview(props.result))
+const needsBankExplanation = computed(() => ruleBasedScore.value && !props.result.question.explanation?.trim())
+const canRequestAi = computed(() => {
+  if (ruleBasedScore.value) return needsBankExplanation.value
+  return canRequestLanguageReview(props.result)
+})
 
 const canSelfAssess = computed(() => canSelfAssessResult(props.result))
 const type = computed(() => props.result.question.type)
@@ -260,7 +264,7 @@ function isExpectedOption(label: string): boolean {
         :disabled="props.assessmentPending || props.aiReviewBusy"
         @click="emit('requestAiReview', props.result.question.id)"
       >
-        <Sparkles :size="14" /> {{ props.aiReviewBusy ? 'AI 点评中…' : 'AI 点评' }}
+        <Sparkles :size="14" /> {{ props.aiReviewBusy ? (needsBankExplanation ? '生成解析中…' : 'AI 点评中…') : (needsBankExplanation ? '生成解析' : 'AI 点评') }}
       </button>
     </footer>
   </article>

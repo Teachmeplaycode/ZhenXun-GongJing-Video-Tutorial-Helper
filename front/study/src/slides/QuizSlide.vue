@@ -10,12 +10,24 @@ import QuestionFigures from '../components/QuestionFigures.vue'
 import { useReviewStore } from '../stores/review'
 import { isChoiceQuestion, isVisualOnlyQuestion } from '../services/questions/visualQuestion'
 import { isMathQuestionType } from '../services/questions/mathResponse'
+import { usesRuleBasedScore } from '../services/grading/grader'
 import { canRequestLanguageReview } from '../services/judge/languageReview'
+import { canGenerateQuestionExplanation } from '../services/importers/questionExplanation'
 import { hasQuestionAnswer } from '../stores/reviewHelpers'
 import type { QuizGradingMode } from '../services/db/uiPrefs'
 
 const store = useReviewStore()
 const currentQuestion = computed(() => store.quizQuestions[store.activeQuestionIndex])
+const liveCurrentQuestion = computed(() => {
+  const q = currentQuestion.value
+  if (!q) return undefined
+  const live = store.currentSet?.questions.find((item) => item.id === q.id)
+  if (!live) return q
+  if (!q.explanation?.trim() && live.explanation?.trim()) {
+    return { ...q, explanation: live.explanation, explanationSource: live.explanationSource, explanationFigureAssetIds: live.explanationFigureAssetIds ?? q.explanationFigureAssetIds }
+  }
+  return q
+})
 const showWorkbench = computed(() => currentQuestion.value?.type === 'code' && !isVisualOnlyQuestion(currentQuestion.value))
 const currentSource = computed(() => {
   const value = currentQuestion.value ? store.answers[currentQuestion.value.id] : ''
@@ -38,8 +50,23 @@ const currentExpectedAnswer = computed(() => {
   if (!res) return ''
   return res.expectedAnswer.trim() || res.languageReview?.referenceAnswer.trim() || ''
 })
+const currentExplanation = computed(() => liveCurrentQuestion.value?.explanation?.trim() || '')
+const currentExplanationSource = computed(() => liveCurrentQuestion.value?.explanationSource)
+const currentExplanationFigures = computed(() => liveCurrentQuestion.value?.explanationFigureAssetIds)
+const currentIsRuleScored = computed(() => Boolean(currentInstantResult.value && usesRuleBasedScore(currentInstantResult.value)))
+const canGenerateCurrentExplanation = computed(() => Boolean(
+  currentInstantResult.value
+  && !currentChecking.value
+  && currentIsRuleScored.value
+  && !currentExplanation.value
+  && liveCurrentQuestion.value
+  && canGenerateQuestionExplanation(liveCurrentQuestion.value, store.currentSet?.origin),
+))
 const canRequestInstantAi = computed(() => Boolean(
-  currentInstantResult.value && !currentChecking.value && canRequestLanguageReview(currentInstantResult.value),
+  currentInstantResult.value
+  && !currentChecking.value
+  && !currentIsRuleScored.value
+  && canRequestLanguageReview(currentInstantResult.value),
 ))
 const prefetchedCount = computed(() => Object.keys(store.prefetchedReviews).length)
 // "auto" keeps numbers while they still fit comfortably, and switches to the strip for long rounds.
@@ -109,7 +136,7 @@ function onAnswer(questionId: string, value: string | string[]) {
 }
 
 function instantStatusText(): string {
-  if (currentChecking.value) return 'AI 判题中…'
+  if (currentChecking.value) return currentIsRuleScored.value ? '生成解析中…' : 'AI 判题中…'
   const status = currentInstantResult.value?.status
   if (status === 'correct') return '回答正确'
   if (status === 'partial') return '部分正确'
@@ -242,7 +269,16 @@ onBeforeUnmount(() => {
             </span>
             <div class="instant-feedback__actions">
               <button
-                v-if="canRequestInstantAi"
+                v-if="canGenerateCurrentExplanation"
+                type="button"
+                class="btn-ghost btn-sm"
+                :disabled="locked || currentChecking"
+                @click="store.checkQuestionNow(currentQuestion.id, { includeAiFeedback: true })"
+              >
+                <Sparkles :size="14" /> 生成解析
+              </button>
+              <button
+                v-else-if="canRequestInstantAi"
                 type="button"
                 class="btn-ghost btn-sm"
                 :disabled="locked || currentChecking"
@@ -267,13 +303,13 @@ onBeforeUnmount(() => {
             <p><MathText :text="currentExpectedAnswer" :infer="currentMath" :math-only="currentQuestion.type === 'calculation'" /></p>
           </div>
 
-          <div v-if="currentQuestion.explanation || currentQuestion.explanationFigureAssetIds?.length" class="instant-feedback__block">
-            <strong>{{ currentQuestion.explanationSource === 'ai' ? 'AI 解析' : '解析' }}</strong>
-            <p v-if="currentQuestion.explanation"><MathText :text="currentQuestion.explanation" :infer="currentMath" /></p>
-            <QuestionFigures :asset-ids="currentQuestion.explanationFigureAssetIds" :asset-urls="store.assetUrls" label="解析图" />
+          <div v-if="currentExplanation || currentExplanationFigures?.length" class="instant-feedback__block">
+            <strong>{{ currentExplanationSource === 'ai' ? 'AI 解析' : '解析' }}</strong>
+            <p v-if="currentExplanation"><MathText :text="currentExplanation" :infer="currentMath" /></p>
+            <QuestionFigures :asset-ids="currentExplanationFigures" :asset-urls="store.assetUrls" label="解析图" />
           </div>
 
-          <div v-if="currentInstantResult.languageReview" class="instant-feedback__block">
+          <div v-if="currentInstantResult.languageReview && !currentIsRuleScored" class="instant-feedback__block">
             <strong>AI 点评</strong>
             <p><MathText :text="currentInstantResult.languageReview.summary" :infer="currentMath" /></p>
             <ol v-if="currentInstantResult.languageReview.issues.length" class="instant-feedback__issues">
@@ -284,7 +320,7 @@ onBeforeUnmount(() => {
             </ol>
           </div>
 
-          <p v-else-if="currentInstantResult.detail && currentInstantResult.detail.startsWith('AI 判题未完成')" class="muted small">
+          <p v-else-if="currentInstantResult.detail && (currentInstantResult.detail.startsWith('AI 判题未完成') || currentInstantResult.detail.startsWith('解析生成未完成'))" class="muted small">
             {{ currentInstantResult.detail }}
           </p>
         </section>
@@ -316,36 +352,47 @@ onBeforeUnmount(() => {
 }
 
 .quiz-bar__prefetch {
-  padding: 0.12rem 0.5rem;
+  padding: 2px 9px;
+  border: 1px solid var(--line);
   border-radius: 999px;
-  background: var(--surface-alt, #f3f0e8);
+  background: var(--soft);
+  color: var(--muted);
   white-space: nowrap;
 }
 
 .quiz-mode-switch {
   display: inline-flex;
-  padding: 2px;
-  border: 1px solid var(--border, #e5e0d8);
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--line);
   border-radius: 999px;
-  background: var(--surface-alt, #f6f4ef);
+  background: var(--soft);
 }
 
 .quiz-mode-switch button {
-  padding: 0.3rem 0.68rem;
+  min-height: 28px;
+  padding: 0 11px;
   border: 0;
   border-radius: 999px;
   background: transparent;
-  color: var(--muted, #6b655c);
-  font-size: 0.82rem;
-  font-weight: 500;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
   cursor: pointer;
-  transition: background-color 0.15s ease, color 0.15s ease;
+  transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.quiz-mode-switch button:hover:not(.active):not(:disabled) {
+  color: var(--ink);
+  background: var(--study-hover, var(--blue-wash));
 }
 
 .quiz-mode-switch button.active {
-  background: var(--surface, #fff);
-  color: var(--ink, #1c1917);
-  box-shadow: 0 1px 2px rgb(0 0 0 / 8%);
+  background: var(--study-accent, var(--ink));
+  color: var(--study-accent-ink, var(--panel-solid));
+  box-shadow: inset 0 0 0 1px var(--study-control-edge, transparent);
 }
 
 .instant-check-bar {
@@ -361,22 +408,25 @@ onBeforeUnmount(() => {
   width: 100%;
   margin: 0.85rem auto 0;
   padding: 1rem 1.25rem;
-  border-left: 4px solid var(--border, #d6d0c4);
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--line-strong);
+  background: var(--panel);
+  color: var(--ink);
   display: flex;
   flex-direction: column;
   gap: 0.7rem;
 }
 
 .instant-feedback--correct {
-  border-left-color: #2f855a;
+  border-left-color: var(--mint, #2f855a);
 }
 
 .instant-feedback--partial {
-  border-left-color: #b7791f;
+  border-left-color: var(--amber, #b7791f);
 }
 
 .instant-feedback--wrong {
-  border-left-color: #c53030;
+  border-left-color: var(--alert, #c53030);
 }
 
 .instant-feedback__head {
@@ -395,7 +445,7 @@ onBeforeUnmount(() => {
 
 .instant-feedback__score {
   font-size: 0.9rem;
-  color: var(--muted, #6b655c);
+  color: var(--muted);
 }
 
 .instant-feedback__actions {

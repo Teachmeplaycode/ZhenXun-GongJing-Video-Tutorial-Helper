@@ -43,6 +43,7 @@ vi.mock('../services/db/indexedDb', () => ({
   saveMistakes: vi.fn(() => Promise.resolve()),
   deleteMistake: vi.fn(() => Promise.resolve()),
   listSnapshots: vi.fn(() => Promise.resolve([])),
+  updateBankSupplement: vi.fn(() => Promise.resolve(undefined)),
   saveSnapshot: vi.fn(() => Promise.resolve()),
 }))
 
@@ -663,7 +664,9 @@ describe('review store language grading', () => {
     expect(needsLanguageReview(gradeQuestion(explainedChoice, 'B'))).toBe(false)
     const unexplainedChoice = { ...base, type: 'choice' as const, sourceType: 'choice' as const, answer: 'A', explanation: '' }
     expect(needsLanguageReview(gradeQuestion(unexplainedChoice, 'A'))).toBe(false)
-    expect(needsLanguageReview(gradeQuestion(unexplainedChoice, 'B'))).toBe(true)
+    expect(needsLanguageReview(gradeQuestion(unexplainedChoice, 'B'))).toBe(false)
+    const missingKeyChoice = { ...base, type: 'choice' as const, sourceType: 'choice' as const, answer: '', explanation: '' }
+    expect(needsLanguageReview(gradeQuestion(missingKeyChoice, 'B'))).toBe(true)
   })
 
   it('supports instant per-question grading, background pre-grading, and persistent AI review caching', async () => {
@@ -682,12 +685,15 @@ describe('review store language grading', () => {
     set.questions.push(shortQuestion)
     store.currentSet = set
 
-    // 1. Instant mode: objective question grades immediately with 0 AI calls; subjective grades immediately & reuses at submit
+    // 1. Instant mode: objective question syncs live bank explanation & grades immediately with 0 AI calls
     store.setUiPrefs({ gradingMode: 'instant' })
     store.startQuiz()
+    set.questions[0].explanation = '背景补全生成的题库解析'
+    set.questions[0].explanationSource = 'ai'
     store.setAnswer('q_1', 'A')
     await store.checkQuestionNow('q_1')
     expect(store.instantChecks.q_1?.status).toBe('correct')
+    expect(store.instantChecks.q_1?.question.explanation).toBe('背景补全生成的题库解析')
     expect(requestLanguageReview).toHaveBeenCalledTimes(0)
 
     store.setAnswer('short_1', '进程分配资源，线程负责调度执行。')

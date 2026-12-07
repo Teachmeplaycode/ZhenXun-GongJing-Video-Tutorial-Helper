@@ -109,9 +109,9 @@ const richBlocks = computed(() => {
 .study-rich-table-wrap {
   width: 100%;
   overflow-x: auto;
-  border: 1px solid var(--border, #e5e0d8);
+  border: 1px solid var(--line, #e0ddd8);
   border-radius: 10px;
-  background: var(--surface, #fff);
+  background: var(--panel-solid, #fff);
 }
 .study-rich-table {
   width: 100%;
@@ -120,12 +120,13 @@ const richBlocks = computed(() => {
   font-weight: 400;
   line-height: 1.5;
   text-align: left;
+  color: var(--ink, inherit);
 }
 .study-rich-table th,
 .study-rich-table td {
   padding: 0.5rem 0.75rem;
-  border-bottom: 1px solid var(--border, #e5e0d8);
-  border-right: 1px solid var(--border, #e5e0d8);
+  border-bottom: 1px solid var(--line, #e0ddd8);
+  border-right: 1px solid var(--line, #e0ddd8);
   vertical-align: middle;
 }
 .study-rich-table th:last-child,
@@ -137,7 +138,7 @@ const richBlocks = computed(() => {
 }
 .study-rich-table th {
   font-weight: 600;
-  background: var(--surface-alt, #f6f4ef);
+  background: var(--soft, #f6f4ef);
   white-space: nowrap;
 }
 .study-rich-code {
@@ -145,10 +146,11 @@ const richBlocks = computed(() => {
   padding: 0.75rem 0.95rem;
   max-height: 300px;
   overflow: auto;
-  border: 1px solid var(--border, #e5e0d8);
+  border: 1px solid var(--line, #e0ddd8);
   border-radius: 10px;
-  background: var(--surface-alt, #f6f4ef);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  background: var(--soft, #f6f4ef);
+  color: var(--ink, inherit);
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace);
   font-size: 0.86rem;
   font-weight: 400;
   line-height: 1.55;

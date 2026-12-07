@@ -25,15 +25,13 @@ export function canRequestLanguageReview(result: GradedQuestion): boolean {
 }
 
 /**
- * Whether a result needs automatic AI grading/feedback.
- * Rule-scored objective questions (choice/true-false/exact blanks) that are already correct
- * or already have a stored explanation grade instantaneously without blocking on an LLM call.
+ * Whether a result needs automatic AI grading via `/api/language/review`.
+ * Rule-scored objective questions (choice/true-false/exact blanks) grade instantaneously and reuse
+ * persisted bank explanations (`question.explanation`) rather than calling the subjective grader.
  */
 export function needsLanguageReview(result: GradedQuestion): boolean {
   if (!canRequestLanguageReview(result)) return false
-  if (usesRuleBasedScore(result) && (result.status === 'correct' || Boolean(result.question.explanation?.trim()))) {
-    return false
-  }
+  if (usesRuleBasedScore(result)) return false
   return true
 }
 
