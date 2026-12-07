@@ -78,27 +78,24 @@ def join_pdf_line_spans(spans: list[dict[str, Any]], underlines: list[tuple[floa
 
 
 def extract_pdf_page_text(page: Any) -> str:
-    """Extract text from a PyMuPDF page while preserving horizontal span gaps and vector underlines."""
+    """Extract text from a PyMuPDF page in native block/column reading order while preserving span gaps and underlines."""
     try:
         payload = page.get_text("dict")
     except Exception:
         return page.get_text()
     underlines = _horizontal_underline_segments(page)
-    lines: list[tuple[float, float, str]] = []
+    lines: list[str] = []
     for block in payload.get("blocks", []):
         if block.get("type") != 0:
             continue
         for text_line in block.get("lines", []):
             spans = text_line.get("spans", [])
             text = join_pdf_line_spans(spans, underlines)
-            if not text:
-                continue
-            bbox = text_line.get("bbox") or block.get("bbox") or [0, 0, 0, 0]
-            lines.append((round(float(bbox[1]), 1), float(bbox[0]), text))
+            if text:
+                lines.append(text)
     if not lines:
         return page.get_text()
-    lines.sort(key=lambda item: (item[0], item[1]))
-    return "\n".join(text for _, _, text in lines)
+    return "\n".join(lines)
 
 
 def extract_pdf_text_lines(page: Any, page_number: int) -> list[OcrLine]:

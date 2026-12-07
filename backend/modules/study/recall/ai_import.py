@@ -955,10 +955,10 @@ def split_glued_choice_options(options):
 
 _UNICODE_BLANK_RE = re.compile(r"[＿─━]{2,}")
 _INLINE_SPACE_BLANK_RE = re.compile(
-    r"(?<=[\u4e00-\u9fff\w，。；：、,.!?;:）)])(?:[ \t\u00a0\u2000-\u200a\u3000]{2,}|[\t\u3000])(?=[\u4e00-\u9fff\w，。；：、,.!?;:（(])"
+    r"(?<=[\u4e00-\u9fffA-Za-z0-9，。；：、,.!?;:）)])(?:[ \t\u00a0\u2000-\u200a\u3000]{2,}|[\t\u3000])(?=[\u4e00-\u9fffA-Za-z0-9，。；：、,.!?;:（(])"
 )
 _LINE_END_SPACE_BLANK_RE = re.compile(
-    r"(?<=[\u4e00-\u9fff\w，。；：、,.!?;:）)])(?:[ \t\u00a0\u2000-\u200a\u3000]{2,}|[\t\u3000])(?=\n|$)"
+    r"(?<=[\u4e00-\u9fffA-Za-z0-9，。；：、,.!?;:）)])(?:[ \t\u00a0\u2000-\u200a\u3000]{2,}|[\t\u3000])(?=\n|$)"
 )
 _LINE_EDGE_SPACE_BLANK_RE = re.compile(
     r"(?:(?<=称为)|(?<=叫做)|(?<=叫作)|(?<=称作)|(?<=记为)|(?<=定义为)|(?<=为)|(?<=是)|(?<=的)|(?<=采用)|(?<=使用)|(?<=利用)|(?<=通过)|(?<=由)|(?<=在)|(?<=有)|(?<=分为)|(?<=包括))"
@@ -978,6 +978,14 @@ def _split_alias_group(part: str) -> list[str]:
         return []
     aliases = [a.strip() for a in re.split(r"\s*[|｜]\s*|\s+或\s+|\s+/\s+", cleaned) if a.strip()]
     return aliases or [cleaned]
+
+
+def _has_unbalanced_brackets(parts: list[str]) -> bool:
+    for part in parts:
+        for open_ch, close_ch in (("(", ")"), ("（", "）"), ("[", "]"), ("{", "}")):
+            if part.count(open_ch) != part.count(close_ch):
+                return True
+    return False
 
 
 def split_multi_blank_answers(answer: str, slot_count: int = 0) -> list[list[str]]:
@@ -1000,28 +1008,35 @@ def split_multi_blank_answers(answer: str, slot_count: int = 0) -> list[list[str
 
     # 2) Explicit semicolon / newline separators (strongest blank delimiters in Chinese banks)
     semi_parts = [p.strip() for p in re.split(r"[;；\n]+", trimmed) if p.strip()]
-    if len(semi_parts) >= 2 and (slot_count < 2 or len(semi_parts) >= slot_count):
+    if len(semi_parts) >= 2 and not _has_unbalanced_brackets(semi_parts) and (slot_count < 2 or len(semi_parts) >= slot_count):
         return [_split_alias_group(p) for p in semi_parts]
 
     # 3) Chinese enumeration / comma / slash delimiters
     punct_parts = [p.strip() for p in re.split(r"[、,，;；\n]+", trimmed) if p.strip()]
-    if slot_count >= 2 and len(punct_parts) == slot_count:
+    if slot_count >= 2 and len(punct_parts) == slot_count and not _has_unbalanced_brackets(punct_parts):
         return [_split_alias_group(p) for p in punct_parts]
     slash_parts = [p.strip() for p in re.split(r"[、,，;；/\n]+", trimmed) if p.strip()]
-    if slot_count >= 2 and len(slash_parts) == slot_count:
+    if slot_count >= 2 and len(slash_parts) == slot_count and not _has_unbalanced_brackets(slash_parts):
         return [[p] for p in slash_parts]
 
     # 4) Whitespace-separated answers when count matches slots or clearly wide-space separated
     if slot_count >= 2:
         space_parts = [p.strip() for p in re.split(r"\s+", trimmed) if p.strip()]
-        if len(space_parts) == slot_count:
+        if len(space_parts) == slot_count and not _has_unbalanced_brackets(space_parts):
             return [[p] for p in space_parts]
     wide_parts = [p.strip() for p in re.split(r"(?:[ \t\u00a0\u3000]{2,}|[\t\u3000])", trimmed) if p.strip()]
-    if len(wide_parts) >= 2 and (slot_count < 2 or len(wide_parts) >= slot_count):
+    if len(wide_parts) >= 2 and not _has_unbalanced_brackets(wide_parts) and (slot_count == 0 or (slot_count >= 2 and len(wide_parts) >= slot_count)):
         return [_split_alias_group(p) for p in wide_parts]
 
-    # 5) Split short Chinese enumeration lists when stem lost blank markers or under-counted blanks
-    if len(punct_parts) >= 2 and len(punct_parts) >= slot_count and all(len(p) <= 32 and "。" not in p for p in punct_parts):
+    # 5) Split short Chinese enumeration lists when stem lost blank markers or under-counted multi-blank
+    # Never split a valid single-blank structured answer like "(1,2)" or "[0, 1]" when slot_count == 1.
+    if (
+        slot_count != 1
+        and len(punct_parts) >= 2
+        and len(punct_parts) >= slot_count
+        and not _has_unbalanced_brackets(punct_parts)
+        and all(len(p) <= 32 and "。" not in p for p in punct_parts)
+    ):
         return [_split_alias_group(p) for p in punct_parts]
 
     return []

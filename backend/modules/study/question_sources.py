@@ -475,7 +475,12 @@ class LocalPoolProvider:
 
         scored: list[SourceQuestion] = []
         for q in questions:
-            if allowed_types and not matches_allowed_types(q.type, q.answer, allowed_types):
+            effective_answer = q.answer
+            if q.type == "choice" or (q.type in ("reading", "passage_cloze") and len(q.options) >= 2):
+                normalized_key, invalid = _normalize_source_choice_answer(q.answer, q.options)
+                if not invalid and normalized_key:
+                    effective_answer = normalized_key
+            if allowed_types and not matches_allowed_types(q.type, effective_answer, allowed_types):
                 continue
             q_tag_set = {t.lower() for t in q.tags}
             q_tag_tokens = _tokenize(" ".join(q.tags))

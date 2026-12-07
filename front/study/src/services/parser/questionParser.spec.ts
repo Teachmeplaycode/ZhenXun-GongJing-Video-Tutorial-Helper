@@ -366,5 +366,21 @@ C. 等待时间   D触发时间
       blankAnswers: [['标准化', '归一化']],
     })
     expect(singleSynonym).toEqual([['标准化', '归一化']])
+
+    // Single-blank coordinate answer "(1,2)" and space-padded existing blank "值为  ______。" stay single blank
+    const coord = repairQuestionStructure({
+      id: 'q-coord',
+      type: 'blank',
+      stem: '坐标为  ______。',
+      options: [],
+      answer: '(1,2)',
+      blankAnswers: [['(1,2)']],
+      raw: '',
+      confidence: 0.9,
+      warnings: [],
+      enabled: true,
+    })
+    expect(coord.stem.match(/_{2,}/g)).toHaveLength(1)
+    expect(coord.blankAnswers).toEqual([['(1,2)']])
   })
 })

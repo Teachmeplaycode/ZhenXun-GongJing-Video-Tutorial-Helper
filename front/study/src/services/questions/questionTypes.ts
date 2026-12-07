@@ -84,8 +84,8 @@ export function splitGluedChoiceOptions(options: QuestionOption[]): QuestionOpti
 }
 
 const UNICODE_BLANK_RE = /[＿─━]{2,}/g
-const INLINE_SPACE_BLANK_RE = /(?<=[\u4e00-\u9fff\w，。；：、,.!?;:）)])(?:[ \t\u00a0\u2000-\u200a\u3000]{2,}|[\t\u3000])(?=[\u4e00-\u9fff\w，。；：、,.!?;:（(])/g
-const LINE_END_SPACE_BLANK_RE = /(?<=[\u4e00-\u9fff\w，。；：、,.!?;:）)])(?:[ \t\u00a0\u2000-\u200a\u3000]{2,}|[\t\u3000])(?=\n|$)/g
+const INLINE_SPACE_BLANK_RE = /(?<=[\u4e00-\u9fffA-Za-z0-9，。；：、,.!?;:）)])(?:[ \t\u00a0\u2000-\u200a\u3000]{2,}|[\t\u3000])(?=[\u4e00-\u9fffA-Za-z0-9，。；：、,.!?;:（(])/g
+const LINE_END_SPACE_BLANK_RE = /(?<=[\u4e00-\u9fffA-Za-z0-9，。；：、,.!?;:）)])(?:[ \t\u00a0\u2000-\u200a\u3000]{2,}|[\t\u3000])(?=\n|$)/g
 const LINE_EDGE_SPACE_BLANK_RE = /(?:(?<=称为)|(?<=叫做)|(?<=叫作)|(?<=称作)|(?<=记为)|(?<=定义为)|(?<=为)|(?<=是)|(?<=的)|(?<=采用)|(?<=使用)|(?<=利用)|(?<=通过)|(?<=由)|(?<=在)|(?<=有)|(?<=分为)|(?<=包括))[ \t\u00a0\u2000-\u200a\u3000]*\n[ \t\u00a0\u2000-\u200a\u3000]*(?=系统|策略|算法|机制|结构|技术|方式|阶段|步骤|特点|指标|功能|管理|调度|状态|模式|操作|控制|队列|进程|线程|作业|内存|设备|文件|硬件|软件|[，。；：、])/g
 const EMPTY_PAREN_BLANK_RE = /（\s*）|(?<![A-Za-z0-9_])\(\s+\)|\(\s{2,}\)|【\s*】|\[\s{2,}\]/g
 const SINGLE_CJK_SPACE_BLANK_RE = /(?<=[\u4e00-\u9fff]) (?=[\u4e00-\u9fff，。；：、])/g
@@ -143,6 +143,11 @@ export function countBlankSlots(stem: string, answer = ''): number {
   return normalized.match(/_{2,}/g)?.length ?? 0
 }
 
+function hasUnbalancedBrackets(parts: string[]): boolean {
+  const pairs: [string, string][] = [['(', ')'], ['（', '）'], ['[', ']'], ['{', '}']]
+  return parts.some((part) => pairs.some(([open, close]) => (part.split(open).length - 1) !== (part.split(close).length - 1)))
+}
+
 /** Split a multi-blank answer string into per-blank alias groups across numbered and delimited answer formats. */
 export function splitBlankAnswerGroups(answer: string, slotCount = 0): string[][] | undefined {
   const trimmed = answer.trim()
@@ -165,32 +170,39 @@ export function splitBlankAnswerGroups(answer: string, slotCount = 0): string[][
 
   // 2) Semicolon / newline separators (strongest blank delimiters in Chinese banks)
   const semiParts = trimmed.split(/[;；\n]+/).map((part) => part.trim()).filter(Boolean)
-  if (semiParts.length >= 2 && (slotCount < 2 || semiParts.length >= slotCount)) {
+  if (semiParts.length >= 2 && !hasUnbalancedBrackets(semiParts) && (slotCount < 2 || semiParts.length >= slotCount)) {
     return semiParts.map(splitAliasGroup)
   }
 
   // 3) Enumeration / comma / slash delimiters
   const byPunct = trimmed.split(/[、,，;；\n]+/).map((part) => part.trim()).filter(Boolean)
-  if (slotCount >= 2 && byPunct.length === slotCount) {
+  if (slotCount >= 2 && byPunct.length === slotCount && !hasUnbalancedBrackets(byPunct)) {
     return byPunct.map(splitAliasGroup)
   }
   const bySlash = trimmed.split(/[、,，;；/\n]+/).map((part) => part.trim()).filter(Boolean)
-  if (slotCount >= 2 && bySlash.length === slotCount) {
+  if (slotCount >= 2 && bySlash.length === slotCount && !hasUnbalancedBrackets(bySlash)) {
     return bySlash.map((part) => [part])
   }
 
   // 4) Whitespace-separated answers matching slot count or wide-space separated
   if (slotCount >= 2) {
     const bySpace = trimmed.split(/\s+/).map((part) => part.trim()).filter(Boolean)
-    if (bySpace.length === slotCount) return bySpace.map((part) => [part])
+    if (bySpace.length === slotCount && !hasUnbalancedBrackets(bySpace)) return bySpace.map((part) => [part])
   }
   const byWide = trimmed.split(/(?:[ \t\u00a0\u3000]{2,}|[\t\u3000])/).map((part) => part.trim()).filter(Boolean)
-  if (byWide.length >= 2 && (slotCount < 2 || byWide.length >= slotCount)) {
+  if (byWide.length >= 2 && !hasUnbalancedBrackets(byWide) && (slotCount === 0 || (slotCount >= 2 && byWide.length >= slotCount))) {
     return byWide.map(splitAliasGroup)
   }
 
-  // 5) Split short Chinese enumeration lists when stem lost blank markers or under-counted blanks
-  if (byPunct.length >= 2 && byPunct.length >= slotCount && byPunct.every((part) => part.length <= 32 && !part.includes('。'))) {
+  // 5) Split short Chinese enumeration lists when stem has no explicit blank markers (slotCount === 0) or under-counted multi-blank
+  // Never split a valid single-blank structured answer like "(1,2)" or "[0, 1]" when slotCount === 1.
+  if (
+    slotCount !== 1
+    && byPunct.length >= 2
+    && byPunct.length >= slotCount
+    && !hasUnbalancedBrackets(byPunct)
+    && byPunct.every((part) => part.length <= 32 && !part.includes('。'))
+  ) {
     return byPunct.map(splitAliasGroup)
   }
 
