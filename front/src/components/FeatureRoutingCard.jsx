@@ -1,11 +1,40 @@
 import React, { useEffect, useMemo, useState } from 'react'
 
-const LOCAL_ASR_BACKENDS = new Set(['faster-whisper', 'whisper', 'qwen-local', 'local'])
+const LOCAL_ASR_BACKENDS = new Set(['auto', 'mlx', 'faster-whisper', 'whisper', 'qwen-local', 'local'])
 
 const PRESETS = [
   {
+    id: 'local',
+    label: '全走本地（免 Key）',
+    desc: '文本、视觉、出题与语音转写全部在本机运行，无需云端 API Key',
+    patch: {
+      ROUTE_CHAT: 'local',
+      ROUTE_NOTES: 'local',
+      ROUTE_QUIZ: 'local',
+      ROUTE_VISION: 'local',
+      ROUTE_LIGHT: 'local',
+      ASR_BACKEND: 'auto',
+      ROUTE_FALLBACK_CLOUD: 'off',
+    },
+  },
+  {
+    id: 'hybrid',
+    label: '混合省流（推荐）',
+    desc: '核心问答与视觉走云端，笔记/出题/辅助与语音转写走本机省额度',
+    patch: {
+      ROUTE_CHAT: 'cloud',
+      ROUTE_VISION: 'cloud',
+      ROUTE_NOTES: 'local',
+      ROUTE_QUIZ: 'local',
+      ROUTE_LIGHT: 'local',
+      ASR_BACKEND: 'auto',
+      ROUTE_FALLBACK_CLOUD: 'on',
+    },
+  },
+  {
     id: 'cloud',
     label: '全走云端',
+    desc: '全部对话、视觉、整理与转写走云端 API，对本机算力无要求',
     patch: {
       ROUTE_CHAT: 'cloud',
       ROUTE_NOTES: 'cloud',
@@ -15,41 +44,15 @@ const PRESETS = [
       ASR_BACKEND: 'qwen-cloud',
     },
   },
-  {
-    id: 'hybrid',
-    label: '混合省流（推荐）',
-    patch: {
-      ROUTE_CHAT: 'cloud',
-      ROUTE_VISION: 'cloud',
-      ROUTE_NOTES: 'local',
-      ROUTE_QUIZ: 'local',
-      ROUTE_LIGHT: 'local',
-      ASR_BACKEND: 'faster-whisper',
-      ROUTE_FALLBACK_CLOUD: 'on',
-    },
-  },
-  {
-    id: 'local',
-    label: '全走本地',
-    patch: {
-      ROUTE_CHAT: 'local',
-      ROUTE_NOTES: 'local',
-      ROUTE_QUIZ: 'local',
-      ROUTE_VISION: 'local',
-      ROUTE_LIGHT: 'local',
-      ASR_BACKEND: 'faster-whisper',
-      ROUTE_FALLBACK_CLOUD: 'off',
-    },
-  },
 ]
 
 const ROWS = [
-  { field: 'ROUTE_CHAT', title: '视频问答与核查', desc: '对话提问、工具查证、反诈与信息核对' },
+  { field: 'ROUTE_CHAT', title: '视频问答与核查', desc: '对话提问、工具查证与信息核对' },
   { field: 'ROUTE_NOTES', title: '笔记与步骤整理', desc: '生成/修正操作步骤、对比分析、学习笔记' },
   { field: 'ROUTE_QUIZ', title: '出题与练习', desc: '视频出题与学习工作台卡片出题' },
   { field: 'ROUTE_VISION', title: '画面视觉理解', desc: '关键帧、上传截图与演示框画面识别' },
   { field: 'ROUTE_LIGHT', title: '轻量辅助', desc: '章节划分、问题补全与推荐问题' },
-  { field: 'ASR_BACKEND', title: '语音转写（ASR）', desc: '云端百炼 / Groq 或本机 Whisper 转写' },
+  { field: 'ASR_BACKEND', title: '语音转写（ASR）', desc: '默认本机自动（免 Key），或切换上方云端转写' },
 ]
 
 export default function FeatureRoutingCard({
@@ -92,7 +95,7 @@ export default function FeatureRoutingCard({
 
   const effectiveFor = (fieldName) => {
     if (fieldName === 'ASR_BACKEND') {
-      const asr = fieldValue('ASR_BACKEND', 'faster-whisper').toLowerCase()
+      const asr = fieldValue('ASR_BACKEND', 'auto').toLowerCase()
       return LOCAL_ASR_BACKENDS.has(asr) ? 'local' : 'cloud'
     }
     const raw = fieldValue(fieldName, 'auto').toLowerCase()
@@ -113,14 +116,15 @@ export default function FeatureRoutingCard({
     ASR_BACKEND: effectiveFor('ASR_BACKEND'),
   }), [form, values])
 
-  const activePreset = PRESETS.find((preset) => (
+  const activePresetObj = PRESETS.find((preset) => (
     preset.patch.ROUTE_CHAT === effectiveMap.ROUTE_CHAT
     && preset.patch.ROUTE_NOTES === effectiveMap.ROUTE_NOTES
     && preset.patch.ROUTE_QUIZ === effectiveMap.ROUTE_QUIZ
     && preset.patch.ROUTE_VISION === effectiveMap.ROUTE_VISION
     && preset.patch.ROUTE_LIGHT === effectiveMap.ROUTE_LIGHT
     && ((preset.id === 'cloud') === (effectiveMap.ASR_BACKEND === 'cloud'))
-  ))?.id || ''
+  ))
+  const activePreset = activePresetObj?.id || ''
 
   const usesLocal = Object.entries(effectiveMap).some(([k, v]) => k !== 'ASR_BACKEND' && v === 'local')
   const usesCloud = Object.entries(effectiveMap).some(([k, v]) => k !== 'ASR_BACKEND' && v === 'cloud')
@@ -130,9 +134,9 @@ export default function FeatureRoutingCard({
 
   const toggleRow = (fieldName, target) => {
     if (fieldName === 'ASR_BACKEND') {
-      const currentAsr = fieldValue('ASR_BACKEND', 'faster-whisper').toLowerCase()
+      const currentAsr = fieldValue('ASR_BACKEND', 'auto').toLowerCase()
       if (target === 'local') {
-        onField('ASR_BACKEND', LOCAL_ASR_BACKENDS.has(currentAsr) ? currentAsr : 'faster-whisper')
+        onField('ASR_BACKEND', LOCAL_ASR_BACKENDS.has(currentAsr) ? currentAsr : 'auto')
       } else {
         onField('ASR_BACKEND', LOCAL_ASR_BACKENDS.has(currentAsr) ? 'qwen-cloud' : currentAsr)
       }
@@ -163,45 +167,16 @@ export default function FeatureRoutingCard({
           </div>
           {onOpenEnv ? (
             <button type="button" className="btn btn--ghost routing-env-link" onClick={onOpenEnv}>
-              去下载模型 →
+              去一键安装/下载本地模型 →
             </button>
           ) : null}
         </div>
 
-        <ul className="study-roles">
-          {ROWS.map((row) => {
-            const eff = effectiveMap[row.field]
-            return (
-              <li key={row.field} className="study-role">
-                <div className="study-role__info">
-                  <strong>{row.title}</strong>
-                  <span>
-                    {row.desc}
-                    {eff === 'off' ? ' · 当前已关闭视觉' : ''}
-                  </span>
-                </div>
-                <div className="study-role-toggle" role="group" aria-label={`${row.title} 模型来源`}>
-                  <button
-                    type="button"
-                    aria-pressed={eff === 'cloud'}
-                    disabled={disabled}
-                    onClick={() => toggleRow(row.field, 'cloud')}
-                  >
-                    云端
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={eff === 'local'}
-                    disabled={disabled}
-                    onClick={() => toggleRow(row.field, 'local')}
-                  >
-                    本地
-                  </button>
-                </div>
-              </li>
-            )
-          })}
-        </ul>
+        <p className="routing-summary">
+          {activePresetObj
+            ? activePresetObj.desc
+            : '当前为自定义分流：可点上方一键预设快速切换，或在下方展开按模块微调。'}
+        </p>
 
         <div className="routing-local-bar">
           <label className="routing-local-field">
@@ -232,14 +207,52 @@ export default function FeatureRoutingCard({
           </label>
         </div>
 
+        <details className="settings-advanced routing-details">
+          <summary>按模块微调云端 / 本地分流（高级）</summary>
+          <ul className="study-roles">
+            {ROWS.map((row) => {
+              const eff = effectiveMap[row.field]
+              return (
+                <li key={row.field} className="study-role">
+                  <div className="study-role__info">
+                    <strong>{row.title}</strong>
+                    <span>
+                      {row.desc}
+                      {eff === 'off' ? ' · 当前已关闭视觉' : ''}
+                    </span>
+                  </div>
+                  <div className="study-role-toggle" role="group" aria-label={`${row.title} 模型来源`}>
+                    <button
+                      type="button"
+                      aria-pressed={eff === 'cloud'}
+                      disabled={disabled}
+                      onClick={() => toggleRow(row.field, 'cloud')}
+                    >
+                      云端
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={eff === 'local'}
+                      disabled={disabled}
+                      onClick={() => toggleRow(row.field, 'local')}
+                    >
+                      本地
+                    </button>
+                  </div>
+                </li>
+              )
+            })}
+          </ul>
+        </details>
+
         {usesCloud && !hasCloudKey ? (
           <p className="routing-warn" role="status">
-            部分功能选择了云端，但尚未填写云端 API Key；请在上方「文本模型」中填写。
+            部分功能选择了云端，但尚未填写云端 API Key；可点上方「全走本地（免 Key）」零成本使用，或在「文本模型」中填写云端密钥。
           </p>
         ) : null}
         {usesLocal && ollamaState.checked && !ollamaState.ok ? (
           <p className="routing-warn" role="status">
-            未检测到运行中的本机 Ollama 服务；请先在「环境与模型」启动或安装后再使用本地分流。
+            未检测到运行中的本机 Ollama 服务；点击右上角「去一键安装/下载本地模型 →」即可全自动装好并启动。
           </p>
         ) : null}
       </div>

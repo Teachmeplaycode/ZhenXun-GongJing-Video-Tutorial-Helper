@@ -196,6 +196,27 @@
   word-break: break-word;
 }
 
+.env-setup-dialog__progress {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.env-setup-dialog__progress progress {
+  flex: 1;
+  height: 6px;
+}
+
+.env-setup-dialog__section-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-tertiary);
+  letter-spacing: 0.04em;
+  margin-top: 4px;
+}
+
 .env-setup-dialog__error {
   margin: 0;
   font-size: 12.5px;

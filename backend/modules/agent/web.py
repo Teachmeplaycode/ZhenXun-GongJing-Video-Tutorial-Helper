@@ -152,8 +152,8 @@ FRESHNESS_DAYS = {"oneDay": 1, "oneWeek": 7, "oneMonth": 31, "oneYear": 366}
 
 
 def deepseek_key(config: dict) -> str:
-    """The DeepSeek key: DEEPSEEK_API_KEY, or LLM_API_KEY when the chat model is DeepSeek's."""
-    key = setting(config, "DEEPSEEK_API_KEY")
+    """The DeepSeek search key: DEEPSEEK_SEARCH_API_KEY, DEEPSEEK_API_KEY, or LLM_API_KEY on DeepSeek preset."""
+    key = setting(config, "DEEPSEEK_SEARCH_API_KEY", "DEEPSEEK_API_KEY")
     if key:
         return key
     base = config.get("LLM_BASE_URL", "").strip()

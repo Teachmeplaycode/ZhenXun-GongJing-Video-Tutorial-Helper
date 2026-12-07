@@ -163,7 +163,12 @@
 }
 .settings-field input::placeholder { color: var(--text-secondary); opacity: 1; }
 .settings-page :is(input, select, button, summary):focus-visible {
-  outline: 2px solid var(--border-focus); outline-offset: 1px;
+  outline: 1.5px solid color-mix(in srgb, var(--text-primary) 42%, transparent);
+  outline-offset: 2px;
+  border-radius: var(--radius-md);
+}
+.settings-page :is(button, summary):focus:not(:focus-visible) {
+  outline: none;
 }
 .settings-field__hint, .settings-field__source {
   margin: var(--sp-4) 0 0;
@@ -1054,4 +1059,16 @@
   color: var(--text-secondary);
   font-size: 12px;
   line-height: 1.45;
+}
+.routing-summary {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+.routing-details {
+  margin-top: 2px;
+}
+.routing-details .study-roles {
+  margin-top: var(--sp-10);
 }

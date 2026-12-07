@@ -158,6 +158,8 @@ def test_deepseek_search_brings_authority_site_and_date(monkeypatch):
 
 
 def test_deepseek_key_is_the_chat_models(monkeypatch):
+    assert web.deepseek_key({"DEEPSEEK_SEARCH_API_KEY": "s", "DEEPSEEK_API_KEY": "a"}) == "s"
+    assert web.deepseek_key({"DEEPSEEK_SEARCH_API_KEY": "s", "LLM_PROVIDER": "ollama"}) == "s"
     assert web.deepseek_key({"DEEPSEEK_API_KEY": "a", "LLM_API_KEY": "b"}) == "a"
     assert web.deepseek_key({"LLM_API_KEY": "b"}) == "b"
     assert web.deepseek_key({"LLM_API_KEY": "b", "LLM_BASE_URL": "https://api.openai.com"}) == ""

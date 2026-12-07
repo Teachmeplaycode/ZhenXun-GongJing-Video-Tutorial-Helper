@@ -4,6 +4,7 @@ from modules import settings
 
 _LEAKABLE_ENV_KEYS = (
     "DEEPSEEK_API_KEY",
+    "DEEPSEEK_SEARCH_API_KEY",
     "LLM_API_KEY",
     "OPENAI_API_KEY",
     "VISION_API_KEY",

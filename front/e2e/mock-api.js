@@ -627,6 +627,22 @@ export class MockApi {
       if (role === 'text') checks.tools = { ok: true, message: '通过' }
       return json({ checks, capabilities: Object.keys(checks).filter((name) => name !== 'connection').map((name) => name + '=1').join(',') })
     }
+    if (path === '/api/environment/status' && req.method() === 'GET') {
+      if (this.publicDemo) return json({ detail: 'forbidden' }, 403)
+      return json({
+        platform: 'darwin',
+        arch: 'arm64',
+        uvAvailable: true,
+        items: [
+          { id: 'ffmpeg', label: 'FFmpeg', purpose: '视频抽帧与切片', installed: true, installable: true, optional: false },
+          { id: 'alcedo', label: 'Alcedo 多平台解析器', purpose: '核心兜底', installed: true, installable: true, optional: false },
+          { id: 'study', label: '学习工作台组件', purpose: 'PyMuPDF', installed: true, installable: true, optional: false },
+          { id: 'playwright', label: 'Chromium', purpose: '查证', installed: true, installable: true, optional: false },
+          { id: 'asr_local', label: '本机语音转写与 OCR', purpose: 'Whisper', installed: true, installable: true, optional: false },
+        ],
+        job: null,
+      })
+    }
     if (path === '/api/settings' && req.method() === 'GET') {
       return json({ groups: this.publicDemo ? [] : SETTINGS_GROUPS, values: this.publicDemo ? {} : this.settingsValues, public: this.publicDemo, readonly: this.publicDemo })
     }

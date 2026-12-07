@@ -215,6 +215,8 @@ SETTINGS_GROUPS: list[dict] = [
                      {"value": "whisper-large-v3", "label": "whisper-large-v3"}]},
         {"name": "GROQ_ASR_API_KEY", "label": "Groq ASR API Key", "type": "secret",
          "hint": "填写 Groq 的语音转写 API Key，留空保留已保存的密钥。"},
+        {"name": "DEEPSEEK_SEARCH_API_KEY", "label": "DeepSeek Search Key", "type": "secret",
+         "hint": "联网搜索首选（api.deepseek.com）；若上方文本模型已选 DeepSeek 预设，留空会自动复用。"},
         {"name": "TAVILY_API_KEY", "label": "Tavily Key", "type": "secret",
          "hint": "联网搜索备用（tavily.com）。"},
         {"name": "OPENALEX_API_KEY", "label": "OpenAlex Key", "type": "secret",

@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { installableMissingItems, missingRequiredItems } from '../src/lib/envCheck.js'
+import {
+  hasConfiguredCloudKey,
+  installableMissingItems,
+  missingRequiredItems,
+  needsLocalAiSetup,
+  pickRecommendedLocalModel,
+} from '../src/lib/envCheck.js'
 
 test('missingRequiredItems prioritizes required missing components and excludes optional or installed items', () => {
   const items = [
@@ -17,4 +23,44 @@ test('missingRequiredItems prioritizes required missing components and excludes 
 
   const auto = installableMissingItems(items)
   assert.deepEqual(auto.map((item) => item.id), ['alcedo', 'study', 'playwright'])
+})
+
+test('needsLocalAiSetup prompts only when no cloud key is set and local Ollama lacks a ready model', () => {
+  assert.equal(hasConfiguredCloudKey({ LLM_API_KEY: { configured: true } }), true)
+  assert.equal(hasConfiguredCloudKey({ LLM_API_KEY: { configured: false } }), false)
+
+  assert.equal(
+    needsLocalAiSetup({
+      settingsValues: { LLM_API_KEY: { configured: false } },
+      localStatus: { running: false, installed: false },
+      installedModels: [],
+    }),
+    true,
+  )
+
+  assert.equal(
+    needsLocalAiSetup({
+      settingsValues: { LLM_API_KEY: { configured: false } },
+      localStatus: { running: true, installed: true },
+      installedModels: [{ name: 'qwen3.5:9b' }],
+    }),
+    false,
+  )
+
+  assert.equal(
+    needsLocalAiSetup({
+      settingsValues: { LLM_API_KEY: { configured: true } },
+      localStatus: { running: false, installed: false },
+      installedModels: [],
+    }),
+    false,
+  )
+
+  const picked = pickRecommendedLocalModel({
+    catalog: [
+      { model: 'qwen3.5:9b', label: 'Qwen 3.5 9B', recommended: true, fits: true },
+      { model: 'llama3:8b', label: 'Llama 3', recommended: false, fits: true },
+    ],
+  })
+  assert.equal(picked.model, 'qwen3.5:9b')
 })
