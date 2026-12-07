@@ -1837,3 +1837,54 @@ test('verification badges, warnings, and one-click regenerate close the loop fro
   expect(requests[1].instruction).toContain('连续/可导')
   expect(requests[1].previous_bank.questions).toHaveLength(3)
 })
+
+test('source mode switch sends prefer_authoritative and renders source provenance badges across check and practice views', async ({ page }) => {
+  const mock = new MockApi(page)
+  await mock.install()
+  const requests = await captureQuestions(page, () => ({
+    title: '双轨题源练习',
+    sourceFile: '双轨题源练习.txt',
+    text: '二分查找与排序。',
+    knowledge: [POINT],
+    importWarnings: [],
+    questions: [
+      {
+        id: 'q-auth-1', type: 'short', stem: '第 1 题：说明二分查找的区间不变式。',
+        answer: '保持目标在闭区间 [l, r] 内。', explanation: '每次折半缩小范围。', options: [],
+        knowledgeIds: [POINT.id], raw: '', confidence: 1, warnings: [], enabled: true,
+        originKind: 'authoritative', sourceTag: '公开题源 · Codeforces', sourceLicense: 'Codeforces Public API',
+      },
+      {
+        id: 'q-ai-2', type: 'short', stem: '第 2 题：说明归并排序的分治步骤。',
+        answer: '先拆分子序列再有序归并。', explanation: '稳定排序。', options: [],
+        knowledgeIds: [POINT.id], raw: '', confidence: 0.96, warnings: [], enabled: true,
+        originKind: 'ai_generated', sourceTag: 'AI 生成',
+      },
+    ],
+  }))
+
+  await page.goto('/')
+  const { study, embed } = await openPractice(page)
+
+  // Switch source mode to authoritative-first inside 出题设置
+  const settings = await openQuestionSettings(study, embed)
+  await settings.getByRole('radio', { name: '优先匹配权威题源，不足由 AI 补充' }).check()
+  await settings.getByRole('button', { name: '确认', exact: true }).click()
+  await expect(settings).toBeHidden()
+  await expect(page.getByRole('dialog', { name: '学习设置窗口' })).toBeHidden()
+
+  await study.getByLabel('练习要求').fill('出 2 道二分查找与排序题')
+  await study.getByRole('button', { name: '发送' }).click()
+  await expect(study.getByText('已生成 2 道题')).toBeVisible()
+  expect(requests[0].source_mode).toBe('prefer_authoritative')
+
+  // Open check page and verify distinct source provenance badges
+  await study.getByRole('button', { name: '打开题库' }).last().click()
+  await expect(embed.locator('.source-origin-badge--authoritative')).toHaveText('公开题源 · Codeforces')
+  await expect(embed.locator('.source-origin-badge--ai_generated')).toHaveText('AI 生成')
+
+  // Start practice and verify QuizCard shows source provenance pill too
+  await embed.getByRole('button', { name: '保存并练习' }).click()
+  await embed.getByRole('button', { name: '开始作答' }).click()
+  await expect(embed.locator('.source-origin-pill')).toHaveText(/公开题源 · Codeforces|AI 生成/)
+})

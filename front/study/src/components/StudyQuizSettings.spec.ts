@@ -57,3 +57,15 @@ it('renders and emits domain-specific question types across programming, transla
   }]])
   wrapper.unmount()
 })
+
+it('supports switching between material-only and authoritative-first source modes', async () => {
+  const original = settings()
+  const wrapper = mount(StudyQuizSettings, { props: { settings: original } })
+  await wrapper.get('input[name="study-source-mode"][value="prefer_authoritative"]').setValue(true)
+  await wrapper.get('form').trigger('submit')
+  expect(wrapper.emitted('apply')).toEqual([[{
+    ...original.preferences,
+    sourceMode: 'prefer_authoritative',
+  }]])
+  wrapper.unmount()
+})

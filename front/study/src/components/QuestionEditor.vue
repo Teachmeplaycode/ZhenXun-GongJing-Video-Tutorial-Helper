@@ -3,7 +3,7 @@ import { computed, ref } from 'vue'
 import { Check, Combine, EyeOff, Loader2, Pencil, Plus, RefreshCw, RotateCcw, Scissors, Sparkles, Trash2 } from 'lucide-vue-next'
 import type { ParsedQuestion, QuestionOption } from '../types'
 import { isChoiceQuestion, isVisualOnlyQuestion, visualQuestionTypeLabel } from '../services/questions/visualQuestion'
-import { canConfirmQuestionAnswer, canConfirmSuggestedAnswer } from '../services/questions/questionTypes'
+import { canConfirmQuestionAnswer, canConfirmSuggestedAnswer, countBlankSlots, resolveBlankAnswers } from '../services/questions/questionTypes'
 import { isMathQuestionType } from '../services/questions/mathResponse'
 import { hasStudyMath } from '../services/questions/mathText'
 import MathText from './MathText.vue'
@@ -39,6 +39,14 @@ const emit = defineEmits<{
 }>()
 
 const verificationStatus = computed(() => props.question.verification?.status)
+const originKind = computed(() => props.question.originKind || (props.question.sourceTag ? 'authoritative' : undefined))
+const sourceOriginLabel = computed(() => {
+  if (props.question.sourceTag) return props.question.sourceTag
+  if (props.question.originKind === 'authoritative') return '权威题源'
+  if (props.question.originKind === 'source_variant') return '真题变式'
+  if (props.question.originKind === 'ai_generated') return 'AI 生成'
+  return ''
+})
 const verificationBadgeLabel = computed(() => {
   if (verificationStatus.value === 'verified') return '已验证'
   if (verificationStatus.value === 'auto_fixed') return '已自动修正'
@@ -61,6 +69,15 @@ const visualOnly = computed(() => isVisualOnlyQuestion(props.question))
 const hasQuestionCrop = computed(() => props.question.visual && props.question.visual.source !== 'synthetic_text')
 const allowsOptions = computed(() => ['choice', 'reading', 'passage_cloze'].includes(props.question.type))
 const allowsAliases = computed(() => ['vocabulary', 'passage_cloze', 'translation'].includes(props.question.type) && !isChoiceQuestion(props.question))
+const blankCountBadge = computed(() => {
+  if (props.question.type !== 'blank') return ''
+  const count = Math.max(
+    1,
+    countBlankSlots(props.question.stem, props.question.answer),
+    resolveBlankAnswers(props.question).length,
+  )
+  return `${count} 空`
+})
 const aliases = computed(() => props.question.blankAnswers?.map((group) => group.join(' | ')).join('\n') ?? '')
 const explanationLabel = computed(() => isMathQuestionType(props.question.type) ? '解析与评分要点' : '解析')
 const isMathQuestion = computed(() => isMathQuestionType(props.question.type))
@@ -116,9 +133,16 @@ function patchOption(optionIndex: number, field: keyof QuestionOption, event: Ev
 
       <div class="editor-meta">
         <span v-if="question.sourceSection && question.sourceSection !== visualQuestionTypeLabel(question)" class="muted">原文：{{ question.sourceSection }}</span>
+        <span v-if="blankCountBadge" class="muted" aria-label="填空数量">已识别 {{ blankCountBadge }}</span>
         <span v-if="question.visual" class="page-meta">第 {{ question.visual.pageNumber }} 页</span>
         <span v-if="question.visual?.engine" class="engine-meta">{{ question.visual.engine }}</span>
         <span class="confidence">{{ Math.round(question.confidence * 100) }}%</span>
+        <span
+          v-if="sourceOriginLabel"
+          class="source-origin-badge"
+          :class="originKind ? `source-origin-badge--${originKind}` : ''"
+          :title="question.sourceLicense ? `许可协议：${question.sourceLicense}` : sourceOriginLabel"
+        >{{ sourceOriginLabel }}</span>
         <span
           v-if="verificationBadgeLabel"
           class="verification-badge"
@@ -402,6 +426,33 @@ function patchOption(optionIndex: number, field: keyof QuestionOption, event: Ev
 .verification-badge--needs_review {
   background: rgba(245, 158, 11, 0.18);
   color: #b45309;
+}
+
+.source-origin-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  line-height: 1.4;
+  background: rgba(24, 24, 27, 0.08);
+  color: var(--ink, #27272a);
+}
+
+.source-origin-badge--authoritative {
+  background: rgba(37, 99, 235, 0.13);
+  color: #1d4ed8;
+}
+
+.source-origin-badge--source_variant {
+  background: rgba(124, 58, 237, 0.13);
+  color: #6d28d9;
+}
+
+.source-origin-badge--ai_generated {
+  background: rgba(113, 113, 122, 0.12);
+  color: #52525b;
 }
 
 .verification-callout {

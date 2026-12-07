@@ -21,10 +21,9 @@ export async function importStudyFile(file: File, options: ImportOptions = { tex
   }
 
   if (extension === 'docx') {
-    const { default: mammoth } = await import('mammoth')
     const arrayBuffer = await file.arrayBuffer()
-    const result = await mammoth.extractRawText({ arrayBuffer })
-    const original = normalizeText(result.value)
+    const rawText = await extractDocxRawTextPreservingBlanks(arrayBuffer)
+    const original = normalizeText(rawText)
     const { text, unmatched } = options.documentEdits?.length
       ? applyDocumentTextEdits(original, options.documentEdits)
       : { text: original, unmatched: 0 }
@@ -127,6 +126,80 @@ function withoutExtension(name: string): string {
 
 function normalizeText(text: string): string {
   return text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').trim()
+}
+
+type MammothNode = {
+  type?: string
+  value?: string
+  isUnderline?: boolean
+  children?: MammothNode[]
+}
+
+const UNDERLINED_SPACE_SEG_RE = /(?:[ \t\u00a0\u2000-\u200a\u3000]{2,}|[\t\u3000])/g
+
+function collectMammothText(node: MammothNode, state: { prevBlank: boolean }): string {
+  if (node.type === 'run') {
+    const raw = (node.children ?? []).map((child) => {
+      if (child.type === 'text') return child.value ?? ''
+      if (child.type === 'tab') return '\t'
+      if (child.type === 'lineBreak') return '\n'
+      return ''
+    }).join('')
+    if (!raw) return ''
+    if (node.isUnderline && !raw.trim()) {
+      if (state.prevBlank) return ''
+      state.prevBlank = true
+      return '______'
+    }
+    if (node.isUnderline && UNDERLINED_SPACE_SEG_RE.test(raw)) {
+      UNDERLINED_SPACE_SEG_RE.lastIndex = 0
+      let replaced = raw.replace(UNDERLINED_SPACE_SEG_RE, '______')
+      if (state.prevBlank && replaced.startsWith('______')) replaced = replaced.slice('______'.length)
+      state.prevBlank = replaced.endsWith('______')
+      return replaced
+    }
+    state.prevBlank = false
+    return raw
+  }
+  if (node.type === 'text') {
+    state.prevBlank = false
+    return node.value ?? ''
+  }
+  if (node.type === 'tab') {
+    state.prevBlank = false
+    return '\t'
+  }
+  if (node.type === 'lineBreak') {
+    state.prevBlank = false
+    return '\n'
+  }
+  if (node.type === 'paragraph') {
+    state.prevBlank = false
+    const inner = (node.children ?? []).map((child) => collectMammothText(child, state)).join('')
+    state.prevBlank = false
+    return `${inner}\n\n`
+  }
+  return (node.children ?? []).map((child) => collectMammothText(child, state)).join('')
+}
+
+export async function extractDocxRawTextPreservingBlanks(arrayBuffer: ArrayBuffer): Promise<string> {
+  const { default: mammoth } = await import('mammoth')
+  let extracted: string | null = null
+  try {
+    await mammoth.convertToHtml({ arrayBuffer }, {
+      transformDocument: ((doc: MammothNode) => {
+        extracted = collectMammothText(doc, { prevBlank: false })
+        return { ...doc, children: [] }
+      }) as never,
+      includeEmbeddedStyleMap: false,
+      externalFileAccess: false,
+    })
+  } catch {
+    extracted = null
+  }
+  if (extracted !== null) return extracted
+  const result = await mammoth.extractRawText({ arrayBuffer })
+  return result.value
 }
 
 function createSyntheticTextOcr(text: string): ImportedOcr | undefined {

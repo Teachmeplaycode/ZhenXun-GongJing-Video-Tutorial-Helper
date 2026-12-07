@@ -88,7 +88,7 @@ function readBlocks(html: string, assetIds: Set<string>): FigureBlock[] {
 }
 
 function sourceKey(text: string) {
-  return text.normalize('NFKC').replace(/^\s*#{1,6}\s*/, '').replace(/\s+/g, '')
+  return text.normalize('NFKC').replace(/^\s*#{1,6}\s*/, '').replace(/_{2,}/g, '').replace(/\s+/g, '')
 }
 
 function anchorKey(text: string) {

@@ -2,6 +2,7 @@ import type { CodeReview, CodeSubmission, GradedQuestion, GradeStatus, LanguageR
 import { isReadingWritingQuestionType } from '../questions/questionTypes'
 import { hasMathAnswer, isMathQuestionType } from '../questions/mathResponse'
 import { isChoiceQuestion, isVisualOnlyQuestion } from '../questions/visualQuestion'
+import { resolveBlankAnswers } from '../questions/questionTypes'
 import { CODE_VERDICT_LABELS } from '../judge/codeJudge'
 import { jaccardSimilarity, keywordCoverage, normalizeAnswer, splitExpectedAnswer } from './normalize'
 import { gradeLanguageQuestion, isLanguageObjective } from './language'
@@ -174,8 +175,9 @@ function gradeExact(question: QuizQuestion, userAnswer: string | string[]): Grad
 }
 
 function gradeBlank(question: QuizQuestion, userAnswer: string | string[]): GradedQuestion {
-  if (question.type === 'blank' && question.blankAnswers?.length) {
-    const groups = question.blankAnswers
+  const resolvedGroups = question.type === 'blank' ? resolveBlankAnswers(question) : []
+  if (question.type === 'blank' && resolvedGroups.length) {
+    const groups = resolvedGroups
     const actual = Array.isArray(userAnswer) ? userAnswer : [userAnswer]
     const matches = groups.filter((aliases, index) => aliases.some((alias) => Boolean(actual[index]?.trim()) && normalizeAnswer(alias) === normalizeAnswer(actual[index]))).length
     const score = matches / groups.length

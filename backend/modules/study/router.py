@@ -10,7 +10,7 @@ from contextlib import AsyncExitStack, aclosing
 from typing import Annotated, Literal, get_args
 from uuid import uuid4
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, Field, StringConstraints
 
 from modules import visitors
@@ -19,7 +19,7 @@ from modules.agent.tools import web_enabled
 from modules.frames import FrameJob
 from modules.llm import ChatClient, LLMError, OllamaClient, Usage
 
-from . import question_agent, question_verifier
+from . import question_agent, question_sources, question_verifier
 from .evidence import (MAX_SOURCES, MAX_STUDY_IMAGE_BYTES, MAX_VIDEO_IMAGES, Evidence, VideoFrame, conversation_evidence,
                        material_evidence, read_frame_image, safe_url)
 from .question_types import (CHOICE_VARIANTS, QUESTION_TYPES, RecallQuestionType, RequestedQuestionType, choice_variant,
@@ -75,6 +75,15 @@ class QuestionRequest(BaseModel):
     material: StudyMaterial | None = None
     previous_questions: list[Annotated[str, StringConstraints(max_length=600)]] = Field(default_factory=list, max_length=30)
     verify: bool = Field(default=False, strict=True)
+    source_mode: Literal["material_only", "prefer_authoritative"] = "material_only"
+    allow_variants: bool = Field(default=False, strict=True)
+
+
+class SourceSearchRequest(BaseModel):
+    query: str = Field(default="", max_length=600)
+    tags: list[str] = Field(default_factory=list, max_length=16)
+    question_types: list[RequestedQuestionType] = Field(default_factory=list, max_length=len(get_args(RequestedQuestionType)))
+    limit: int = Field(default=10, ge=1, le=30)
 
 
 
@@ -180,7 +189,8 @@ def normalize_question(row: dict, refs: dict[str, Evidence], point_ids: dict[str
         blank_answers = [[answer]]
     result = {
         "id": "q_" + uuid4().hex[:16], "type": kind, "stem": stem, "options": options, "answer": answer,
-        "explanation": clean(row.get("explanation"), 1800), "answerSource": "ai", "sourceLabel": evidence.label,
+        "explanation": clean(row.get("explanation"), 1800), "answerSource": "ai",
+        "originKind": "ai_generated", "sourceTag": "AI 生成", "sourceLabel": evidence.label,
         "knowledgeIds": linked, "blankAnswers": blank_answers, "warnings": [], "raw": stem, "confidence": 1, "enabled": True,
     }
     if kind == "code" and (programming := normalize_programming(row.get("programming"))):
@@ -342,7 +352,8 @@ def ensure_knowledge_points(questions: list[dict], points: list[dict]) -> list[d
 def parse_answer(raw: str, refs: dict[str, Evidence], wanted: int, allowed: set[str],
                  slots: list[int] | None = None, *, accepted_figures: StudyFigures | None = None,
                  used_stems: set[str] | None = None,
-                 evidence_refs_out: dict[str, str] | None = None) -> tuple[list[dict], list[dict], list[dict]]:
+                 evidence_refs_out: dict[str, str] | None = None,
+                 seed_refs_out: dict[str, str] | None = None) -> tuple[list[dict], list[dict], list[dict]]:
     text = raw.strip()
     if text.startswith("```") and text.endswith("```"):
         text = text.partition("\n")[2][:-3].strip()
@@ -402,6 +413,10 @@ def parse_answer(raw: str, refs: dict[str, Evidence], wanted: int, allowed: set[
             accepted_rows.append(row)
             if evidence_refs_out is not None:
                 evidence_refs_out[question["id"]] = clean(row.get("evidenceId"), 12)
+            if seed_refs_out is not None:
+                seed_id = clean(row.get("seedId"), 16).upper()
+                if seed_id:
+                    seed_refs_out[question["id"]] = seed_id
         if len(questions) >= wanted:
             break
     if not questions:
@@ -515,19 +530,130 @@ def bank_result(sources, questions, points, assets, wanted):
             **({"figureAssets": assets} if assets else {}), **extra}
 
 
-async def generate_question_events(request, jobs, histories, client, include_images):
+def _tag_variant_questions(
+    questions: list[dict],
+    seeds: list[question_sources.SourceQuestion],
+    seed_refs: dict[str, str] | None = None,
+) -> None:
+    supplied = seeds[:6]
+    if not supplied:
+        return
+    seeds_by_id = {f"S{idx + 1}": seed for idx, seed in enumerate(supplied)}
+    for q in questions:
+        matched_seed = seeds_by_id.get((seed_refs or {}).get(q["id"], ""))
+        if matched_seed is None and len(supplied) == 1:
+            matched_seed = supplied[0]
+        q["originKind"] = "source_variant"
+        if matched_seed is not None:
+            q["sourceTag"] = f"真题变式 · {matched_seed.source_tag}"
+            q["sourceLicense"] = matched_seed.license
+            if matched_seed.reference_url and "reference" not in q and safe_url(matched_seed.reference_url):
+                q["reference"] = {"title": matched_seed.reference_title or matched_seed.source_tag, "url": matched_seed.reference_url}
+        else:
+            q["sourceTag"] = "真题变式"
+
+
+def _seed_material_summary(seeds: list[question_sources.SourceQuestion]) -> list[dict]:
+    return [
+        {
+            "seedId": f"S{idx + 1}",
+            "sourceTag": seed.source_tag,
+            "type": seed.type,
+            "stem": seed.stem[:500],
+            "answer": seed.answer[:400],
+            "tags": seed.tags[:6],
+        }
+        for idx, seed in enumerate(seeds[:6])
+    ]
+
+
+def _merge_recalled_and_ai_points(recalled_native: list[dict], ai_questions: list[dict], ai_points: list[dict]) -> list[dict]:
+    recalled_points = ensure_knowledge_points(recalled_native, [])
+    normalized_ai_points = ensure_knowledge_points(ai_questions, ai_points) if ai_questions else list(ai_points)
+    return [*recalled_points, *normalized_ai_points]
+
+
+async def generate_question_events(
+    request, jobs, histories, client, include_images,
+    *, source_pool=None, public_source_providers=None,
+):
     figures = None
     evidence_refs: dict[str, str] = {}
+    recalled_native: list[dict] = []
+    variant_seeds: list[question_sources.SourceQuestion] = []
+    cached_sources: Sources | None = None
 
     async def read_sources():
-        return await collect_sources(request, jobs, histories, include_images)
+        nonlocal cached_sources
+        if cached_sources is None:
+            cached_sources = await collect_sources(request, jobs, histories, include_images)
+        return cached_sources
+
+    if request.source_mode == "prefer_authoritative" and not request.previous_bank:
+        yield question_agent.step("sources", "read_sources", "running", "正在读取出题素材")
+        sources = await read_sources()
+        yield question_agent.step(
+            "sources", "read_sources", "done",
+            f"已读取《{sources.title}》的 {len(sources.refs)} 条素材，其中 {sum(bool(row.shown_image) for row in sources.refs.values())} 条带有画面",
+        )
+        yield question_agent.step("recall_sources", "recall_sources", "running", "正在按考点从权威题源池召回匹配题目")
+        recall_query = " ".join([request.instruction, request.topic, sources.title, sources.text[:1500]]).strip()
+        recalled, notes = await question_sources.recall_authoritative_questions(
+            recall_query,
+            allowed_types=set(request.question_types),
+            limit=request.question_count,
+            pool=source_pool,
+            public_providers=public_source_providers,
+        )
+        if recalled and request.allow_variants:
+            variant_seeds = recalled
+            yield question_agent.step(
+                "recall_sources", "recall_sources", "done",
+                f"已召回 {len(recalled)} 道权威母题，将基于母题生成变式并校验",
+            )
+        elif recalled:
+            recalled_native = [question_sources.source_question_to_native(item) for item in recalled[:request.question_count]]
+            note_text = "；".join(notes) if notes else f"已从权威题源召回 {len(recalled_native)} 道题"
+            yield question_agent.step("recall_sources", "recall_sources", "done", note_text)
+            yield "observation", {"id": "recall-sources", "text": f"权威题源召回 · {note_text}"}
+            if len(recalled_native) >= request.question_count:
+                points = ensure_knowledge_points(recalled_native, [])
+                yield "result", bank_result(sources, recalled_native, points, [], request.question_count)
+                return
+        else:
+            yield question_agent.step("recall_sources", "recall_sources", "done", "题源池暂未命中匹配题目，改由 AI 基于当前素材出题")
+
+    ai_wanted = max(1, request.question_count - len(recalled_native))
+    ai_request = request.model_copy(update={"question_count": ai_wanted}) if recalled_native else request
+    recalled_stems = {question_agent.question_key(q) for q in recalled_native}
+    if recalled_native:
+        excluded_stems = [clean(q.get("stem"), 160) for q in recalled_native[:8]]
+        excl_note = "以下题目已从权威题源召回，新出题目不得与它们重复或等价：" + json.dumps(excluded_stems, ensure_ascii=False)
+        ai_request = ai_request.model_copy(update={"instruction": f"{ai_request.instruction}\n{excl_note}".strip()[:3000]})
+    if variant_seeds:
+        seed_note = (
+            "请参考以下权威母题（可替换数值、函数形式或提问角度生成严谨变式题，不可照抄原题；"
+            "若基于某道母题改编，请在对应题目的 JSON 中写上 seedId，例如 \"seedId\":\"S1\"）："
+            + json.dumps(_seed_material_summary(variant_seeds), ensure_ascii=False)
+        )
+        combined_instruction = f"{ai_request.instruction}\n{seed_note}".strip()[:3000]
+        ai_request = ai_request.model_copy(update={"instruction": combined_instruction})
+
+    seed_refs: dict[str, str] = {}
 
     def check(raw, refs, wanted, allowed, slots, used):
         nonlocal figures
         if figures is None:
             figures = StudyFigures(refs)
-        return parse_answer(raw, refs, wanted, allowed, slots, accepted_figures=figures,
-                            used_stems=used, evidence_refs_out=evidence_refs)
+        effective_used = (set(used or ()) | recalled_stems) if recalled_stems else used
+        qs, pts, new_assets = parse_answer(
+            raw, refs, wanted, allowed, slots, accepted_figures=figures,
+            used_stems=effective_used, evidence_refs_out=evidence_refs,
+            seed_refs_out=seed_refs if variant_seeds else None,
+        )
+        if variant_seeds:
+            _tag_variant_questions(qs, variant_seeds, seed_refs)
+        return qs, pts, new_assets
 
     async def verify_batch(sources, target_questions, assets, repair_failed):
         ev_ids = [evidence_refs.get(q["id"], "") for q in target_questions]
@@ -546,20 +672,109 @@ async def generate_question_events(request, jobs, histories, client, include_ima
         )
 
     def finish(sources, questions, points, assets):
+        if recalled_native:
+            combined = [*recalled_native, *questions]
+            all_points = _merge_recalled_and_ai_points(recalled_native, questions, points)
+            return bank_result(sources, combined, all_points, assets, request.question_count)
         return bank_result(sources, questions, points, assets, request.question_count)
 
     async with aclosing(question_agent.run(
-        request, client, read_sources, draft_questions, check, finish,
+        ai_request, client, read_sources, draft_questions, check, finish,
         verify=verify_batch if request.verify else None,
     )) as run:
         async for event, data in run:
+            if recalled_native and event == "step" and data.get("id") == "sources":
+                continue
             yield event, data
 
 
 def create_router(*, get_job: Callable, conversation_id: Callable, children: Callable,
                   messages: Callable, get_client: Callable, vision_enabled: Callable,
-                  resolve_model: Callable[[str], tuple[ChatClient | OllamaClient, bool]] | None = None) -> APIRouter:
+                  resolve_model: Callable[[str], tuple[ChatClient | OllamaClient, bool]] | None = None,
+                  source_pool: question_sources.LocalPoolProvider | None = None,
+                  public_source_providers: list[question_sources.QuestionSourceProvider] | None = None) -> APIRouter:
     router = APIRouter(prefix="/api/study")
+    pool = source_pool or question_sources.LocalPoolProvider()
+    public_providers = public_source_providers if public_source_providers is not None else [question_sources.CodeforcesProvider()]
+
+    @router.get("/sources")
+    async def list_question_sources():
+        if visitors.enabled():
+            raise HTTPException(403, "学习工作区试用版仅在本机开放")
+        packs = await asyncio.to_thread(pool.list_packs)
+        built_in = [
+            {
+                "id": provider.id,
+                "name": provider.name,
+                "sourceTag": "公开题源 · Codeforces" if provider.id == "codeforces_public" else provider.name,
+                "sourceKind": provider.source_kind,
+                "license": provider.license,
+                "enabled": True,
+                "builtin": True,
+            }
+            for provider in public_providers
+        ]
+        return {"providers": built_in, "packs": packs}
+
+    @router.post("/sources/packs")
+    async def save_question_source_pack(pack: question_sources.QuestionSourcePackInput):
+        if visitors.enabled():
+            raise HTTPException(403, "学习工作区试用版仅在本机开放")
+        try:
+            saved = await asyncio.to_thread(pool.save_pack, pack)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        return {"pack": saved}
+
+    @router.post("/sources/import-anki")
+    async def import_anki_source_pack(
+        file: UploadFile = File(...),
+        name: str = Form(default=""),
+        license: str = Form(default="User Imported Anki Deck"),
+    ):
+        if visitors.enabled():
+            raise HTTPException(403, "学习工作区试用版仅在本机开放")
+        raw = await file.read(question_sources.MAX_APKG_BYTES + 1)
+        if len(raw) > question_sources.MAX_APKG_BYTES:
+            raise HTTPException(413, "Anki 牌包超过 25 MB 大小限制")
+        deck_name = name.strip() or (file.filename or "Anki 牌组").removesuffix(".apkg")
+        try:
+            pack = await asyncio.to_thread(
+                question_sources.parse_apkg_bytes, raw, deck_name=deck_name, license_text=license,
+            )
+            saved = await asyncio.to_thread(pool.save_pack, pack)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        return {"pack": saved}
+
+    @router.delete("/sources/packs/{pack_id}")
+    async def delete_question_source_pack(pack_id: str):
+        if visitors.enabled():
+            raise HTTPException(403, "学习工作区试用版仅在本机开放")
+        try:
+            deleted = await asyncio.to_thread(pool.delete_pack, pack_id)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        if not deleted:
+            raise HTTPException(404, "未找到对应的本地题源包")
+        return {"deleted": True, "id": pack_id}
+
+    @router.post("/sources/search")
+    async def search_question_sources(request: SourceSearchRequest):
+        if visitors.enabled():
+            raise HTTPException(403, "学习工作区试用版仅在本机开放")
+        recalled, notes = await question_sources.recall_authoritative_questions(
+            request.query,
+            tags=request.tags,
+            allowed_types=set(request.question_types),
+            limit=request.limit,
+            pool=pool,
+            public_providers=public_providers,
+        )
+        return {
+            "questions": [question_sources.source_question_to_native(item) for item in recalled],
+            "notes": notes,
+        }
 
     def conversation_inputs(session_ids: list[str]) -> tuple[list[FrameJob], list[tuple[str, list[dict]]]]:
         jobs = {session_id: get_job(session_id) for session_id in session_ids}
@@ -641,23 +856,62 @@ def create_router(*, get_job: Callable, conversation_id: Callable, children: Cal
     async def generate_questions(request: QuestionRequest):
         jobs, histories = inputs(request)
         evidence_refs: dict[str, str] = {}
+        recalled_native: list[dict] = []
+        variant_seeds: list[question_sources.SourceQuestion] = []
         try:
             async with AsyncExitStack() as resources:
                 client, include_images = model(request.model_source, resources, with_video=bool(jobs))
                 sources = await collect_sources(request, jobs, histories, include_images)
-                raw = await draft_questions(client, request, sources, request.question_count)
+                if request.source_mode == "prefer_authoritative":
+                    recall_query = " ".join([request.instruction, request.topic, sources.title, sources.text[:1500]]).strip()
+                    recalled, _ = await question_sources.recall_authoritative_questions(
+                        recall_query,
+                        allowed_types=set(request.question_types),
+                        limit=request.question_count,
+                        pool=pool,
+                        public_providers=public_providers,
+                    )
+                    if recalled and request.allow_variants:
+                        variant_seeds = recalled
+                    elif recalled:
+                        recalled_native = [question_sources.source_question_to_native(item) for item in recalled[:request.question_count]]
+                        if len(recalled_native) >= request.question_count:
+                            points = ensure_knowledge_points(recalled_native, [])
+                            return bank_result(sources, recalled_native, points, [], request.question_count)
+
+                ai_wanted = max(1, request.question_count - len(recalled_native))
+                ai_request = request
+                recalled_stems = {question_agent.question_key(q) for q in recalled_native}
+                if recalled_native:
+                    excluded_stems = [clean(q.get("stem"), 160) for q in recalled_native[:8]]
+                    excl_note = "以下题目已从权威题源召回，新出题目不得与它们重复或等价：" + json.dumps(excluded_stems, ensure_ascii=False)
+                    ai_request = ai_request.model_copy(update={"instruction": f"{ai_request.instruction}\n{excl_note}".strip()[:3000]})
+                if variant_seeds:
+                    seed_note = (
+                        "请参考以下权威母题（可替换数值、函数形式或提问角度生成严谨变式题，不可照抄原题；"
+                        "若基于某道母题改编，请在对应题目的 JSON 中写上 seedId，例如 \"seedId\":\"S1\"）："
+                        + json.dumps(_seed_material_summary(variant_seeds), ensure_ascii=False)
+                    )
+                    ai_request = ai_request.model_copy(update={"instruction": f"{ai_request.instruction}\n{seed_note}".strip()[:3000]})
+                seed_refs: dict[str, str] = {}
+                raw = await draft_questions(client, ai_request, sources, ai_wanted)
                 figures = StudyFigures(sources.refs)
                 questions, points, assets = await asyncio.to_thread(
-                    parse_answer, raw, sources.refs, request.question_count, set(request.question_types),
-                    accepted_figures=figures, evidence_refs_out=evidence_refs,
+                    parse_answer, raw, sources.refs, ai_wanted, set(request.question_types),
+                    accepted_figures=figures,
+                    used_stems=recalled_stems or None,
+                    evidence_refs_out=evidence_refs,
+                    seed_refs_out=seed_refs if variant_seeds else None,
                 )
+                if variant_seeds:
+                    _tag_variant_questions(questions, variant_seeds, seed_refs)
                 if request.verify and questions:
-                    stems = {question_agent.question_key(row) for row in questions}
+                    stems = {question_agent.question_key(row) for row in questions} | recalled_stems
 
                     async def repair_one_round(failed_items):
                         slots = [idx + 1 for idx, _, _ in failed_items]
                         repair_adjustment = {
-                            "本轮要求": request.instruction,
+                            "本轮要求": ai_request.instruction,
                             "对话历史": [],
                             "题位": [
                                 {
@@ -668,13 +922,16 @@ def create_router(*, get_job: Callable, conversation_id: Callable, children: Cal
                                 for idx, q, issues in failed_items
                             ],
                         }
-                        raw_repair = await draft_questions(client, request, sources, len(failed_items), repair_adjustment)
+                        raw_repair = await draft_questions(client, ai_request, sources, len(failed_items), repair_adjustment)
                         repaired_qs, repaired_links, repaired_files = await asyncio.to_thread(
                             parse_answer, raw_repair, sources.refs, len(failed_items), set(request.question_types),
                             slots, accepted_figures=figures,
                             used_stems=stems - {question_agent.question_key(q) for _, q, _ in failed_items},
                             evidence_refs_out=evidence_refs,
+                            seed_refs_out=seed_refs if variant_seeds else None,
                         )
+                        if variant_seeds:
+                            _tag_variant_questions(repaired_qs, variant_seeds, seed_refs)
                         question_agent.merge_knowledge(points, repaired_links, repaired_qs, overwrite=True)
                         assets.extend(repaired_files)
                         return {
@@ -690,9 +947,14 @@ def create_router(*, get_job: Callable, conversation_id: Callable, children: Cal
                         figure_assets=assets,
                         repair_fn=repair_one_round,
                     )
+                if recalled_native:
+                    combined = [*recalled_native, *questions]
+                    points = _merge_recalled_and_ai_points(recalled_native, questions, points)
+                else:
+                    combined = questions
         except LLMError as exc:
             raise model_error(exc, request.model_source) from exc
-        return bank_result(sources, questions, points, assets, request.question_count)
+        return bank_result(sources, combined, points, assets, request.question_count)
 
     @router.post("/questions/stream")
     async def stream_questions(request: AgentRequest):
@@ -706,7 +968,10 @@ def create_router(*, get_job: Callable, conversation_id: Callable, children: Cal
             try:
                 async with asyncio.timeout(STUDY_AGENT_TIMEOUT), AsyncExitStack() as resources:
                     client, include_images = model(request.model_source, resources, with_video=bool(jobs))
-                    async with aclosing(generate_question_events(request, jobs, histories, client, include_images)) as run:
+                    async with aclosing(generate_question_events(
+                        request, jobs, histories, client, include_images,
+                        source_pool=pool, public_source_providers=public_providers,
+                    )) as run:
                         async for event, data in run:
                             yield question_agent.sse(event, data)
             except (HTTPException, LLMError) as exc:

@@ -5,6 +5,7 @@ import type { QuizQuestion } from '../types'
 import { languageAnswerGroups } from '../services/grading/language'
 import { splitExpectedAnswer } from '../services/grading/normalize'
 import { isChoiceQuestion, isVisualOnlyQuestion, visualQuestionTypeLabel } from '../services/questions/visualQuestion'
+import { countBlankSlots, normalizeBlankStem, resolveBlankAnswers } from '../services/questions/questionTypes'
 import { isMathQuestionType } from '../services/questions/mathResponse'
 import QuestionVisualImage from './QuestionVisualImage.vue'
 import QuestionFigures from './QuestionFigures.vue'
@@ -52,18 +53,30 @@ const selectedText = computed(() => (Array.isArray(props.value) ? props.value.jo
 const mathType = computed(() => isMathQuestionType(props.question.type) ? props.question.type : null)
 const visualOnly = computed(() => isVisualOnlyQuestion(props.question))
 const typeLabel = computed(() => visualQuestionTypeLabel(props.question))
+const sourceOriginLabel = computed(() => {
+  if (props.question.sourceTag) return props.question.sourceTag
+  if (props.question.originKind === 'authoritative') return '权威题源'
+  if (props.question.originKind === 'source_variant') return '真题变式'
+  if (props.question.originKind === 'ai_generated') return 'AI 生成'
+  return ''
+})
 const choice = computed(() => isChoiceQuestion(props.question))
 const assistEligible = computed(() => store.assist.enabled && !visualOnly.value && !choice.value
   && ['blank', 'short', 'cloze', 'translation', 'writing', 'reading'].includes(props.question.type))
 const passageParts = computed(() => props.question.type === 'passage_cloze' && !choice.value ? props.question.stem.split(/(_{2,})/) : [])
 const passageBlankCount = computed(() => Math.floor(passageParts.value.length / 2))
+const displayStem = computed(() => (
+  props.question.type === 'blank'
+    ? normalizeBlankStem(props.question.stem, props.question.answer)
+    : props.question.stem
+))
 const blankCount = computed(() => {
   if (props.question.type === 'vocabulary' || props.question.type === 'passage_cloze') {
     return Math.max(1, passageBlankCount.value, languageAnswerGroups(props.question).length)
   }
   if (props.question.type === 'cloze') return props.question.cloze?.blanks.length ?? 0
-  const stemSlots = props.question.stem.match(/_{2,}/g)?.length ?? 0
-  const keySlots = props.question.blankAnswers?.length || splitExpectedAnswer(props.question.answer).length
+  const stemSlots = countBlankSlots(props.question.stem, props.question.answer)
+  const keySlots = resolveBlankAnswers(props.question).length || splitExpectedAnswer(props.question.answer).length
   return Math.max(1, stemSlots, keySlots)
 })
 const inlinePassage = computed(() => !visualOnly.value && passageBlankCount.value > 0 && passageBlankCount.value === blankCount.value)
@@ -118,6 +131,12 @@ function blankIndex(part: string): number {
   <article class="quiz-card" :class="{ 'visual-only': visualOnly }" data-allow-scroll="true">
     <header>
       <span class="type-pill">{{ typeLabel }}</span>
+      <span
+        v-if="sourceOriginLabel"
+        class="source-origin-pill"
+        :class="question.originKind ? `source-origin-pill--${question.originKind}` : ''"
+        :title="question.sourceLicense ? `许可协议：${question.sourceLicense}` : sourceOriginLabel"
+      >{{ sourceOriginLabel }}</span>
       <span v-if="knowledgeTitles.length" class="quiz-card__tags">
         <span v-for="title in knowledgeTitles" :key="title" class="chip chip--static">{{ title }}</span>
       </span>
@@ -127,7 +146,7 @@ function blankIndex(part: string): number {
     <div class="question-stem-block">
       <h2 v-if="!inlinePassage" :class="{ 'reading-stem': question.type === 'reading' }">
         <template v-if="question.type === 'code'">{{ question.stem }}</template>
-        <MathText v-else :text="question.stem" :infer="Boolean(mathType)" />
+        <MathText v-else :text="displayStem" :infer="Boolean(mathType)" />
       </h2>
       <div v-else class="cloze-answer cloze-passage">
         <p>

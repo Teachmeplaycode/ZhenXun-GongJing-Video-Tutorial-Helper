@@ -32,12 +32,13 @@ test('normalizeStudyPrefs clamps count, dedupes valid question types, migrates l
       types: ['single_choice', 'calculation', 'single_choice', 'code_debug', 'cloze', 'passage_cloze', 'bogus_type', 42],
       model: 'recall-ollama',
       count: '99',
+      sourceMode: 'prefer_authoritative',
     }),
-    { types: ['single_choice', 'calculation', 'code_debug', 'passage_cloze'], model: 'recall-ollama', count: '30' },
+    { types: ['single_choice', 'calculation', 'code_debug', 'passage_cloze'], model: 'recall-ollama', count: '30', sourceMode: 'prefer_authoritative' },
   )
   assert.deepEqual(
-    normalizeStudyPrefs({ types: null, model: 'unknown-model', count: '-4' }),
-    { types: [], model: 'frameseek', count: '1' },
+    normalizeStudyPrefs({ types: null, model: 'unknown-model', count: '-4', sourceMode: 'bogus_mode' }),
+    { types: [], model: 'frameseek', count: '1', sourceMode: 'material_only' },
   )
   assert.deepEqual(
     normalizeStudyPrefs({ count: 'not-a-number' }),
@@ -50,10 +51,10 @@ test('loadStudyPrefs and saveStudyPrefs persist normalized preferences and survi
   assert.deepEqual(loadStudyPrefs(corrupt), { ...DEFAULT_STUDY_PREFS, types: [] })
 
   const storage = memoryStorage()
-  const saved = saveStudyPrefs({ types: ['proof', 'translation', 'invalid'], model: 'recall-api', count: 12 }, storage)
-  assert.deepEqual(saved, { types: ['proof', 'translation'], model: 'recall-api', count: '12' })
+  const saved = saveStudyPrefs({ types: ['proof', 'translation', 'invalid'], model: 'recall-api', count: 12, sourceMode: 'prefer_authoritative' }, storage)
+  assert.deepEqual(saved, { types: ['proof', 'translation'], model: 'recall-api', count: '12', sourceMode: 'prefer_authoritative' })
   assert.deepEqual(loadStudyPrefs(storage), saved)
 
   const patched = saveStudyPrefs({ count: 5 }, storage)
-  assert.deepEqual(patched, { types: ['proof', 'translation'], model: 'recall-api', count: '5' })
+  assert.deepEqual(patched, { types: ['proof', 'translation'], model: 'recall-api', count: '5', sourceMode: 'prefer_authoritative' })
 })

@@ -34,7 +34,8 @@ type PracticeSnapshot = {
   setId: string | null
 }
 
-export type QuizPreferences = { sources: string[]; types: string[]; model: string; count: string }
+export type StudySourceMode = 'material_only' | 'prefer_authoritative'
+export type QuizPreferences = { sources: string[]; types: string[]; model: string; count: string; sourceMode?: StudySourceMode }
 
 export type QuizSettings = {
   preferences: QuizPreferences

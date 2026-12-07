@@ -56,7 +56,7 @@ import { restoreStoredDocxFigures } from '../services/importers/restoreStoredDoc
 import { restoreStoredDocxQuestions } from '../services/importers/restoreStoredDocxQuestions'
 import { applyDocxChoiceSnapshot, applyDocxFigureSnapshot, applyDocxSectionSnapshot } from '../services/db/organizationSnapshot'
 import { createManualVisualQuestion } from '../services/questions/manualVisualQuestion'
-import { canConfirmQuestionAnswer, canConfirmSuggestedAnswer, isPracticeQuestion, needsReadingPassage } from '../services/questions/questionTypes'
+import { canConfirmQuestionAnswer, canConfirmSuggestedAnswer, isPracticeQuestion, needsReadingPassage, repairQuestionStructure } from '../services/questions/questionTypes'
 import { isChoiceQuestion } from '../services/questions/visualQuestion'
 import { restoreLegacyWriting } from '../services/questions/legacyWriting'
 import { buildQuizSession } from '../services/quiz/session'
@@ -137,7 +137,7 @@ export const useReviewStore = defineStore('review', {
       const studySet = this.recentSets.find((item) => item.id === draft?.studySetId)
       if (draft && studySet) {
         await this.loadStudySet(studySet, true)
-        this.quizQuestions = draft.questions.map((question) => restoreLegacyWriting(question, studySet.sourceFile))
+        this.quizQuestions = draft.questions.map((question) => repairQuestionStructure(restoreLegacyWriting(question, studySet.sourceFile)))
           .filter((question) => !needsReadingPassage(question, studySet.origin))
         if (this.quizQuestions.length) {
           this.answers = draft.answers
@@ -519,7 +519,7 @@ export const useReviewStore = defineStore('review', {
       if (this.currentSet?.id !== studySet.id) delete this.quizConfig.sourceSections
       this.currentSet = cloneStudySet(studySet)
       const activeSet = this.currentSet
-      const questions = activeSet.questions.map((question) => restoreLegacyWriting(question, studySet.sourceFile))
+      const questions = activeSet.questions.map((question) => repairQuestionStructure(restoreLegacyWriting(question, studySet.sourceFile)))
       const repaired = questions.some((question, index) => question !== activeSet.questions[index])
       if (repaired) {
         activeSet.questions = questions

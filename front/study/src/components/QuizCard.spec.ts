@@ -112,4 +112,41 @@ describe('image question answers', () => {
     expect(wrapper.emitted('answer')).toEqual([['q1', ['', '先求导，再判断极值。', '']]])
     wrapper.unmount()
   })
+
+  it('renders all 6 blank inputs for multi-blank stems with space gaps even when answer is missing', () => {
+    const blankQ: QuizQuestion = {
+      ...openQuestion('reading'),
+      type: 'blank',
+      sourceType: 'blank',
+      stem: (
+        '根据服务对象不同，常用的单处理机OS可以分为如下三种类型：\n'
+        + '允许多个用户在其终端上同时交互地使用计算机的OS称为    系统，它通常采用    策略为用户服务；\n'
+        + '允许用户把若干个作业提交计算机系统集中处理的OS称为\n'
+        + '    系统，衡量这种系统性能的一个主要指标是系统的    ；\n'
+        + '在    系统控制下，计算机系统能及时处理由过程控制反馈的数据并做出响应。设计这种系统时应首先考虑系统的    。'
+      ),
+      answer: '',
+    }
+    const { wrapper } = mountQuiz(blankQ, [], false)
+    const inputs = wrapper.findAll('.blank-list input')
+    expect(inputs).toHaveLength(6)
+    expect(inputs[5].attributes('placeholder')).toBe('第 6 空')
+    wrapper.unmount()
+  })
+
+  it('renders all blanks even when stored blankAnswers was collapsed to a single group and stem only has partial/single spaces', () => {
+    const collapsedBlank: QuizQuestion = {
+      ...openQuestion('reading'),
+      type: 'blank',
+      sourceType: 'blank',
+      stem: 'OS称为______系统，它通常采用 策略；集中处理的OS称为 系统，指标是 ；在 系统控制下，首先考虑 。',
+      answer: '分时、时间片轮转、批处理、吞吐量、实时、可靠性',
+      blankAnswers: [['分时、时间片轮转、批处理、吞吐量、实时、可靠性']],
+    }
+    const { wrapper } = mountQuiz(collapsedBlank, [], false)
+    const inputs = wrapper.findAll('.blank-list input')
+    expect(inputs).toHaveLength(6)
+    expect(wrapper.find('h2').text().match(/_{2,}/g)).toHaveLength(6)
+    wrapper.unmount()
+  })
 })

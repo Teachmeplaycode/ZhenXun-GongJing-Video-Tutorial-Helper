@@ -1,5 +1,5 @@
 import type { ParsedQuestion, QuestionType, ReadingWritingQuestionType } from '../../types'
-import { hasCompleteChoiceOptions, isReadingWritingQuestionType } from '../questions/questionTypes'
+import { countBlankSlots, hasCompleteChoiceOptions, isReadingWritingQuestionType, normalizeBlankStem, splitBlankAnswerGroups, splitGluedChoiceOptions } from '../questions/questionTypes'
 
 export const annotatedAnswerMarker = /^\s*(?:参考答案|答案|回答|答|解|(?:reference\s+)?answer|solution)\s*[:：;；，]\s*(.*)$/i
 const sectionMarker = /^\s*(?:#{1,6}\s*)?(?:[一二三四五六七八九十]+[、.．）)]\s*)?(单项选择|多项选择|选择|填空|判断|是非|简答|问答|编程|计算|论述|应用)题\s*(?:[（(][^\n）)]*[）)])?\s*[:：]?\s*$/
@@ -130,8 +130,9 @@ export function parseAnnotatedQuestions(text: string): ParsedQuestion[] {
 }
 
 function parseOptions(lines: string[]) {
-  return Array.from(lines.join('\n').matchAll(/(?:^|\n|(?<=[^A-Za-z]))([A-H])\s*[.．、]\s*([\s\S]*?)(?=\s*[A-H]\s*[.．、]|$)/g))
+  const matched = Array.from(lines.join('\n').matchAll(/(?:^|\n|(?<=[^A-Za-z]))([A-H])\s*[.．、]\s*([\s\S]*?)(?=\s*[A-H]\s*[.．、]|$)/g))
     .map((match) => ({ label: match[1], text: match[2].trim() }))
+  return splitGluedChoiceOptions(matched)
 }
 
 const numericOptionPrefix = /^\s*[（(][1-8][）)]/
@@ -182,7 +183,8 @@ function parseBlock(block: Block, index: number): ParsedQuestion {
   const stemEnd = Math.min(answerIndex < 0 ? block.lines.length : answerIndex, analysisIndex < 0 ? block.lines.length : analysisIndex)
   const before = block.lines.slice(0, stemEnd).filter((line) => line.trim())
   const firstLine = before.shift() ?? ''
-  const first = (firstLine.match(numberedMarker)?.[2] ?? firstLine).trim()
+  const firstRaw = firstLine.match(numberedMarker)?.[2] ?? firstLine
+  const first = firstRaw.replace(/^\s+/, '').replace(/(?<=\S)[ \t]$/, '')
   const letteredOptions = parseOptions(before)
   const numericOptions = typeHint === 'choice' && !letteredOptions.length ? parseNumericOptions(before) : []
   const detectedOptions = numericOptions.length ? numericOptions : letteredOptions
@@ -221,13 +223,18 @@ function parseBlock(block: Block, index: number): ParsedQuestion {
     }
   }
   const optionPrefix = numericOptions.length ? numericOptionPrefix : /^\s*[A-H]\s*[.．、]/
-  const questionText = [first, ...(options.length ? before.filter((line) => !optionPrefix.test(line)) : before)].join('\n').trim()
-  const stem = [block.passage, questionText].filter(Boolean).join('\n\n')
+  const questionText = [first, ...(options.length ? before.filter((line) => !optionPrefix.test(line)) : before)].join('\n').replace(/^\s+/, '')
+  const rawStem = [block.passage, questionText].filter(Boolean).join('\n\n')
+  const stem = type === 'blank' ? normalizeBlankStem(rawStem, answer) : rawStem.trim()
   const aliases = answer.match(/^(.+?)[（(]([^（）()]+)[）)]$/)
+  const blankSlotCount = type === 'blank' ? countBlankSlots(stem) : 0
+  const splitMulti = type === 'blank' && answer.trim() ? splitBlankAnswerGroups(answer, blankSlotCount) : undefined
   const blankAnswers = type === 'blank'
-    ? (stem.match(/_{2,}/g)?.length ?? 1) > 1
-      ? answer.split(/[、,，;；\n]+/).map((value) => [value.trim()])
-      : [aliases ? [aliases[1].trim(), aliases[2].trim(), answer] : [answer]]
+    ? !answer.trim()
+      ? undefined
+      : splitMulti && splitMulti.length >= 2
+        ? splitMulti
+        : [aliases ? [aliases[1].trim(), aliases[2].trim(), answer] : [answer]]
     : choice ? undefined : parseLanguageKeys(type, stem, answer)
   return {
     id: `q_${Date.now().toString(36)}_${index}`, type, stem, options, answer, explanation, blankAnswers,

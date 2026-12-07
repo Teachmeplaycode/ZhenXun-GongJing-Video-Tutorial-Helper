@@ -294,4 +294,109 @@ B．乙
     expect(questions).toHaveLength(4)
     expect(questions.map((question) => question.stem)).toEqual(['第一题', '第二题', '第三题', '第四题'])
   })
+
+  it('splits glued choice options missing punctuation and preserves multi-blank space gaps', () => {
+    const questions = parseQuestions(`
+一、选择题
+1. 作业从进入后备队列到被调度程序选中的时间间隔称为 。
+A. 周转时间   B. 响应时间
+C. 等待时间   D触发时间
+答案：C
+
+二、填空题
+1. OS称为    系统，它通常采用    策略为用户服务；集中处理的OS称为
+    系统，主要指标是系统的    ；在    系统控制下及时响应，设计时首先考虑系统的    。
+答案：分时、时间片轮转、批处理、吞吐量、实时、可靠性
+`)
+    expect(questions).toHaveLength(2)
+    expect(questions[0].options).toEqual([
+      { label: 'A', text: '周转时间' },
+      { label: 'B', text: '响应时间' },
+      { label: 'C', text: '等待时间' },
+      { label: 'D', text: '触发时间' },
+    ])
+    expect(questions[1].type).toBe('blank')
+    expect(questions[1].stem.match(/_{2,}/g)).toHaveLength(6)
+    expect(questions[1].blankAnswers).toEqual([['分时'], ['时间片轮转'], ['批处理'], ['吞吐量'], ['实时'], ['可靠性']])
+  })
+
+  it('repairs collapsed multi-blank answers, mixed partial stems, numbered answers, and preserves single-blank aliases', async () => {
+    const { repairQuestionStructure, resolveBlankAnswers } = await import('../questions/questionTypes')
+    const { gradeQuestion } = await import('../grading/grader')
+
+    // Collapsed single-string blankAnswers + mixed stem (1 ______ + NBSP + fullwidth space + single CJK space)
+    const repaired = repairQuestionStructure({
+      id: 'q-mixed-blank',
+      type: 'blank',
+      stem: 'OS称为______系统，它采用\u00a0\u00a0\u00a0策略；集中处理称为\u3000系统，指标是 ；在（ ）系统控制下，首先考虑   。',
+      options: [],
+      answer: '(1)分时 (2)时间片轮转 (3)批处理 (4)吞吐量 (5)实时 (6)可靠性',
+      blankAnswers: [['(1)分时 (2)时间片轮转 (3)批处理 (4)吞吐量 (5)实时 (6)可靠性']],
+      raw: '',
+      confidence: 0.9,
+      warnings: [],
+      enabled: true,
+    })
+    expect(repaired.stem.match(/_{2,}/g)).toHaveLength(6)
+    expect(repaired.blankAnswers).toEqual([['分时'], ['时间片轮转'], ['批处理'], ['吞吐量'], ['实时'], ['可靠性']])
+
+    // Small-model flat group [["a", "b", "c", "d"]] unwraps when matching multi-blank slots
+    const flat = repairQuestionStructure({
+      id: 'q-flat-blank',
+      type: 'blank',
+      stem: '操作系统的四个特征是 ____、____、____ 和 ____。',
+      options: [],
+      answer: '并发、共享、虚拟、异步',
+      blankAnswers: [['并发', '共享', '虚拟', '异步']],
+      raw: '',
+      confidence: 0.9,
+      warnings: [],
+      enabled: true,
+    })
+    expect(flat.blankAnswers).toEqual([['并发'], ['共享'], ['虚拟'], ['异步']])
+    const graded = gradeQuestion({ ...flat, sourceType: 'blank' }, ['并发', '共享', '虚拟', '异步'])
+    expect(graded.status).toBe('correct')
+    expect(graded.detail).toBe('命中 4/4 个空')
+
+    // Genuine 1-blank question with 2 synonym aliases stays a single blank
+    const singleSynonym = resolveBlankAnswers({
+      type: 'blank',
+      stem: '数据 ____ 可以消除量纲影响。',
+      answer: '标准化（归一化）',
+      blankAnswers: [['标准化', '归一化']],
+    })
+    expect(singleSynonym).toEqual([['标准化', '归一化']])
+
+    // Single-blank coordinate answer "(1,2)" and space-padded existing blank "值为  ______。" stay single blank
+    const coord = repairQuestionStructure({
+      id: 'q-coord',
+      type: 'blank',
+      stem: '坐标为  ______。',
+      options: [],
+      answer: '(1,2)',
+      blankAnswers: [['(1,2)']],
+      raw: '',
+      confidence: 0.9,
+      warnings: [],
+      enabled: true,
+    })
+    expect(coord.stem.match(/_{2,}/g)).toHaveLength(1)
+    expect(coord.blankAnswers).toEqual([['(1,2)']])
+
+    // Decimal answers like "1.5；2.5" keep decimals intact, and bare line wraps don't inject extra blanks
+    const decimals = repairQuestionStructure({
+      id: 'q-decimals',
+      type: 'blank',
+      stem: '操作系统是\n系统软件，两个数值分别为 ______ 与 ______。',
+      options: [],
+      answer: '1.5；2.5',
+      blankAnswers: undefined as string[][] | undefined,
+      raw: '',
+      confidence: 0.9,
+      warnings: [],
+      enabled: true,
+    })
+    expect(decimals.stem.match(/_{2,}/g)).toHaveLength(2)
+    expect(decimals.blankAnswers).toEqual([['1.5'], ['2.5']])
+  })
 })

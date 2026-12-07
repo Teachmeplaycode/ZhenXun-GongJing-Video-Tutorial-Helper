@@ -177,4 +177,54 @@ describe('QuestionEditor math formula preview', () => {
     await callout.find('.verification-callout__action').trigger('click')
     expect(flagged.emitted('aiRegenerate')).toEqual([[true]])
   })
+
+  it('renders distinct source provenance badges for authoritative, variant, and AI questions', () => {
+    const authoritative = mount(QuestionEditor, {
+      props: {
+        question: makeQuestion({
+          type: 'short',
+          stem: '真题题干',
+          answer: '真题答案',
+          originKind: 'authoritative',
+          sourceTag: '真题 · 考研数一',
+          sourceLicense: 'Personal / User Uploaded',
+        }),
+        index: 0,
+        canMergeNext: false,
+      },
+    })
+    const authBadge = authoritative.find('.source-origin-badge--authoritative')
+    expect(authBadge.text()).toBe('真题 · 考研数一')
+    expect(authBadge.attributes('title')).toContain('Personal / User Uploaded')
+
+    const variant = mount(QuestionEditor, {
+      props: {
+        question: makeQuestion({
+          type: 'short',
+          stem: '变式题干',
+          answer: '变式答案',
+          originKind: 'source_variant',
+          sourceTag: '真题变式 · 考研数一',
+        }),
+        index: 1,
+        canMergeNext: false,
+      },
+    })
+    expect(variant.find('.source-origin-badge--source_variant').text()).toBe('真题变式 · 考研数一')
+
+    const aiOnly = mount(QuestionEditor, {
+      props: {
+        question: makeQuestion({
+          type: 'short',
+          stem: 'AI 题干',
+          answer: 'AI 答案',
+          originKind: 'ai_generated',
+          sourceTag: 'AI 生成',
+        }),
+        index: 2,
+        canMergeNext: false,
+      },
+    })
+    expect(aiOnly.find('.source-origin-badge--ai_generated').text()).toBe('AI 生成')
+  })
 })

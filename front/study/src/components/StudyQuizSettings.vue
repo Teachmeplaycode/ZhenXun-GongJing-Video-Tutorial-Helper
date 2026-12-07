@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { Check, Clapperboard, Cloud, Cpu, Database, Sparkles } from 'lucide-vue-next'
-import type { QuizPreferences, QuizSettings } from '../frameSeekBridge'
+import { Check, Clapperboard, Cloud, Cpu, Database, Library, Sparkles } from 'lucide-vue-next'
+import type { QuizPreferences, QuizSettings, StudySourceMode } from '../frameSeekBridge'
 
 const props = defineProps<{ settings: QuizSettings }>()
 const emit = defineEmits<{ apply: [preferences: QuizPreferences]; cancel: [] }>()
@@ -74,10 +74,16 @@ const modelChoices = [
   { id: 'recall-ollama', label: '本地 Ollama', icon: Cpu },
 ]
 
+const sourceModeChoices: { id: StudySourceMode; label: string; hint: string }[] = [
+  { id: 'material_only', label: '仅基于当前视频/资料出题', hint: '完全依据当前视频或学习资料生成' },
+  { id: 'prefer_authoritative', label: '优先匹配权威题源，不足由 AI 补充', hint: '优先召回本地真题池、Anki 牌组与公开题源' },
+]
+
 const sources = ref([...props.settings.preferences.sources])
 const types = ref([...props.settings.preferences.types])
 const model = ref(props.settings.preferences.model)
 const count = ref(props.settings.preferences.count)
+const sourceMode = ref<StudySourceMode>(props.settings.preferences.sourceMode || 'material_only')
 const availableSources = computed(() => new Set(props.settings.sourceOptions.map(({ id }) => id)))
 const activeSources = computed(() => sources.value.filter((id) => availableSources.value.has(id)))
 const historyCount = computed(() => activeSources.value.filter((id) => id !== BANK).length)
@@ -91,7 +97,16 @@ function changeCount(offset: number) {
 
 function apply() {
   if (!validCount.value) return
-  emit('apply', { sources: activeSources.value, types: types.value, model: model.value, count: String(numericCount.value) })
+  const payload: QuizPreferences = {
+    sources: activeSources.value,
+    types: types.value,
+    model: model.value,
+    count: String(numericCount.value),
+  }
+  if (props.settings.preferences.sourceMode !== undefined || sourceMode.value !== 'material_only') {
+    payload.sourceMode = sourceMode.value
+  }
+  emit('apply', payload)
 }
 </script>
 
@@ -135,6 +150,19 @@ function apply() {
           </label>
         </div>
       </fieldset>
+    </fieldset>
+
+    <fieldset class="study-quiz-settings__group">
+      <legend>出题来源</legend>
+      <div class="study-quiz-settings__models">
+        <label v-for="mode in sourceModeChoices" :key="mode.id" class="study-quiz-settings__choice study-quiz-settings__model">
+          <Library :size="16" aria-hidden="true" />
+          <input v-model="sourceMode" type="radio" name="study-source-mode" :value="mode.id" :aria-label="mode.label" />
+          <span>{{ mode.label }}</span>
+          <small :title="mode.hint">{{ mode.hint }}</small>
+          <Check class="study-quiz-settings__check" :size="15" aria-hidden="true" />
+        </label>
+      </div>
     </fieldset>
 
     <fieldset class="study-quiz-settings__group">
