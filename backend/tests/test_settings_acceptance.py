@@ -76,16 +76,19 @@ def test_clear_optional_override_restores_model_defaults(files):
     config.write_local({"LLM_API_KEY": "test-only-key", "LLM_MODEL": "custom"})
     response = client().put("/api/settings", json={"values": {"LLM_MODEL": ""}})
     assert response.status_code == 200
-    assert LLMConfig.from_env().model == "deepseek-flash"
+    assert LLMConfig.from_env().model == "qwen3-vl-plus"
 
 
 def test_key_only_setup_keeps_valid_defaults_and_never_echoes_key(files):
+    from modules.transcript import asr
+
     response = client().put("/api/settings", json={"values": {"LLM_API_KEY": "test-first-run"}})
     assert response.status_code == 200
     assert "test-first-run" not in response.text
     model = LLMConfig.from_env()
-    assert model.base_url == "https://api.deepseek.com"
-    assert model.model == "deepseek-flash"
+    assert model.base_url == "https://maas.qianwenaiapi.com/compatible-mode/v1"
+    assert model.model == "qwen3-vl-plus"
+    assert asr.backend_name() == "qwen-cloud"
 
 
 def test_malformed_payload_does_not_echo_secret_input(files):

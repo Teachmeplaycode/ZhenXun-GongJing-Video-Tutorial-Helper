@@ -109,7 +109,13 @@ class LLMConfig:
         def value(name, default=""):
             return env.get(f"{prefix}_{name}", "").strip() or default
 
-        provider = value("PROVIDER", "deepseek" if prefix == "LLM" else "openai").lower()
+        explicit_provider = value("PROVIDER").lower()
+        has_legacy_deepseek = prefix == "LLM" and (
+            explicit_provider == "deepseek"
+            or bool(env.get("DEEPSEEK_API_KEY", "").strip())
+            or (not value("PRESET") and bool(value("BASE_URL")) and explicit_provider == "")
+        )
+        provider = explicit_provider or ("deepseek" if has_legacy_deepseek else "openai")
         caps = dict(part.split("=", 1) for part in value("CAPABILITIES").split(",") if "=" in part)
         if provider == "ollama":
             return cls(value("BASE_URL", OLLAMA_BASE_URL).rstrip("/"), value("MODEL", OLLAMA_MODEL), "",
@@ -120,8 +126,8 @@ class LLMConfig:
         if provider not in ("deepseek", "openai") or preset not in PRESETS:
             raise LLMError("invalid_provider", "请选择有效的模型协议和服务预设")
         _, default_url, default_model = PRESETS[preset]
-        # Legacy deployments used DeepSeek as the default with an optional model override.
-        model = value("MODEL", default_model if preset == "deepseek" else "")
+        # Default presets (Qwen AI Platform and legacy DeepSeek) provide a default model when omitted.
+        model = value("MODEL", default_model if preset in ("qwen", "deepseek") else "")
         if require_model and not model:
             raise LLMError("no_model", "请填写模型名，或从服务的模型列表选择")
         try:

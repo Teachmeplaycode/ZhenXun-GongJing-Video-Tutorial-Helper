@@ -76,6 +76,8 @@ def test_auto_and_cloud_resolution(monkeypatch):
     assert asr.backend_name({"ASR_BACKEND": "auto"}) == asr.backend_name({}) == "mlx"
     monkeypatch.setattr(asr, "sys", SimpleNamespace(platform="linux"))
     assert asr.backend_name({"ASR_BACKEND": "auto"}) == asr.backend_name({}) == "faster-whisper"
+    assert asr.backend_name({"LLM_API_KEY": "fixture-qwen-key"}) == "qwen-cloud"
+    assert asr.backend_name({"LLM_API_KEY": "fixture-qwen-key", "ASR_BACKEND": "local"}) == "faster-whisper"
     config = {"ASR_BACKEND": "qwen-cloud", "ASR_MODEL": "saved-whisper-size"}
     assert asr.model_name(config) == qwen_asr.DEFAULT_MODEL
     monkeypatch.setattr(asr, "settings", lambda: config)

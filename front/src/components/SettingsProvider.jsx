@@ -11,8 +11,10 @@ export function modelService(prefix, form, fields, savedValues = {}) {
   const provider = fields.find((field) => field.name === `${prefix}_PROVIDER`)
   const preset = fields.find((field) => field.name === `${prefix}_PRESET`)
   const protocol = form[provider?.name]?.trim().toLowerCase() || provider?.default
+  const hasExplicitUrl = Boolean(form[`${prefix}_BASE_URL`]?.trim())
   const presetId = form[preset?.name]?.trim().toLowerCase()
-    || (prefix === 'LLM' && protocol !== 'deepseek' ? 'custom' : preset?.default)
+    || (prefix === 'LLM' && protocol === 'deepseek' ? 'deepseek'
+      : hasExplicitUrl ? 'custom' : preset?.default)
   const id = protocol === 'ollama' ? 'ollama' : presetId
   const profile = id === 'ollama' ? OLLAMA_PROFILE : preset?.presets?.[id]
   const endpointName = `${prefix}_BASE_URL`

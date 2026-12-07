@@ -1290,6 +1290,28 @@
   cursor: default;
 }
 
+/* Qwen all-in-one suite callout */
+.qwen-suite-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border: var(--border-hairline);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--bg-surface-alt) 64%, var(--bg-surface));
+}
+.qwen-suite-card__desc {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+.qwen-suite-card__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 /* Inline ghost actions on model label row */
 .settings-inline-actions {
   display: inline-flex;

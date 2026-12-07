@@ -53,10 +53,12 @@ def backend_name(config: dict[str, str] | None = None) -> str:
     if config is None:
         config = settings()
     backend = config.get("ASR_BACKEND", "").strip()
-    if backend and backend != "auto":
+    if backend and backend not in ("auto", "local"):
         return backend
-    from . import qwen_local
+    from . import qwen_asr, qwen_local
 
+    if backend != "local" and qwen_asr.key(config):
+        return "qwen-cloud"
     if qwen_local.available(config):
         return "qwen-local"
     return _platform_whisper()

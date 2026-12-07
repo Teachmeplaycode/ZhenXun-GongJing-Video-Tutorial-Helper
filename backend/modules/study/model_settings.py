@@ -87,8 +87,8 @@ def model_options(data_root: Path, frame_env: dict[str, str]) -> dict:
         if not raw_name:
             if frame_env.get("LLM_PROVIDER", "").strip().lower() == "ollama":
                 raw_name = OLLAMA_MODEL
-            elif preset_name(frame_env) == "deepseek":
-                raw_name = PRESETS["deepseek"][2]
+            elif preset_name(frame_env) in ("qwen", "deepseek"):
+                raw_name = PRESETS[preset_name(frame_env)][2]
         name = model_name(raw_name, frame_env.get("LLM_API_KEY") or frame_env.get("DEEPSEEK_API_KEY", ""))
         models = [{"id": "frameseek", "label": "帧寻默认模型", "model": name, "configured": False}]
     else:

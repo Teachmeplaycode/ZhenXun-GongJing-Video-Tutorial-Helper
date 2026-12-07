@@ -207,12 +207,12 @@ def test_asr_provider_and_secret_are_independent_of_chat(files, monkeypatch, pro
     assert asr_fields.isdisjoint(groups["runtime"])
 
 
-def test_qwen_preset_available_for_both_roles_with_deepseek_text_default(files):
+def test_qwen_preset_is_default_and_legacy_deepseek_still_resolves(files):
     from modules.llm import LLMConfig
 
     body = _client().get("/api/settings", headers={"Origin": "http://localhost:5173"}).json()
     fields = {field["name"]: field for group in body["groups"] for field in group["fields"]}
-    assert fields["LLM_PRESET"]["default"] == "deepseek"
+    assert fields["LLM_PRESET"]["default"] == "qwen"
     assert fields["LLM_PRESET"]["presets"]["deepseek"]["model"] == "deepseek-flash"
     for role in ("LLM", "VISION"):
         profile = fields[f"{role}_PRESET"]["presets"]["qwen"]
@@ -220,5 +220,9 @@ def test_qwen_preset_available_for_both_roles_with_deepseek_text_default(files):
         config = LLMConfig.from_env({f"{role}_PRESET": "qwen", f"{role}_MODEL": profile["model"],
                                      f"{role}_API_KEY": "fixture-qwen-only"}, prefix=role)
         assert (config.base_url, config.model, config.preset) == (profile["url"], profile["model"], "qwen")
+    default_qwen = LLMConfig.from_env({"LLM_API_KEY": "fixture-qwen-first-run"})
+    assert (default_qwen.base_url, default_qwen.model, default_qwen.preset) == (
+        "https://maas.qianwenaiapi.com/compatible-mode/v1", "qwen3-vl-plus", "qwen",
+    )
     default_text = LLMConfig.from_env({"DEEPSEEK_API_KEY": "fixture-deepseek-only"})
     assert (default_text.base_url, default_text.model) == ("https://api.deepseek.com", "deepseek-flash")

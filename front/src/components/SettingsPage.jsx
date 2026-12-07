@@ -20,7 +20,8 @@ const CHECK_LABELS = { connection: '连接', stream: '流式回复', usage: '用
 const SEARCH_LABELS = { deepseek: 'DeepSeek', searxng: 'SearXNG', tavily: 'Tavily', ddgs: 'ddgs' }
 const VISION_MODE_LABELS = { same: '跟随主模型', separate: '独立配置', off: '已关闭（仅文字）' }
 const ASR_LABELS = {
-  auto: '本机自动（免 Key）',
+  auto: '自动（有千问 Key 优先云端，无则本机）',
+  local: '仅本机（Qwen3-ASR / Whisper）',
   mlx: 'MLX Whisper（本机）',
   'faster-whisper': 'Faster-Whisper（本机）',
   whisper: 'Whisper（本机）',
@@ -29,6 +30,9 @@ const ASR_LABELS = {
   groq: 'Groq（云端）',
   paraformer: 'Paraformer（云端）',
 }
+const QWEN_BASE_URL = 'https://maas.qianwenaiapi.com/compatible-mode/v1'
+const QWEN_VISION_MODEL = 'qwen3-vl-plus'
+const QWEN_DEEPSEEK_MODEL = 'deepseek-v3'
 const ASR_FIELDS = {
   QWEN_LOCAL_RUNTIME: 'qwen-local',
   QWEN_LOCAL_MODEL: 'qwen-local',
@@ -417,13 +421,13 @@ export default function SettingsPage({
 
   const syncRecallSettings = (changed, clear) => {
     if (publicDemo) return
-    const llmFields = ['LLM_PROVIDER', 'LLM_PRESET', 'LLM_BASE_URL', 'LLM_MODEL', 'LLM_API_KEY', 'LOCAL_LLM_MODEL', 'ROUTE_QUIZ']
+    const llmFields = ['LLM_PROVIDER', 'LLM_PRESET', 'LLM_BASE_URL', 'LLM_MODEL', 'LLM_API_KEY', 'VISION_MODE', 'VISION_MODEL', 'LOCAL_LLM_MODEL', 'ROUTE_QUIZ']
     const touched = llmFields.some((key) => Object.hasOwn(changed, key)) || clear.includes('LLM_API_KEY')
     if (!touched) return
-    const nextProvider = (form.LLM_PROVIDER || values.LLM_PROVIDER?.value || 'deepseek').toLowerCase()
-    const nextPreset = (form.LLM_PRESET || values.LLM_PRESET?.value || 'deepseek').toLowerCase()
-    const nextBaseUrl = (changed.LLM_BASE_URL ?? form.LLM_BASE_URL ?? values.LLM_BASE_URL?.value ?? '').trim()
-    const nextModel = (changed.LLM_MODEL ?? form.LLM_MODEL ?? values.LLM_MODEL?.value ?? '').trim()
+    const nextProvider = (form.LLM_PROVIDER || values.LLM_PROVIDER?.value || 'openai').toLowerCase()
+    const nextPreset = (form.LLM_PRESET || values.LLM_PRESET?.value || 'qwen').toLowerCase()
+    const nextBaseUrl = (changed.LLM_BASE_URL ?? form.LLM_BASE_URL ?? values.LLM_BASE_URL?.value ?? (nextPreset === 'qwen' ? QWEN_BASE_URL : '')).trim()
+    const nextModel = (changed.LLM_MODEL ?? form.LLM_MODEL ?? values.LLM_MODEL?.value ?? (nextPreset === 'qwen' ? QWEN_VISION_MODEL : '')).trim()
     const nextLocalModel = (changed.LOCAL_LLM_MODEL ?? form.LOCAL_LLM_MODEL ?? values.LOCAL_LLM_MODEL?.value ?? '').trim()
 
     fetch(apiUrl('/api/study/recall/api/ai/settings'))
@@ -432,11 +436,19 @@ export default function SettingsPage({
         if (!current) return null
         const patch = { ...current }
         if (nextProvider !== 'ollama') {
-          if (Object.hasOwn(changed, 'LLM_PRESET') || Object.hasOwn(changed, 'LLM_PROVIDER') || Object.hasOwn(changed, 'LLM_BASE_URL')) {
+          if (Object.hasOwn(changed, 'LLM_PRESET') || Object.hasOwn(changed, 'LLM_PROVIDER') || Object.hasOwn(changed, 'LLM_BASE_URL') || Object.hasOwn(changed, 'LLM_API_KEY')) {
             patch.provider = nextPreset === 'deepseek' || nextBaseUrl.includes('deepseek.com') ? 'deepseek' : 'openai'
             if (nextBaseUrl) patch.baseUrl = nextBaseUrl
           }
-          if (Object.hasOwn(changed, 'LLM_MODEL') && nextModel) patch.model = nextModel
+          if (nextModel && (Object.hasOwn(changed, 'LLM_MODEL') || Object.hasOwn(changed, 'LLM_PRESET') || Object.hasOwn(changed, 'LLM_API_KEY'))) {
+            patch.model = nextModel
+          }
+          if ((form.VISION_MODE || values.VISION_MODE?.value) === 'separate') {
+            const vModel = (changed.VISION_MODEL ?? form.VISION_MODEL ?? values.VISION_MODEL?.value ?? '').trim()
+            if (vModel) patch.visionReviewApiModel = vModel
+          } else if (nextPreset === 'qwen' && nextModel) {
+            patch.visionReviewApiModel = nextModel
+          }
           if (changed.LLM_API_KEY) patch.apiKey = changed.LLM_API_KEY
           else if (clear.includes('LLM_API_KEY')) patch.apiKey = ''
         } else if (Object.hasOwn(changed, 'LLM_MODEL') && nextModel) {
@@ -519,13 +531,59 @@ export default function SettingsPage({
     const advanced = fields.filter((item) => !['PRESET', 'BASE_URL', 'MODEL', 'API_KEY', 'REUSE_KEY', 'PROVIDER'].includes(item.name.slice(4)))
     const result = diagnostics.text
     const native = service.id === 'ollama'
+    const isQwen = service.id === 'qwen'
+    const qwenUnifiedActive = isQwen && visionMode === 'same' && (form.LLM_MODEL || service.profile?.model) === QWEN_VISION_MODEL
+    const qwenSplitActive = isQwen && visionMode === 'separate' && form.VISION_REUSE_KEY === 'on'
+    const applyQwenCombo = (combo) => {
+      if (combo === 'unified') {
+        onBatchFields({
+          LLM_PROVIDER: 'openai',
+          LLM_PRESET: 'qwen',
+          LLM_BASE_URL: QWEN_BASE_URL,
+          LLM_MODEL: QWEN_VISION_MODEL,
+          VISION_MODE: 'same',
+          ASR_BACKEND: 'auto',
+        })
+      } else {
+        onBatchFields({
+          LLM_PROVIDER: 'openai',
+          LLM_PRESET: 'qwen',
+          LLM_BASE_URL: QWEN_BASE_URL,
+          LLM_MODEL: QWEN_DEEPSEEK_MODEL,
+          VISION_MODE: 'separate',
+          VISION_PROVIDER: 'openai',
+          VISION_PRESET: 'qwen',
+          VISION_BASE_URL: QWEN_BASE_URL,
+          VISION_MODEL: QWEN_VISION_MODEL,
+          VISION_REUSE_KEY: 'on',
+          ASR_BACKEND: 'auto',
+        })
+      }
+    }
     return (
       <section id="settings-role-text" className="settings-stack" aria-label="文本模型" tabIndex={-1}>
         <SettingsProvider service={service} title="文本模型" disabled={disabled} layout="chips"
           onChoose={(id) => chooseProvider('LLM', service, id)} />
+        {isQwen ? (
+          <div className="qwen-suite-card" role="region" aria-label="千问一站式组合">
+            <p className="qwen-suite-card__desc">
+              千问平台一站式托管：只填这一个 API Key，即可同时驱动对话（Qwen / DeepSeek）、图像画面理解与千问语音转写（ASR）。
+            </p>
+            <div className="qwen-suite-card__actions">
+              <button type="button" className="settings-chip" disabled={disabled} aria-pressed={qwenUnifiedActive}
+                onClick={() => applyQwenCombo('unified')}>
+                Qwen3-VL 一体（默认）
+              </button>
+              <button type="button" className="settings-chip" disabled={disabled} aria-pressed={qwenSplitActive}
+                onClick={() => applyQwenCombo('deepseek-vl')}>
+                DeepSeek 文本 + Qwen3-VL 视觉
+              </button>
+            </div>
+          </div>
+        ) : null}
         {drawStackedField(field('BASE_URL'), {
           label: 'API 地址',
-          placeholder: service.profile?.url || 'https://api.deepseek.com',
+          placeholder: service.profile?.url || QWEN_BASE_URL,
           hintOverride: native ? '本机 Ollama 默认地址为 http://localhost:11434。' : '填到 /v1 这一级，后面会自动拼接 /chat/completions。',
         })}
         {drawStackedField(field('API_KEY'), {
@@ -784,7 +842,11 @@ export default function SettingsPage({
                   <details className="settings-drawer">
                     <summary>
                       <span>语音转写 (ASR)</span>
-                      <small className="study-summary-tag">{ASR_LABELS[asrBackend] || asrBackend}</small>
+                      <small className="study-summary-tag">
+                        {asrBackend === 'auto' && hasCloudConfigured && modelService('LLM', form, modelFields, values).id === 'qwen'
+                          ? '自动（已复用千问云端 ASR）'
+                          : (ASR_LABELS[asrBackend] || asrBackend)}
+                      </small>
                     </summary>
                     <div className="settings-drawer__body">
                       <section id="settings-role-asr" className="settings-model" aria-label="语音转写" tabIndex={-1}>

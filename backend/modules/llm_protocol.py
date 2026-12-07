@@ -2,9 +2,9 @@
 from urllib.parse import parse_qsl, urlsplit, urlunsplit
 
 PRESETS = {
+    "qwen": ("千问 AI 平台（按量）", "https://maas.qianwenaiapi.com/compatible-mode/v1", "qwen3-vl-plus"),
     "deepseek": ("DeepSeek", "https://api.deepseek.com", "deepseek-flash"),
     "openai": ("OpenAI", "https://api.openai.com/v1", "gpt-4.1-mini"),
-    "qwen": ("千问 AI 平台（按量）", "https://maas.qianwenaiapi.com/compatible-mode/v1", "qwen3-vl-plus"),
     "dashscope": ("阿里百炼（中国内地）", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus"),
     "zhipu": ("智谱", "https://open.bigmodel.cn/api/paas/v4", "glm-4-flash"),
     "moonshot": ("Moonshot", "https://api.moonshot.cn/v1", "moonshot-v1-8k"),
@@ -24,7 +24,14 @@ def preset_name(env: dict[str, str], prefix: str = "LLM") -> str:
     if explicit:
         return explicit
     provider = env.get(f"{prefix}_PROVIDER", "").strip().lower()
-    return "deepseek" if prefix == "LLM" and provider in ("", "deepseek") else "custom"
+    if prefix != "LLM":
+        return "custom"
+    if provider == "deepseek" or env.get("DEEPSEEK_API_KEY", "").strip():
+        return "deepseek"
+    base_url = env.get("LLM_BASE_URL", "").strip()
+    if provider == "" and base_url:
+        return "deepseek"
+    return "qwen" if provider in ("", "openai") and not base_url else "custom"
 
 
 def endpoint_parts(raw: str, *, allow_api_version: bool = False) -> tuple[str, dict[str, str]]:

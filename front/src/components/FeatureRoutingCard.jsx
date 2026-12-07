@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react'
 
-const LOCAL_ASR_BACKENDS = new Set(['auto', 'mlx', 'faster-whisper', 'whisper', 'qwen-local', 'local'])
+const LOCAL_ASR_BACKENDS = new Set(['local', 'mlx', 'faster-whisper', 'whisper', 'qwen-local'])
 
 const PRESETS = [
   {
@@ -13,14 +13,14 @@ const PRESETS = [
       ROUTE_QUIZ: 'local',
       ROUTE_VISION: 'local',
       ROUTE_LIGHT: 'local',
-      ASR_BACKEND: 'auto',
+      ASR_BACKEND: 'local',
       ROUTE_FALLBACK_CLOUD: 'off',
     },
   },
   {
     id: 'hybrid',
     label: '混合省流（推荐）',
-    desc: '核心问答与视觉走云端，笔记/出题/辅助与语音转写走本机省额度',
+    desc: '核心问答与视觉走云端，笔记/出题/辅助走本机省额度；语音转写自动优先千问或本机',
     patch: {
       ROUTE_CHAT: 'cloud',
       ROUTE_VISION: 'cloud',
@@ -33,8 +33,8 @@ const PRESETS = [
   },
   {
     id: 'cloud',
-    label: '全走云端',
-    desc: '全部对话、视觉、整理与转写走云端 API，对本机算力无要求',
+    label: '全走云端（千问一站式）',
+    desc: '对话、视觉、整理出题与语音转写全部走云端 API，对本机算力无要求',
     patch: {
       ROUTE_CHAT: 'cloud',
       ROUTE_NOTES: 'cloud',
@@ -87,15 +87,21 @@ export default function FeatureRoutingCard({
   }, [publicDemo])
 
   const fieldValue = (name, fallback = '') => form[name] || values[name]?.value || fallback
-  const baseTextLocal = (fieldValue('LLM_PROVIDER', 'deepseek')).toLowerCase() === 'ollama'
+  const baseTextLocal = (fieldValue('LLM_PROVIDER', 'openai')).toLowerCase() === 'ollama'
   const visionMode = (fieldValue('VISION_MODE', 'same')).toLowerCase()
   const baseVisionLocal = visionMode === 'separate'
     ? (fieldValue('VISION_PROVIDER', 'openai')).toLowerCase() === 'ollama'
     : baseTextLocal
+  const hasCloudKey = Boolean(secrets?.LLM_API_KEY || values?.LLM_API_KEY?.configured || values?.DEEPSEEK_API_KEY?.configured)
 
   const effectiveFor = (fieldName) => {
     if (fieldName === 'ASR_BACKEND') {
       const asr = fieldValue('ASR_BACKEND', 'auto').toLowerCase()
+      if (asr === 'auto') {
+        const isQwenHost = (fieldValue('LLM_PRESET', 'qwen').toLowerCase() === 'qwen'
+          || fieldValue('LLM_BASE_URL', '').includes('qianwenaiapi.com'))
+        return isQwenHost && hasCloudKey ? 'cloud' : 'local'
+      }
       return LOCAL_ASR_BACKENDS.has(asr) ? 'local' : 'cloud'
     }
     const raw = fieldValue(fieldName, 'auto').toLowerCase()
@@ -114,7 +120,7 @@ export default function FeatureRoutingCard({
     ROUTE_VISION: effectiveFor('ROUTE_VISION'),
     ROUTE_LIGHT: effectiveFor('ROUTE_LIGHT'),
     ASR_BACKEND: effectiveFor('ASR_BACKEND'),
-  }), [form, values])
+  }), [form, values, secrets])
 
   const activePresetObj = PRESETS.find((preset) => (
     preset.patch.ROUTE_CHAT === effectiveMap.ROUTE_CHAT
@@ -128,7 +134,6 @@ export default function FeatureRoutingCard({
 
   const usesLocal = Object.entries(effectiveMap).some(([k, v]) => k !== 'ASR_BACKEND' && v === 'local')
   const usesCloud = Object.entries(effectiveMap).some(([k, v]) => k !== 'ASR_BACKEND' && v === 'cloud')
-  const hasCloudKey = Boolean(secrets?.LLM_API_KEY || values?.LLM_API_KEY?.configured || values?.DEEPSEEK_API_KEY?.configured)
   const localModel = fieldValue('LOCAL_LLM_MODEL', '')
   const fallbackOn = fieldValue('ROUTE_FALLBACK_CLOUD', 'on') !== 'off'
 
@@ -136,9 +141,9 @@ export default function FeatureRoutingCard({
     if (fieldName === 'ASR_BACKEND') {
       const currentAsr = fieldValue('ASR_BACKEND', 'auto').toLowerCase()
       if (target === 'local') {
-        onField('ASR_BACKEND', LOCAL_ASR_BACKENDS.has(currentAsr) ? currentAsr : 'auto')
+        onField('ASR_BACKEND', LOCAL_ASR_BACKENDS.has(currentAsr) ? currentAsr : 'local')
       } else {
-        onField('ASR_BACKEND', LOCAL_ASR_BACKENDS.has(currentAsr) ? 'qwen-cloud' : currentAsr)
+        onField('ASR_BACKEND', LOCAL_ASR_BACKENDS.has(currentAsr) || currentAsr === 'auto' ? 'qwen-cloud' : currentAsr)
       }
       return
     }

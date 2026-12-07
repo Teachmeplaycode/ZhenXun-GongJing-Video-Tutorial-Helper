@@ -448,3 +448,34 @@ test('学习工作台右上角设置入口统一打开主设置弹窗', async ({
   await expect(dialog.getByRole('tab', { name: '云端 API' })).toHaveAttribute('aria-selected', 'true')
   await expect(embed.getByRole('dialog')).toHaveCount(0)
 })
+
+test('千问 AI 平台支持一键切换 DeepSeek 文本与 Qwen3-VL 视觉并复用单密钥', async ({ page }) => {
+  const mock = await start(page)
+  await openMore(page)
+  await page.locator(SETTINGS_BTN).click()
+  const dialog = page.getByRole('dialog', { name: '设置', exact: true })
+  const text = dialog.getByRole('region', { name: '文本模型' })
+  await text.getByRole('button', { name: '千问 AI 平台（按量）', exact: true }).click()
+  const suite = dialog.getByRole('region', { name: '千问一站式组合' })
+  await expect(suite).toBeVisible()
+  await suite.getByRole('button', { name: 'DeepSeek 文本 + Qwen3-VL 视觉', exact: true }).click()
+  await expect(text.locator('#set-LLM_MODEL')).toHaveValue('deepseek-v3')
+  const vision = dialog.getByRole('region', { name: '视觉模型' })
+  await expect(vision.locator('#set-VISION_MODE')).toHaveValue('separate')
+  await expect(vision.locator('#set-VISION_MODEL')).toHaveValue('qwen3-vl-plus')
+  await expect(vision.locator('#set-VISION_REUSE_KEY')).toHaveValue('on')
+  await dialog.locator('#set-LLM_API_KEY').fill('test-qwen-single-key')
+  await dialog.getByRole('button', { name: '保存', exact: true }).click()
+  await expect(dialog.locator('.settings-saved')).toBeVisible()
+  const save = mock.requests.find((entry) => entry.method === 'PUT' && entry.path === '/api/settings')
+  expect(save.body.values).toMatchObject({
+    LLM_PROVIDER: 'openai',
+    LLM_PRESET: 'qwen',
+    LLM_MODEL: 'deepseek-v3',
+    LLM_API_KEY: 'test-qwen-single-key',
+    VISION_MODE: 'separate',
+    VISION_PRESET: 'qwen',
+    VISION_MODEL: 'qwen3-vl-plus',
+    VISION_REUSE_KEY: 'on',
+  })
+})
