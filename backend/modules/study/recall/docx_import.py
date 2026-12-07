@@ -66,10 +66,19 @@ def _run_is_underlined(run) -> bool:
     if rpr is None:
         return False
     u = rpr.find(f"{{{WORD_NS}}}u")
-    if u is None:
-        return False
-    val = u.get(f"{{{WORD_NS}}}val")
-    return val is None or val.lower() != "none"
+    if u is not None:
+        val = u.get(f"{{{WORD_NS}}}val")
+        if val is None or val.lower() != "none":
+            return True
+    bdr = rpr.find(f"{{{WORD_NS}}}bdr")
+    if bdr is not None:
+        val = bdr.get(f"{{{WORD_NS}}}val")
+        if val and val.lower() not in {"none", "nil"}:
+            return True
+    return False
+
+
+_UNDERLINED_SPACE_SEG_RE = re.compile(r"(?:[ \t\u00a0\u2000-\u200a\u3000]{2,}|[\t\u3000])")
 
 
 def _iter_paragraph_tokens(paragraph):
@@ -87,6 +96,8 @@ def _iter_paragraph_tokens(paragraph):
                     run_text_parts.append(child.text or "")
                 elif child.tag.endswith("}tab"):
                     run_text_parts.append("\t")
+                elif child.tag.endswith("}br"):
+                    run_text_parts.append("\n")
                 elif child.tag.endswith("}blip"):
                     rel = child.get(f"{{{REL_NS}}}embed") or child.get(f"{{{REL_NS}}}link")
                     if rel:
@@ -101,6 +112,13 @@ def _iter_paragraph_tokens(paragraph):
                     if not prev_was_blank:
                         yield ("text", "______")
                         prev_was_blank = True
+                elif underlined and _UNDERLINED_SPACE_SEG_RE.search(run_text):
+                    replaced = _UNDERLINED_SPACE_SEG_RE.sub("______", run_text)
+                    if prev_was_blank and replaced.startswith("______"):
+                        replaced = replaced[len("______"):]
+                    if replaced:
+                        yield ("text", replaced)
+                    prev_was_blank = replaced.endswith("______") if replaced else prev_was_blank
                 else:
                     prev_was_blank = False
                     yield ("text", run_text)

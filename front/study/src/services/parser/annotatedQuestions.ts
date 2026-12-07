@@ -183,7 +183,8 @@ function parseBlock(block: Block, index: number): ParsedQuestion {
   const stemEnd = Math.min(answerIndex < 0 ? block.lines.length : answerIndex, analysisIndex < 0 ? block.lines.length : analysisIndex)
   const before = block.lines.slice(0, stemEnd).filter((line) => line.trim())
   const firstLine = before.shift() ?? ''
-  const first = (firstLine.match(numberedMarker)?.[2] ?? firstLine).trim()
+  const firstRaw = firstLine.match(numberedMarker)?.[2] ?? firstLine
+  const first = firstRaw.replace(/^\s+/, '').replace(/(?<=\S)[ \t]$/, '')
   const letteredOptions = parseOptions(before)
   const numericOptions = typeHint === 'choice' && !letteredOptions.length ? parseNumericOptions(before) : []
   const detectedOptions = numericOptions.length ? numericOptions : letteredOptions
@@ -222,16 +223,17 @@ function parseBlock(block: Block, index: number): ParsedQuestion {
     }
   }
   const optionPrefix = numericOptions.length ? numericOptionPrefix : /^\s*[A-H]\s*[.．、]/
-  const questionText = [first, ...(options.length ? before.filter((line) => !optionPrefix.test(line)) : before)].join('\n').trim()
+  const questionText = [first, ...(options.length ? before.filter((line) => !optionPrefix.test(line)) : before)].join('\n').replace(/^\s+/, '')
   const rawStem = [block.passage, questionText].filter(Boolean).join('\n\n')
-  const stem = type === 'blank' ? normalizeBlankStem(rawStem) : rawStem
+  const stem = type === 'blank' ? normalizeBlankStem(rawStem, answer) : rawStem.trim()
   const aliases = answer.match(/^(.+?)[（(]([^（）()]+)[）)]$/)
   const blankSlotCount = type === 'blank' ? countBlankSlots(stem) : 0
+  const splitMulti = type === 'blank' && answer.trim() ? splitBlankAnswerGroups(answer, blankSlotCount) : undefined
   const blankAnswers = type === 'blank'
     ? !answer.trim()
       ? undefined
-      : blankSlotCount > 1
-        ? (splitBlankAnswerGroups(answer, blankSlotCount) ?? answer.split(/[、,，;；\n]+/).map((value) => [value.trim()]).filter((g) => g[0]))
+      : splitMulti && splitMulti.length >= 2
+        ? splitMulti
         : [aliases ? [aliases[1].trim(), aliases[2].trim(), answer] : [answer]]
     : choice ? undefined : parseLanguageKeys(type, stem, answer)
   return {

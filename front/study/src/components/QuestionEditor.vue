@@ -3,7 +3,7 @@ import { computed, ref } from 'vue'
 import { Check, Combine, EyeOff, Loader2, Pencil, Plus, RefreshCw, RotateCcw, Scissors, Sparkles, Trash2 } from 'lucide-vue-next'
 import type { ParsedQuestion, QuestionOption } from '../types'
 import { isChoiceQuestion, isVisualOnlyQuestion, visualQuestionTypeLabel } from '../services/questions/visualQuestion'
-import { canConfirmQuestionAnswer, canConfirmSuggestedAnswer } from '../services/questions/questionTypes'
+import { canConfirmQuestionAnswer, canConfirmSuggestedAnswer, countBlankSlots, resolveBlankAnswers } from '../services/questions/questionTypes'
 import { isMathQuestionType } from '../services/questions/mathResponse'
 import { hasStudyMath } from '../services/questions/mathText'
 import MathText from './MathText.vue'
@@ -69,6 +69,15 @@ const visualOnly = computed(() => isVisualOnlyQuestion(props.question))
 const hasQuestionCrop = computed(() => props.question.visual && props.question.visual.source !== 'synthetic_text')
 const allowsOptions = computed(() => ['choice', 'reading', 'passage_cloze'].includes(props.question.type))
 const allowsAliases = computed(() => ['vocabulary', 'passage_cloze', 'translation'].includes(props.question.type) && !isChoiceQuestion(props.question))
+const blankCountBadge = computed(() => {
+  if (props.question.type !== 'blank') return ''
+  const count = Math.max(
+    1,
+    countBlankSlots(props.question.stem, props.question.answer),
+    resolveBlankAnswers(props.question).length,
+  )
+  return `${count} 空`
+})
 const aliases = computed(() => props.question.blankAnswers?.map((group) => group.join(' | ')).join('\n') ?? '')
 const explanationLabel = computed(() => isMathQuestionType(props.question.type) ? '解析与评分要点' : '解析')
 const isMathQuestion = computed(() => isMathQuestionType(props.question.type))
@@ -124,6 +133,7 @@ function patchOption(optionIndex: number, field: keyof QuestionOption, event: Ev
 
       <div class="editor-meta">
         <span v-if="question.sourceSection && question.sourceSection !== visualQuestionTypeLabel(question)" class="muted">原文：{{ question.sourceSection }}</span>
+        <span v-if="blankCountBadge" class="muted" aria-label="填空数量">已识别 {{ blankCountBadge }}</span>
         <span v-if="question.visual" class="page-meta">第 {{ question.visual.pageNumber }} 页</span>
         <span v-if="question.visual?.engine" class="engine-meta">{{ question.visual.engine }}</span>
         <span class="confidence">{{ Math.round(question.confidence * 100) }}%</span>

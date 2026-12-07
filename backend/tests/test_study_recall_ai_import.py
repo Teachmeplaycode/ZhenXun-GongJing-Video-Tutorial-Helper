@@ -531,3 +531,71 @@ def test_ai_import_splits_glued_options_and_normalizes_multi_blank_stems_and_doc
         ))
     extracted = extract_docx_text(buf.getvalue())
     assert extracted == "OS称为______系统，它采用______策略。"
+
+
+def test_multi_blank_edge_cases_uncollapse_and_pdf_span_gaps():
+    from modules.study.recall.ai_import import normalize_question_row
+    from modules.study.recall.docx_import import extract_docx_text
+    from modules.study.recall.pdf_text import join_pdf_line_spans
+
+    # 1. Mixed stem (1 explicit ______ + spaces/NBSP/fullwidth/empty-paren) + collapsed single-string blankAnswers
+    mixed = normalize_question_row({
+        "type": "blank",
+        "stem": (
+            "OS称为______系统，它通常采用\u00a0\u00a0\u00a0策略；"
+            "集中处理的OS称为（ ）系统，指标是系统的\u3000；"
+            "在\t系统控制下，首先考虑系统的   。"
+        ),
+        "answer": "分时、时间片轮转、批处理、吞吐量、实时、可靠性",
+        "blankAnswers": [["分时、时间片轮转、批处理、吞吐量、实时、可靠性"]],
+        "answerSource": "source",
+    }, 0, generated=False, allow_figures=False)
+    assert mixed["stem"].count("______") == 6
+    assert mixed["blankAnswers"] == [["分时"], ["时间片轮转"], ["批处理"], ["吞吐量"], ["实时"], ["可靠性"]]
+
+    # 2. Small-model flat-group mistake [["a", "b", "c", "d", "e", "f"]] unwraps to 6 groups
+    flat_group = normalize_question_row({
+        "type": "blank",
+        "stem": "OS称为 系统，它采用 策略，集中处理称为 系统，指标是 ；在 系统控制下，首先考虑 。",
+        "answer": "(1)分时 (2)时间片轮转 (3)批处理 (4)吞吐量 (5)实时 (6)可靠性",
+        "blankAnswers": [["分时", "时间片轮转", "批处理", "吞吐量", "实时", "可靠性"]],
+        "answerSource": "source",
+    }, 1, generated=False, allow_figures=False)
+    assert flat_group["stem"].count("______") == 6
+    assert flat_group["blankAnswers"] == [["分时"], ["时间片轮转"], ["批处理"], ["吞吐量"], ["实时"], ["可靠性"]]
+
+    # 3. Stem completely missing blank markers still yields multi-blank blankAnswers from numbered/delimited answer
+    no_markers = normalize_question_row({
+        "type": "blank",
+        "stem": "操作系统的四个基本特征分别是并发、共享、虚拟和异步。",
+        "answer": "第一空：并发；第二空：共享；第三空：虚拟；第四空：异步",
+        "blankAnswers": [],
+        "answerSource": "source",
+    }, 2, generated=False, allow_figures=False)
+    assert no_markers["blankAnswers"] == [["并发"], ["共享"], ["虚拟"], ["异步"]]
+
+    # 4. DOCX underlined run mixing blank spaces and punctuation (e.g. <u>   ，</u>) preserves blank
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as archive:
+        archive.writestr("word/document.xml", (
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>'
+            '<w:p>'
+            '<w:r><w:t>主要指标是</w:t></w:r>'
+            '<w:r><w:rPr><w:u w:val="single"/></w:rPr><w:t xml:space="preserve">   ，</w:t></w:r>'
+            '<w:r><w:t>首先考虑</w:t></w:r>'
+            '<w:r><w:rPr><w:bdr w:val="single"/></w:rPr><w:t xml:space="preserve">   </w:t></w:r>'
+            '<w:r><w:t>。</w:t></w:r>'
+            '</w:p></w:body></w:document>'
+        ))
+    assert extract_docx_text(buf.getvalue()) == "主要指标是______，首先考虑______。"
+
+    # 5. PDF horizontal span gaps with vector underline become ______; plain wide gaps stay spaced
+    spans = [
+        {"text": "OS称为", "bbox": [50, 100, 90, 112], "size": 12},
+        {"text": "系统，采用", "bbox": [150, 100, 210, 112], "size": 12},
+        {"text": "策略。", "bbox": [270, 100, 305, 112], "size": 12},
+    ]
+    underlines = [(92.0, 148.0, 113.0), (212.0, 268.0, 113.0)]
+    joined = join_pdf_line_spans(spans, underlines)
+    assert joined.count("______") == 2
+    assert "OS称为 ______ 系统，采用 ______ 策略。" == joined

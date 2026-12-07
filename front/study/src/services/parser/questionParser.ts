@@ -1,5 +1,5 @@
 import type { ParsedQuestion, QuestionOption, QuestionType } from '../../types'
-import { normalizeBlankStem, splitGluedChoiceOptions } from '../questions/questionTypes'
+import { normalizeBlankStem, repairQuestionStructure, splitGluedChoiceOptions } from '../questions/questionTypes'
 import { annotatedAnswerMarker, hasAnnotatedSections, parseAnnotatedQuestions, specializedPromptType } from './annotatedQuestions'
 
 type Block = {
@@ -41,7 +41,7 @@ export function parseQuestions(input: string): ParsedQuestion[] {
   const blocks = splitNumberedBlocks(text)
   const parsed = blocks.length > 0 ? parseBlocks(blocks) : parseUnnumbered(text)
 
-  return parsed.map((question, index) => ({
+  return parsed.map((question, index) => repairQuestionStructure({
     ...question,
     id: question.id || createId(index),
   }))
@@ -52,7 +52,7 @@ function normalizeSource(text: string): string {
     .replace(/^\uFEFF/, '')
     .replace(/\r\n?/g, '\n')
     .replace(/\u00A0/g, ' ')
-    .replace(/[ \t]+$/gm, '')
+    .replace(/(?<=\S)[ \t]$/gm, '')
     .trim()
 }
 

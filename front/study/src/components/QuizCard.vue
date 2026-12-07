@@ -5,7 +5,7 @@ import type { QuizQuestion } from '../types'
 import { languageAnswerGroups } from '../services/grading/language'
 import { splitExpectedAnswer } from '../services/grading/normalize'
 import { isChoiceQuestion, isVisualOnlyQuestion, visualQuestionTypeLabel } from '../services/questions/visualQuestion'
-import { countBlankSlots } from '../services/questions/questionTypes'
+import { countBlankSlots, normalizeBlankStem, resolveBlankAnswers } from '../services/questions/questionTypes'
 import { isMathQuestionType } from '../services/questions/mathResponse'
 import QuestionVisualImage from './QuestionVisualImage.vue'
 import QuestionFigures from './QuestionFigures.vue'
@@ -65,13 +65,18 @@ const assistEligible = computed(() => store.assist.enabled && !visualOnly.value 
   && ['blank', 'short', 'cloze', 'translation', 'writing', 'reading'].includes(props.question.type))
 const passageParts = computed(() => props.question.type === 'passage_cloze' && !choice.value ? props.question.stem.split(/(_{2,})/) : [])
 const passageBlankCount = computed(() => Math.floor(passageParts.value.length / 2))
+const displayStem = computed(() => (
+  props.question.type === 'blank'
+    ? normalizeBlankStem(props.question.stem, props.question.answer)
+    : props.question.stem
+))
 const blankCount = computed(() => {
   if (props.question.type === 'vocabulary' || props.question.type === 'passage_cloze') {
     return Math.max(1, passageBlankCount.value, languageAnswerGroups(props.question).length)
   }
   if (props.question.type === 'cloze') return props.question.cloze?.blanks.length ?? 0
-  const stemSlots = countBlankSlots(props.question.stem)
-  const keySlots = props.question.blankAnswers?.length || splitExpectedAnswer(props.question.answer).length
+  const stemSlots = countBlankSlots(props.question.stem, props.question.answer)
+  const keySlots = resolveBlankAnswers(props.question).length || splitExpectedAnswer(props.question.answer).length
   return Math.max(1, stemSlots, keySlots)
 })
 const inlinePassage = computed(() => !visualOnly.value && passageBlankCount.value > 0 && passageBlankCount.value === blankCount.value)
@@ -141,7 +146,7 @@ function blankIndex(part: string): number {
     <div class="question-stem-block">
       <h2 v-if="!inlinePassage" :class="{ 'reading-stem': question.type === 'reading' }">
         <template v-if="question.type === 'code'">{{ question.stem }}</template>
-        <MathText v-else :text="question.stem" :infer="Boolean(mathType)" />
+        <MathText v-else :text="displayStem" :infer="Boolean(mathType)" />
       </h2>
       <div v-else class="cloze-answer cloze-passage">
         <p>

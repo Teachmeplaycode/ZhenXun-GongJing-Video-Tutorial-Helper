@@ -1,5 +1,6 @@
 import type { ParsedQuestion, QuestionReviewStat, QuizConfig, QuizQuestion, QuestionType } from '../../types'
 import { isVisualOnlyQuestion, visualQuestionTypeLabel } from '../questions/visualQuestion'
+import { repairQuestionStructure } from '../questions/questionTypes'
 import { generateCloze } from './cloze'
 
 export function buildQuizSession(
@@ -10,7 +11,8 @@ export function buildQuizSession(
   const pool = orderQuestionPool(filterQuestionPool(questions, config, reviewStats), config, reviewStats)
   const picked = pool.slice(0, Math.max(1, Math.min(config.count, pool.length)))
 
-  return picked.map((question, index) => {
+  return picked.map((rawQuestion, index) => {
+    const question = repairQuestionStructure(rawQuestion)
     if (shouldConvertToCloze(question, config, index)) {
       return {
         ...question,

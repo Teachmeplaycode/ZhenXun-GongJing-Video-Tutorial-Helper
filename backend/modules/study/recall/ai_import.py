@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field, ValidationError
 from . import bank_intake
 from .docx_import import FIGURE_INSTRUCTION, FIGURE_MARKER, bind_docx_figures, extract_docx_figures, extract_docx_text, limit_docx_figure_claims
 from .ocr_core import RUNTIME_ROOT
+from .pdf_text import extract_pdf_page_text
 from .question_type_review import QUESTION_TYPE_NAMES, classify_question, question_type_data, SYSTEM_PROMPT as TYPE_REVIEW_PROMPT, parse_type_review
 from .settings_store import SettingsStore, api_status, ollama_status, resolve_role_model, set_default_store
 from .writing_language import required_writing_language
@@ -952,35 +953,136 @@ def split_glued_choice_options(options):
     return result
 
 
+_UNICODE_BLANK_RE = re.compile(r"[＿─━]{2,}")
 _INLINE_SPACE_BLANK_RE = re.compile(
-    r"(?<=[\u4e00-\u9fff\w，。；：、,.!?;:）)])(?:[ \t]{2,}|\u3000{2,})(?=[\u4e00-\u9fff\w，。；：、,.!?;:（(])"
+    r"(?<=[\u4e00-\u9fff\w，。；：、,.!?;:）)])(?:[ \t\u00a0\u2000-\u200a\u3000]{2,}|[\t\u3000])(?=[\u4e00-\u9fff\w，。；：、,.!?;:（(])"
+)
+_LINE_END_SPACE_BLANK_RE = re.compile(
+    r"(?<=[\u4e00-\u9fff\w，。；：、,.!?;:）)])(?:[ \t\u00a0\u2000-\u200a\u3000]{2,}|[\t\u3000])(?=\n|$)"
 )
 _LINE_EDGE_SPACE_BLANK_RE = re.compile(
-    r"(?:(?<=称为)|(?<=为)|(?<=是)|(?<=的)|(?<=采用)|(?<=在)|(?<=有))\s*(?:\n\s*|[ \t]{2,}|\u3000{2,})(?=系统|策略|算法|机制|结构|技术|方式|阶段|步骤|特点|指标|[，。；：、])"
+    r"(?:(?<=称为)|(?<=叫做)|(?<=叫作)|(?<=称作)|(?<=记为)|(?<=定义为)|(?<=为)|(?<=是)|(?<=的)|(?<=采用)|(?<=使用)|(?<=利用)|(?<=通过)|(?<=由)|(?<=在)|(?<=有)|(?<=分为)|(?<=包括))"
+    r"[ \t\u00a0\u2000-\u200a\u3000]*\n[ \t\u00a0\u2000-\u200a\u3000]*"
+    r"(?=系统|策略|算法|机制|结构|技术|方式|阶段|步骤|特点|指标|功能|管理|调度|状态|模式|操作|控制|队列|进程|线程|作业|内存|设备|文件|硬件|软件|[，。；：、])"
 )
-_EMPTY_PAREN_BLANK_RE = re.compile(r"[（(]\s{1,}[)）]|（\s*）")
+_EMPTY_PAREN_BLANK_RE = re.compile(r"（\s*）|(?<![A-Za-z0-9_])\(\s+\)|\(\s{2,}\)|【\s*】|\[\s{2,}\]")
+_SINGLE_CJK_SPACE_BLANK_RE = re.compile(r"(?<=[\u4e00-\u9fff]) (?=[\u4e00-\u9fff，。；：、])")
+_NUMBERED_ANSWER_SPLIT_RE = re.compile(
+    r"(?:^|[\s;；,，、/]+)(?:第\s*[一二三四五六七八九十\d]+\s*空\s*[:：]?|空\s*\d+\s*[:：]?|[（(]\s*\d{1,2}\s*[)）]\s*[:：.]?|[①②③④⑤⑥⑦⑧⑨⑩]\s*[:：.]?|\d{1,2}\s*[.．、)）]\s*)"
+)
+
+
+def _split_alias_group(part: str) -> list[str]:
+    cleaned = part.strip().strip("；;、,，")
+    if not cleaned:
+        return []
+    aliases = [a.strip() for a in re.split(r"\s*[|｜]\s*|\s+或\s+|\s+/\s+", cleaned) if a.strip()]
+    return aliases or [cleaned]
+
+
+def split_multi_blank_answers(answer: str, slot_count: int = 0) -> list[list[str]]:
+    """Split a multi-blank answer string into ordered alias groups, handling numbered markers and common delimiters."""
+    trimmed = answer.strip()
+    if not trimmed:
+        return []
+
+    # 1) Explicit numbered blank markers: (1)...(2)... / ①...②... / 1. ... 2. ... / 第一空：...第二空：...
+    marker_matches = list(_NUMBERED_ANSWER_SPLIT_RE.finditer(trimmed))
+    if len(marker_matches) >= 2:
+        parts = []
+        for idx, match in enumerate(marker_matches):
+            end = marker_matches[idx + 1].start() if idx + 1 < len(marker_matches) else len(trimmed)
+            segment = trimmed[match.end():end].strip().strip("；;、,，")
+            if segment:
+                parts.append(segment)
+        if len(parts) >= 2 and (slot_count < 2 or len(parts) >= slot_count):
+            return [_split_alias_group(p) for p in parts]
+
+    # 2) Explicit semicolon / newline separators (strongest blank delimiters in Chinese banks)
+    semi_parts = [p.strip() for p in re.split(r"[;；\n]+", trimmed) if p.strip()]
+    if len(semi_parts) >= 2 and (slot_count < 2 or len(semi_parts) >= slot_count):
+        return [_split_alias_group(p) for p in semi_parts]
+
+    # 3) Chinese enumeration / comma / slash delimiters
+    punct_parts = [p.strip() for p in re.split(r"[、,，;；\n]+", trimmed) if p.strip()]
+    if slot_count >= 2 and len(punct_parts) == slot_count:
+        return [_split_alias_group(p) for p in punct_parts]
+    slash_parts = [p.strip() for p in re.split(r"[、,，;；/\n]+", trimmed) if p.strip()]
+    if slot_count >= 2 and len(slash_parts) == slot_count:
+        return [[p] for p in slash_parts]
+
+    # 4) Whitespace-separated answers when count matches slots or clearly wide-space separated
+    if slot_count >= 2:
+        space_parts = [p.strip() for p in re.split(r"\s+", trimmed) if p.strip()]
+        if len(space_parts) == slot_count:
+            return [[p] for p in space_parts]
+    wide_parts = [p.strip() for p in re.split(r"(?:[ \t\u00a0\u3000]{2,}|[\t\u3000])", trimmed) if p.strip()]
+    if len(wide_parts) >= 2 and (slot_count < 2 or len(wide_parts) >= slot_count):
+        return [_split_alias_group(p) for p in wide_parts]
+
+    # 5) Split short Chinese enumeration lists when stem lost blank markers or under-counted blanks
+    if len(punct_parts) >= 2 and len(punct_parts) >= slot_count and all(len(p) <= 32 and "。" not in p for p in punct_parts):
+        return [_split_alias_group(p) for p in punct_parts]
+
+    return []
+
+
+def _tidy_blank_markers(text: str) -> str:
+    text = re.sub(r"[ \t]*(_{2,})[ \t]*", r" \1 ", text)
+    text = re.sub(r"(?<=_{2})[ \t]+([，。；：、,.!?;:])", r"\1", text)
+    text = re.sub(r"[ \t]+\n", "\n", text)
+    return text.strip()
 
 
 def normalize_blank_stem_and_answers(stem: str, answer: str, blanks: list) -> tuple[str, list]:
-    """Ensure multi-blank stems use visible ______ markers and align blankAnswers when deterministically splittable."""
-    normalized_stem = stem
-    if not re.search(r"_{2,}", normalized_stem):
-        normalized_stem = _EMPTY_PAREN_BLANK_RE.sub("______", normalized_stem)
-        normalized_stem = _INLINE_SPACE_BLANK_RE.sub(" ______ ", normalized_stem)
-        normalized_stem = _LINE_EDGE_SPACE_BLANK_RE.sub(" ______ ", normalized_stem)
-        # Collapse spaces around freshly inserted blanks cleanly
-        normalized_stem = re.sub(r"[ \t]*______[ \t]*", " ______ ", normalized_stem).strip()
-        normalized_stem = re.sub(r"\s+([，。；：、,.!?;:])", r"\1", normalized_stem)
+    """Ensure multi-blank stems use visible ______ markers and align/uncollapse blankAnswers."""
+    normalized_stem = _UNICODE_BLANK_RE.sub("______", stem)
+    normalized_stem = _EMPTY_PAREN_BLANK_RE.sub("______", normalized_stem)
+    normalized_stem = _INLINE_SPACE_BLANK_RE.sub(" ______ ", normalized_stem)
+    normalized_stem = _LINE_END_SPACE_BLANK_RE.sub(" ______", normalized_stem)
+    normalized_stem = _LINE_EDGE_SPACE_BLANK_RE.sub(" ______ ", normalized_stem)
+    changed = normalized_stem != stem
+    if changed and re.search(r"_{2,}", normalized_stem):
+        normalized_stem = _tidy_blank_markers(normalized_stem)
 
     slot_count = len(re.findall(r"_{2,}", normalized_stem))
-    if not blanks and answer.strip() and slot_count >= 2:
-        parts = [p.strip() for p in re.split(r"[;；、,，/\n]+", answer.strip()) if p.strip()]
-        if len(parts) != slot_count:
-            space_parts = [p.strip() for p in re.split(r"\s+", answer.strip()) if p.strip()]
-            if len(space_parts) == slot_count:
-                parts = space_parts
-        if len(parts) == slot_count:
-            blanks = [[part] for part in parts]
+    inferred_blanks = split_multi_blank_answers(answer, 0) if answer.strip() else []
+
+    # Fallback: if the model collapsed wide blank spaces into single spaces between Chinese chars, recover them
+    if (slot_count == 0 or (len(inferred_blanks) > slot_count)) and _SINGLE_CJK_SPACE_BLANK_RE.search(normalized_stem):
+        candidate_stem = _tidy_blank_markers(_SINGLE_CJK_SPACE_BLANK_RE.sub(" ______ ", normalized_stem))
+        candidate_slots = len(re.findall(r"_{2,}", candidate_stem))
+        if candidate_slots > slot_count:
+            normalized_stem = candidate_stem
+            slot_count = candidate_slots
+            if answer.strip():
+                inferred_blanks = split_multi_blank_answers(answer, slot_count) or inferred_blanks
+
+    # Repair empty or collapsed single-group blankAnswers (e.g. [["a、b、c"]] or [["a", "b", "c"]])
+    collapsed_single_str = (
+        isinstance(blanks, list)
+        and len(blanks) == 1
+        and isinstance(blanks[0], list)
+        and len(blanks[0]) == 1
+    )
+    collapsed_flat_group = (
+        isinstance(blanks, list)
+        and len(blanks) == 1
+        and isinstance(blanks[0], list)
+        and len(blanks[0]) >= 2
+        and (
+            (slot_count >= 2 and len(blanks[0]) == slot_count)
+            or (len(blanks[0]) >= 3 and len(inferred_blanks) == len(blanks[0]))
+        )
+    )
+    if collapsed_flat_group:
+        blanks = [[item] for item in blanks[0]]
+    elif (not blanks or collapsed_single_str) and (answer.strip() or collapsed_single_str):
+        source_text = answer.strip() or (blanks[0][0] if collapsed_single_str else "")
+        repaired = split_multi_blank_answers(source_text, slot_count)
+        if len(repaired) >= 2:
+            blanks = repaired
+
     return normalized_stem, blanks
 
 
@@ -1317,7 +1419,7 @@ def extract_text(content, extension):
         except ImportError as error:
             raise ValueError("读取 PDF 文字需要安装 PyMuPDF，或改用 DeepSeek 解析版面") from error
         with fitz.open(stream=content, filetype="pdf") as document:
-            text = "\n\n".join(page.get_text() for page in document)
+            text = "\n\n".join(extract_pdf_page_text(page) for page in document)
         if len(text.strip()) < 80:
             raise ValueError("这个 PDF 没有可读取的文字层，扫描件请改用 DeepSeek 解析版面")
         return text

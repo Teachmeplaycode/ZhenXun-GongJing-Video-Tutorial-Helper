@@ -137,7 +137,7 @@ export const useReviewStore = defineStore('review', {
       const studySet = this.recentSets.find((item) => item.id === draft?.studySetId)
       if (draft && studySet) {
         await this.loadStudySet(studySet, true)
-        this.quizQuestions = draft.questions.map((question) => restoreLegacyWriting(question, studySet.sourceFile))
+        this.quizQuestions = draft.questions.map((question) => repairQuestionStructure(restoreLegacyWriting(question, studySet.sourceFile)))
           .filter((question) => !needsReadingPassage(question, studySet.origin))
         if (this.quizQuestions.length) {
           this.answers = draft.answers

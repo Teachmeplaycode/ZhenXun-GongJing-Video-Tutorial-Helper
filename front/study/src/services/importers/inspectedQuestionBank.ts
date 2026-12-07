@@ -2,7 +2,7 @@ import type { ImportedText, ParsedQuestion } from '../../types'
 import { annotatedAnswerMarker, annotatedQuestionSection } from '../parser/annotatedQuestions'
 import { applyQuestionExplanation, normalizeQuestionText } from '../questions/questionExplanation'
 import { questionFigureIds } from '../questions/questionFigureFields'
-import { canConfirmQuestionAnswer } from '../questions/questionTypes'
+import { canConfirmQuestionAnswer, countBlankSlots, repairQuestionStructure, resolveBlankAnswers } from '../questions/questionTypes'
 import { importStudyFile } from './fileImporter'
 import { buildQuestionsFromImport } from './importedQuestions'
 import { validateIntakeQuestion } from './intakeQuestion'
@@ -12,7 +12,7 @@ const questionNumber = /^(?:第\s*[\d零〇一二三四五六七八九十百千�
 const punctuationOnly = /^[\s、。,.():;?!—-]*$/
 const picturePlaceholder = /^\(?\s*(?:题目文字待核对|题干缺失|如图所示|(?:题目|题干)?(?:请)?[见看](?:原图|下图|题图|图)(?:\s*F?\d+)?(?:\s*\/\s*见题图\s*F?\d+)*)\s*\)?[。.]?$/i
 const answerHeading = /^(?:(?:参考|标准)?答案(?:与解析|及解析|解析|部分|汇总|表)?|参考解析|answer key)(?:\s*\([^)]*\))?\s*:?$/i
-const keyOf = (question: ParsedQuestion) => normalizeQuestionText(question.stem).replace(/\s+/g, '')
+const keyOf = (question: ParsedQuestion) => normalizeQuestionText(question.stem).replace(/_{2,}/g, '____').replace(/\s+/g, '')
 
 function hasNoQuestionText(stem: string) {
   const body = normalizeQuestionText(stem).replace(questionNumber, '')
@@ -32,6 +32,16 @@ function applySourceFields(candidate: ParsedQuestion, source: ParsedQuestion) {
   let question: ParsedQuestion
   if (completeSourceRow(source)) {
     question = { ...source, id: candidate.id }
+    if (source.type === 'blank' && candidate.type === 'blank') {
+      const candidateSlots = countBlankSlots(candidate.stem)
+      const sourceSlots = countBlankSlots(source.stem)
+      if (candidateSlots > sourceSlots) question.stem = candidate.stem
+      const candidateBlanks = resolveBlankAnswers(candidate)
+      const sourceBlanks = resolveBlankAnswers(source)
+      if (candidateBlanks.length > sourceBlanks.length) {
+        question.blankAnswers = candidateBlanks
+      }
+    }
     applyQuestionExplanation(question, candidate)
   } else {
     question = { ...candidate, sourceSection: source.sourceSection ?? candidate.sourceSection }
@@ -108,7 +118,12 @@ export async function finishDocumentInspection(result: ImportedText, original: F
   if (/\.docx$/i.test(original.name)) {
     if (result.sourceLayout?.kind === 'annotated-docx') {
       const source = await importStudyFile(original, { textOcrEnabled: false, documentEdits: result.sourceLayout.edits }, signal)
-      checked = { ...source, questions: buildQuestionsFromImport(source),
+      const backendBlanks = result.text?.match(/_{2,}/g)?.length ?? 0
+      const localBlanks = source.text.match(/_{2,}/g)?.length ?? 0
+      const effectiveSource = result.text?.trim() && backendBlanks > localBlanks
+        ? { ...source, text: result.text }
+        : source
+      checked = { ...effectiveSource, questions: buildQuestionsFromImport(effectiveSource),
         importWarnings: [...(result.importWarnings ?? []), ...(source.importWarnings ?? [])] }
     } else if (result.questions?.length) {
       try {
@@ -123,7 +138,7 @@ export async function finishDocumentInspection(result: ImportedText, original: F
   signal.throwIfAborted()
   const available = new Set(checked.figureAssets?.map((asset) => asset.id))
   const questions = (checked.questions ?? []).flatMap((question) => {
-    const row = { ...question, warnings: [...question.warnings] }
+    const row = repairQuestionStructure({ ...question, warnings: [...question.warnings] })
     if (hasNoQuestionText(question.stem)) {
       if (!question.figureAssetIds?.some((id) => available.has(id))) return []
       row.stem = '题目见原图'
