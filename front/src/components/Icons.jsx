@@ -46,3 +46,7 @@ export const IconSettings = (p) => <Icon {...p}><circle cx="8" cy="8" r="2.5" />
 export const IconFolder = (p) => <Icon {...p}><path d="M2.2 4.5a1 1 0 011-1h3l1.3 1.5h5.3a1 1 0 011 1v6.2a1 1 0 01-1 1H3.2a1 1 0 01-1-1z" /></Icon>
 export const IconFolderPlus = (p) => <Icon {...p}><path d="M2.2 4.5a1 1 0 011-1h3l1.3 1.5h5.3a1 1 0 011 1v6.2a1 1 0 01-1 1H3.2a1 1 0 01-1-1z" /><path d="M8 7v3.4M6.3 8.7h3.4" /></Icon>
 export const IconEdit = (p) => <Icon {...p}><path d="M11 3.2l1.8 1.8-6.8 6.8-2.3.5.5-2.3z" /></Icon>
+export const IconCloud = (p) => <Icon {...p}><path d="M4.8 12.2h6.8a2.7 2.7 0 00.4-5.35 4 4 0 00-7.75-1.1A2.9 2.9 0 004.8 12.2z" /></Icon>
+export const IconCpu = (p) => <Icon {...p}><rect x="4.5" y="4.5" width="7" height="7" rx="1" /><path d="M6.5 2.2v2.3M9.5 2.2v2.3M6.5 11.5v2.3M9.5 11.5v2.3M2.2 6.5h2.3M2.2 9.5h2.3M11.5 6.5h2.3M11.5 9.5h2.3" /></Icon>
+export const IconKey = (p) => <Icon {...p}><circle cx="5.5" cy="8.5" r="2.6" /><path d="M7.8 7.2L13.2 4M11.2 5.2l1.2 1.8M9.6 6.1l1 1.5" /></Icon>
+export const IconListChecks = (p) => <Icon {...p}><path d="M2.6 5.2l1.2 1.2 2.2-2.2M2.6 10.6l1.2 1.2 2.2-2.2M8 5.2h5.4M8 10.6h5.4" /></Icon>

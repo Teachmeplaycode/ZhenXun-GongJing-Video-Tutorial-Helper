@@ -1072,3 +1072,315 @@
 .routing-details .study-roles {
   margin-top: var(--sp-10);
 }
+
+/* ---------- unified Image-1 inspired settings aesthetic ---------- */
+.settings-rail {
+  gap: var(--sp-10);
+}
+.settings-rail h1 {
+  margin: 0 0 var(--sp-14);
+  padding-inline: var(--sp-10);
+  font-size: 20px;
+  font-weight: 650;
+}
+.settings-tabs {
+  gap: 4px;
+}
+.settings-tab {
+  min-height: 42px;
+  padding: 9px 12px;
+  border-radius: 12px;
+  gap: 10px;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  transition: background-color 140ms var(--ease-enter), color 140ms var(--ease-enter);
+}
+.settings-tab__label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.settings-tab__dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, currentColor 28%, transparent);
+}
+.settings-tab__dot.is-ok {
+  background: #22c55e;
+}
+.settings-tab__dot.is-bad {
+  background: color-mix(in srgb, currentColor 32%, transparent);
+}
+.settings-tab.is-active {
+  border-color: transparent;
+  background: var(--accent-active);
+  color: var(--text-on-accent);
+  font-weight: 600;
+  box-shadow: 0 4px 14px -8px color-mix(in srgb, var(--accent-active) 55%, transparent);
+}
+.settings-tab.is-active .settings-tab__dot {
+  background: color-mix(in srgb, var(--text-on-accent) 45%, transparent);
+}
+.settings-tab.is-active .settings-tab__dot.is-ok {
+  background: #4ade80;
+}
+.settings-rail__note {
+  margin: var(--sp-8) 0 0;
+  padding-inline: var(--sp-8);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.settings-page__head {
+  align-items: flex-start;
+  padding-block: 26px 16px;
+  border-bottom: 0;
+}
+.settings-page__head h2 {
+  font-size: 22px;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+}
+.settings-page__heading p {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-secondary);
+  line-height: 1.55;
+}
+.settings-close {
+  border: 0;
+  background: transparent;
+  border-radius: 999px;
+  color: var(--text-secondary);
+}
+.settings-close:hover {
+  background: color-mix(in srgb, var(--text-primary) 7%, transparent);
+  color: var(--text-primary);
+}
+
+.settings-body {
+  padding-top: 8px;
+}
+
+/* Clean vertical stacked form fields (Image 1 style) */
+.settings-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.settings-stack-field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.settings-stack-field__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.settings-stack-field__label {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.settings-stack-field__actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.settings-stack-field__hint {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+.settings-stack-input {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 42px;
+  padding: 0 12px;
+  border: 1px solid var(--border-default);
+  border-radius: 10px;
+  background: var(--bg-surface);
+  transition: border-color 140ms var(--ease-enter), box-shadow 140ms var(--ease-enter);
+}
+.settings-stack-input:focus-within {
+  border-color: var(--border-focus);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--text-primary) 8%, transparent);
+}
+.settings-stack-input__icon {
+  flex: none;
+  color: var(--text-secondary);
+}
+.settings-stack-input input {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+  min-height: 40px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 14px;
+  font-family: var(--font-sans);
+  outline: none;
+}
+.settings-stack-input input:disabled {
+  color: var(--text-secondary);
+  cursor: default;
+}
+.settings-stack-input input::placeholder {
+  color: var(--text-secondary);
+  opacity: 0.85;
+}
+.settings-stack-select {
+  width: 100%;
+  min-height: 42px;
+  padding: 0 12px;
+  border: 1px solid var(--border-default);
+  border-radius: 10px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 14px;
+  font-family: var(--font-sans);
+}
+
+/* Provider pill chips (Image 1 style) */
+.settings-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.settings-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 34px;
+  padding: 0 14px;
+  border: 1px solid var(--border-default);
+  border-radius: 999px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 140ms var(--ease-enter), border-color 140ms var(--ease-enter), color 140ms var(--ease-enter);
+}
+.settings-chip:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: var(--bg-surface-alt);
+}
+.settings-chip[aria-pressed='true'] {
+  border-color: color-mix(in srgb, var(--text-primary) 28%, transparent);
+  background: color-mix(in srgb, var(--text-primary) 10%, var(--bg-surface));
+  color: var(--text-primary);
+  font-weight: 600;
+}
+.settings-chip:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+/* Inline ghost actions on model label row */
+.settings-inline-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.settings-inline-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.settings-inline-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
+  color: var(--text-primary);
+}
+.settings-inline-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* Clean collapsible secondary drawers (vision / ASR / search / quiz prefs) */
+.settings-drawer {
+  border: var(--border-hairline);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--bg-surface-alt) 48%, var(--bg-surface));
+}
+.settings-drawer > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  cursor: pointer;
+  list-style: none;
+}
+.settings-drawer > summary::-webkit-details-marker {
+  display: none;
+}
+.settings-drawer > summary::marker {
+  content: '';
+}
+.settings-drawer[open] > summary {
+  border-bottom: var(--border-hairline);
+}
+.settings-drawer__body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  background: var(--bg-surface);
+  border-radius: 0 0 12px 12px;
+}
+
+/* Clean pill footer (Image 1 style) */
+.settings-actions {
+  align-items: center;
+  gap: 10px;
+  padding: 14px var(--settings-gutter);
+}
+.settings-actions__cancel {
+  min-height: 38px;
+  padding: 0 14px;
+  border-radius: 999px;
+  color: var(--text-secondary);
+}
+.settings-actions .btn--dark {
+  min-width: 88px;
+  min-height: 38px;
+  padding: 0 20px;
+  border-radius: 999px;
+}
+
+@media (max-width: 760px) {
+  .settings-rail__note {
+    display: none;
+  }
+  .settings-tab {
+    min-height: 38px;
+    padding: 6px 10px;
+  }
+}

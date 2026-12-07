@@ -2,17 +2,25 @@ import { questionFigureIds } from './services/questions/questionFigureFields'
 import { getStoredStudySet } from './services/db/indexedDb'
 import { onMounted, onUnmounted, shallowRef, watch } from 'vue'
 import { importStudyFile } from './services/importers/fileImporter'
+import { aiRequest } from './services/importers/aiImporter'
 import { attachOcrVisuals } from './services/importers/ocrVisuals'
 import { annotatedAnswerMarker, hasAnnotatedSections, specializedPromptType } from './services/parser/annotatedQuestions'
 import { parseQuestions } from './services/parser/questionParser'
 import type { useReviewStore } from './stores/review'
-import type { ImportedText, ParsedQuestion, StudySet } from './types'
+import type { AiSettings, ImportedText, ParsedQuestion, StudySet } from './types'
 
 const CHANNEL = 'frameseek-study'
 const MATERIAL_LIMIT = 12_000
 const UPLOAD_TEXT_LIMIT = 36_000
 const UPLOAD_TITLE_LIMIT = 180
 const STUDY_VIEWS = ['knowledge', 'practice', 'mistakes', 'memory'] as const
+const HOST_SETTINGS_TAB: Record<string, string> = {
+  api: 'model',
+  ollama: 'env',
+  judge: 'env',
+  usage: 'routing',
+  interface: 'runtime',
+}
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
 const NUMBERED_STEM = /^(?:#{1,6}\s*)?(?:\d+[.．、)]|[（(]\d+[）)]|[①-⑳]|[一二三四五六七八九十]+[、.．])\s*/
 const QUESTION_SECTION = /^(?:#{1,6}\s*)?(?:(?:[一二三四五六七八九十]+|\d+)[、.．)]\s*)?(?:.*(?:练习题|测试题|试题|试卷|题库)|(?:单选|多选|单项选择|多项选择|选择|填空|判断|问答|简答|编程|论述|计算|作图|证明)题|(?:practice|review) questions|quiz|exam)\s*(?:[（(][^）)]*[）)])?\s*[:：]?$/i
@@ -185,6 +193,13 @@ export function useFrameSeekBridge(store: ReviewStore) {
       if (message.theme === 'light' || message.theme === 'dark') document.documentElement.dataset.frameseekTheme = message.theme
       return
     }
+    if (message.type === 'host-settings-updated') {
+      void aiRequest<AiSettings>('/settings').then((settings) => {
+        if (!disposed) store.aiSettings = settings
+      }).catch(() => {})
+      void store.refreshAssistStatus()
+      return
+    }
     if (message.type === 'open-quiz-settings') {
       const { preferences, sourceOptions, models } = message
       if (!Array.isArray(preferences?.sources) || !Array.isArray(preferences.types) || typeof preferences.model !== 'string'
@@ -335,7 +350,15 @@ export function useFrameSeekBridge(store: ReviewStore) {
   })
 
   watch(() => store.settingsOpen, (open) => {
-    if (!open) closeQuizSettings()
+    if (!open) {
+      closeQuizSettings()
+      return
+    }
+    if (embedded && !quizSettings.value) {
+      const target = HOST_SETTINGS_TAB[store.settingsTab] || 'model'
+      store.settingsOpen = false
+      send({ type: 'open-host-settings', tab: target })
+    }
   }, { flush: 'sync' })
 
   onMounted(async () => {

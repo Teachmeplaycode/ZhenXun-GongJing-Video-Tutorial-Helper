@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import Glyph from './Glyph'
-import { IconBook, IconSearch, IconSettings, IconSparkle, IconTheme, IconUser } from './Icons'
+import { IconBook, IconSearch, IconSettings, IconTheme, IconUser } from './Icons'
 import { THEME_LABEL } from '../lib/theme'
 import { animateWindowFrom, captureWindowOrigin } from '../lib/window-motion'
 import '../styles/workspace-rail.css'
@@ -210,15 +210,6 @@ export default function WorkspaceRail({
             onClick={() => onOpenSettings?.('model', triggerRef.current)}
           >
             <IconSettings size={14} /> 设置
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            className="more-menu__item"
-            aria-haspopup="dialog"
-            onClick={() => onOpenSettings?.('quiz', triggerRef.current)}
-          >
-            <IconSparkle size={14} /> 出题设置
           </button>
           {publicDemo ? null : (
             <button

@@ -37,14 +37,38 @@ function ProviderMark({ id }) {
   )
 }
 
-export default function SettingsProvider({ service, title, disabled, onChoose }) {
+export default function SettingsProvider({ service, title, disabled, onChoose, layout = 'chips' }) {
   const details = useRef(null)
   const summary = useRef(null)
   const { id, preset, provider } = service
   const options = [...(preset?.options || [])]
   const ollama = provider?.options?.find((option) => option.value === 'ollama')
-  if (ollama) options.push(ollama)
+  if (ollama && !options.some((option) => option.value === 'ollama')) options.push(ollama)
   const choice = options.find((option) => option.value === id)
+  if (!options.length) return null
+
+  if (layout === 'chips') {
+    return (
+      <div className="settings-stack-field settings-provider-chips" id={`set-${preset?.name || provider?.name}`}>
+        <span className="settings-stack-field__label">服务</span>
+        <div className="settings-chips" role="group" aria-label={`${title}服务商`}>
+          {options.map((option) => (
+            <button
+              type="button"
+              key={option.value}
+              className="settings-chip"
+              disabled={disabled}
+              aria-pressed={option.value === id}
+              onClick={() => { if (option.value !== id) onChoose(option.value) }}
+            >
+              {option.label}
+            </button>
+          ))}
+        </div>
+      </div>
+    )
+  }
+
   const categories = [
     { label: '云端服务', options: options.filter(({ value }) => !LOCAL_PROVIDERS.has(value) && value !== 'custom') },
     { label: '本地服务', options: options.filter(({ value }) => LOCAL_PROVIDERS.has(value)) },
@@ -54,7 +78,6 @@ export default function SettingsProvider({ service, title, disabled, onChoose })
     details.current.open = false
     summary.current.focus()
   }
-  if (!options.length) return null
   return (
     <li className="settings-provider">
       <span className="settings-field__label">服务商</span>

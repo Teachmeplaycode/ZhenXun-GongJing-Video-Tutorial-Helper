@@ -70,7 +70,7 @@ async function inspectDocument(material, modelSource, signal) {
   return result.kind
 }
 
-export default function StudyWorkspace({ view, sessions = [], conversationId, sourceId, theme, publicDemo, onOpenPractice, onStartVideo, quizOpenerRef, onQuizOpenerReady }) {
+export default function StudyWorkspace({ view, sessions = [], conversationId, sourceId, theme, publicDemo, onOpenPractice, onOpenSettings, settingsVersion = 0, onStartVideo, quizOpenerRef, onQuizOpenerReady }) {
   const active = Boolean(LABELS[view])
   const [mounted, setMounted] = useState(active)
   const [ready, setReady] = useState(false)
@@ -104,7 +104,7 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
   const jobs = useRef(new Map())
   const end = useRef(null)
   const followEnd = useRef(true)
-  latest.current = { onOpenPractice }
+  latest.current = { onOpenPractice, onOpenSettings }
 
   const settingsOpen = view === 'practice' && Boolean(settings)
   const showFrame = view === 'knowledge' || view === 'mistakes' || (view === 'practice' && practiceFrameOpen) || settingsOpen
@@ -250,6 +250,9 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
         setPracticeFrameOpen(false)
         latest.current.onOpenPractice?.()
       }
+      if (message.type === 'open-host-settings') {
+        latest.current.onOpenSettings?.(typeof message.tab === 'string' ? message.tab : 'model')
+      }
       if (['material-result', 'import-result', 'open-result', 'revision-result'].includes(message.type)) {
         const complete = pending.current.get(message.requestId)
         if (complete) complete(message.ok ? null : new Error(message.error || '学习工作台处理失败'), message)
@@ -314,6 +317,10 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
     }).catch(() => {})
     return () => controller.abort()
   }, [settingsOpen, modelRefresh])
+
+  useEffect(() => {
+    if (ready && settingsVersion > 0) post({ type: 'host-settings-updated' })
+  }, [ready, settingsVersion, post])
 
   useEffect(() => {
     if (ready && active) {

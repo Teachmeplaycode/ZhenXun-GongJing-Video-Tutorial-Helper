@@ -149,7 +149,7 @@ export default function FeatureRoutingCard({
 
   return (
     <section id="settings-role-routing" className="settings-model" aria-labelledby="settings-routing-title" tabIndex={-1}>
-      <h3 id="settings-routing-title" className="settings-model__title">功能分流</h3>
+      <h3 id="settings-routing-title" className="settings-model__title">视频与全局功能分配</h3>
       <div className="settings-model__card routing-card">
         <div className="routing-presets" role="group" aria-label="快速分流预设">
           <div className="study-presets">
@@ -175,7 +175,7 @@ export default function FeatureRoutingCard({
         <p className="routing-summary">
           {activePresetObj
             ? activePresetObj.desc
-            : '当前为自定义分流：可点上方一键预设快速切换，或在下方展开按模块微调。'}
+            : '当前为自定义分流：可点上方一键预设快速切换，或在下方按模块逐项指定。'}
         </p>
 
         <div className="routing-local-bar">
@@ -207,47 +207,44 @@ export default function FeatureRoutingCard({
           </label>
         </div>
 
-        <details className="settings-advanced routing-details">
-          <summary>按模块微调云端 / 本地分流（高级）</summary>
-          <ul className="study-roles">
-            {ROWS.map((row) => {
-              const eff = effectiveMap[row.field]
-              return (
-                <li key={row.field} className="study-role">
-                  <div className="study-role__info">
-                    <strong>{row.title}</strong>
-                    <span>
-                      {row.desc}
-                      {eff === 'off' ? ' · 当前已关闭视觉' : ''}
-                    </span>
-                  </div>
-                  <div className="study-role-toggle" role="group" aria-label={`${row.title} 模型来源`}>
-                    <button
-                      type="button"
-                      aria-pressed={eff === 'cloud'}
-                      disabled={disabled}
-                      onClick={() => toggleRow(row.field, 'cloud')}
-                    >
-                      云端
-                    </button>
-                    <button
-                      type="button"
-                      aria-pressed={eff === 'local'}
-                      disabled={disabled}
-                      onClick={() => toggleRow(row.field, 'local')}
-                    >
-                      本地
-                    </button>
-                  </div>
-                </li>
-              )
-            })}
-          </ul>
-        </details>
+        <ul className="study-roles">
+          {ROWS.map((row) => {
+            const eff = effectiveMap[row.field]
+            return (
+              <li key={row.field} className="study-role">
+                <div className="study-role__info">
+                  <strong>{row.title}</strong>
+                  <span>
+                    {row.desc}
+                    {eff === 'off' ? ' · 当前已关闭视觉' : ''}
+                  </span>
+                </div>
+                <div className="study-role-toggle" role="group" aria-label={`${row.title} 模型来源`}>
+                  <button
+                    type="button"
+                    aria-pressed={eff === 'cloud'}
+                    disabled={disabled}
+                    onClick={() => toggleRow(row.field, 'cloud')}
+                  >
+                    云端
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={eff === 'local'}
+                    disabled={disabled}
+                    onClick={() => toggleRow(row.field, 'local')}
+                  >
+                    本地
+                  </button>
+                </div>
+              </li>
+            )
+          })}
+        </ul>
 
         {usesCloud && !hasCloudKey ? (
           <p className="routing-warn" role="status">
-            部分功能选择了云端，但尚未填写云端 API Key；可点上方「全走本地（免 Key）」零成本使用，或在「文本模型」中填写云端密钥。
+            部分功能选择了云端，但尚未填写云端 API Key；可点上方「全走本地（免 Key）」零成本使用，或在「云端 API」中填写密钥。
           </p>
         ) : null}
         {usesLocal && ollamaState.checked && !ollamaState.ok ? (

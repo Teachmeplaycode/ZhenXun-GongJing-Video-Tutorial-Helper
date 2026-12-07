@@ -249,3 +249,18 @@ it('preserves active practice slide and station across external knowledge/mistak
   send({ type: 'navigate', view: 'practice' })
   await vi.waitFor(() => expect(store.station).toBe('import'))
 })
+
+it('forwards embedded general settings requests to the unified host settings dialog', async () => {
+  const { sent, store } = await setupBridge()
+  store.openSettings('api')
+  expect(store.settingsOpen).toBe(false)
+  expect(sent).toHaveBeenLastCalledWith({ channel, type: 'open-host-settings', tab: 'model' }, window.location.origin)
+
+  store.openSettings('ollama')
+  expect(store.settingsOpen).toBe(false)
+  expect(sent).toHaveBeenLastCalledWith({ channel, type: 'open-host-settings', tab: 'env' }, window.location.origin)
+
+  store.openSettings('usage')
+  expect(store.settingsOpen).toBe(false)
+  expect(sent).toHaveBeenLastCalledWith({ channel, type: 'open-host-settings', tab: 'routing' }, window.location.origin)
+})

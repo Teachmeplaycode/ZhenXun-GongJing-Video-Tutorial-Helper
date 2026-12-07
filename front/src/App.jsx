@@ -106,8 +106,9 @@ const visibleScreentext = (screentext, enabled = true) =>
   enabled && screentext?.status !== 'disabled' ? screentext ?? null : null
 
 function readSettingsTab() {
-  const match = /^#\/settings(?:\/(model|quiz|env|accounts|runtime))?\/?$/.exec(window.location.hash)
-  return match ? match[1] || 'model' : null
+  const match = /^#\/settings(?:\/(model|routing|quiz|env|accounts|runtime))?\/?$/.exec(window.location.hash)
+  if (!match) return null
+  return match[1] === 'quiz' ? 'routing' : (match[1] || 'model')
 }
 
 function rememberConversation(conversation) {
@@ -212,6 +213,7 @@ export default function App() {
     return () => media.removeEventListener('change', onChange)
   }, [])
   const [settingsTab, setSettingsTab] = useState(readSettingsTab)
+  const [settingsVersion, setSettingsVersion] = useState(0)
   const [settingsFocus, setSettingsFocus] = useState(null)
   const [settingsEntranceOrigin, setSettingsEntranceOrigin] = useState(null)
   const settingsReturnFocus = useRef(null)
@@ -1750,7 +1752,9 @@ export default function App() {
         <StudyWorkspace view={workspaceView} sessions={sessions} conversationId={studyConversation?.conversationId}
           sourceId={studyConversation?.sourceId} theme={theme} publicDemo={publicDemo} onStartVideo={start}
           quizOpenerRef={quizOpenerRef} onQuizOpenerReady={flushPendingQuiz}
-          onOpenPractice={() => navigateWorkspace('practice')} />
+          onOpenPractice={() => navigateWorkspace('practice')}
+          onOpenSettings={(tab, control) => openSettings(tab || 'model', null, control)}
+          settingsVersion={settingsVersion} />
       </Suspense>
     ) : null}
     {settingsTab ? (
@@ -1763,6 +1767,7 @@ export default function App() {
           onClose={closeSettings}
           publicDemo={publicDemo}
           onModelChange={setVisionEnabled}
+          onSettingsSaved={() => setSettingsVersion((v) => v + 1)}
           themeChoice={themeChoice}
           onCycleTheme={cycleTheme}
           onOpenDocs={(origin) => setDocsDialog({ entranceOrigin: origin })}

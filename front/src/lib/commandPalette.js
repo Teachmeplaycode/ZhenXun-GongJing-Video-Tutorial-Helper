@@ -129,11 +129,11 @@ export function buildCommandItems({
     {
       id: 'action:quiz-settings',
       group: 'action',
-      title: '出题设置',
-      subtitle: '配置默认题数、题型偏好与专用模型',
+      title: '用途分配与出题设置',
+      subtitle: '配置云端/本地模型分配、默认题数与题型偏好',
       meta: '',
-      keywords: 'quiz study 出题 题型 练习设置',
-      payload: { type: 'settings', tab: 'quiz' },
+      keywords: 'quiz study routing 出题 题型 用途分配 功能分流 练习设置',
+      payload: { type: 'settings', tab: 'routing' },
     },
     {
       id: 'action:theme',

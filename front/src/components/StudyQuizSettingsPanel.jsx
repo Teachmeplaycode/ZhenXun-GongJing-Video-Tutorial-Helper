@@ -11,15 +11,6 @@ import {
   STUDY_MODEL_CHOICES,
 } from '../lib/studyPrefs'
 
-const RECALL_PRESETS = [
-  { id: 'deepseek', label: 'DeepSeek', provider: 'deepseek', baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash' },
-  { id: 'openai', label: 'OpenAI', provider: 'openai', baseUrl: 'https://api.openai.com/v1' },
-  { id: 'siliconflow', label: '硅基流动', provider: 'openai', baseUrl: 'https://api.siliconflow.cn/v1' },
-  { id: 'moonshot', label: 'Moonshot', provider: 'openai', baseUrl: 'https://api.moonshot.cn/v1' },
-  { id: 'zhipu', label: '智谱', provider: 'openai', baseUrl: 'https://open.bigmodel.cn/api/paas/v4' },
-  { id: 'dashscope', label: '通义千问', provider: 'openai', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1' },
-]
-
 const REASONING_EFFORTS = [
   { value: 'none', label: '关闭' },
   { value: 'low', label: '低' },
@@ -54,9 +45,6 @@ const StudyQuizSettingsPanel = forwardRef(function StudyQuizSettingsPanel({ publ
   const [recallSaved, setRecallSaved] = useState(null)
   const [recallDraft, setRecallDraft] = useState(null)
   const [recallUnavailable, setRecallUnavailable] = useState('')
-  const [apiKeyInput, setApiKeyInput] = useState('')
-  const [testingApi, setTestingApi] = useState(false)
-  const [apiTestResult, setApiTestResult] = useState(null)
 
   const refreshModels = useCallback(async (signal) => {
     try {
@@ -109,29 +97,6 @@ const StudyQuizSettingsPanel = forwardRef(function StudyQuizSettingsPanel({ publ
 
   const updateRecall = (patch) => {
     setRecallDraft((prev) => (prev ? { ...prev, ...patch } : prev))
-    setApiTestResult(null)
-  }
-
-  const testRecallApi = async () => {
-    if (!recallDraft || testingApi) return
-    setTestingApi(true)
-    setApiTestResult(null)
-    try {
-      const data = await fetchJson('/api/study/recall/api/ai/settings/test-api', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          baseUrl: recallDraft.baseUrl || '',
-          model: recallDraft.model || '',
-          ...(apiKeyInput.trim() ? { apiKey: apiKeyInput.trim() } : {}),
-        }),
-      })
-      setApiTestResult(data)
-    } catch (err) {
-      setApiTestResult({ ok: false, error: err?.message || '连接测试失败' })
-    } finally {
-      setTestingApi(false)
-    }
   }
 
   useImperativeHandle(ref, () => ({
@@ -145,35 +110,70 @@ const StudyQuizSettingsPanel = forwardRef(function StudyQuizSettingsPanel({ publ
       const recallDirty = Boolean(
         !publicDemo
         && recallDraft
-        && (apiKeyInput.trim() || JSON.stringify(recallDraft) !== JSON.stringify(recallSaved)),
+        && JSON.stringify(recallDraft) !== JSON.stringify(recallSaved),
       )
       if (recallDirty) {
         const updated = await fetchJson('/api/study/recall/api/ai/settings', {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            ...recallDraft,
-            ...(apiKeyInput.trim() ? { apiKey: apiKeyInput.trim() } : {}),
-          }),
+          body: JSON.stringify(recallDraft),
         })
         setRecallSaved(updated)
         setRecallDraft(updated)
-        setApiKeyInput('')
         notifyStudyModelsUpdated()
         await refreshModels()
       }
     },
-  }), [apiKeyInput, count, model, publicDemo, recallDraft, recallSaved, refreshModels, types])
-
-  const activePresetId = recallDraft
-    ? (RECALL_PRESETS.find((preset) => preset.baseUrl === recallDraft.baseUrl)?.id || 'custom')
-    : 'custom'
+  }), [count, model, publicDemo, recallDraft, recallSaved, refreshModels, types])
 
   return (
     <div className="study-settings">
-      <section className="settings-model" aria-label="默认出题偏好">
-        <h3 className="settings-model__title">默认出题偏好</h3>
-        <div className="settings-model__card">
+      {!publicDemo && recallDraft ? (
+        <section className="settings-model" aria-label="学习工作台用途分配">
+          <h3 className="settings-model__title">学习工作台用途分配</h3>
+          <div className="settings-model__card routing-card">
+            <p className="routing-summary">
+              云端 API 与本地 Ollama 已在左侧页签统一配置；这里可单独指定出题、判题与作答提示使用云端还是本地。
+            </p>
+            <ul className="study-roles">
+              {MODEL_ROLES.map((role) => {
+                const current = recallDraft[role.source] === 'ollama' ? 'ollama' : 'api'
+                return (
+                  <li key={role.source} className="study-role">
+                    <div className="study-role__info">
+                      <strong>{role.label}</strong>
+                      <span>{role.hint}</span>
+                    </div>
+                    <div className="study-role-toggle" role="group" aria-label={`${role.label}模型来源`}>
+                      <button
+                        type="button"
+                        disabled={disabled}
+                        aria-pressed={current === 'api'}
+                        onClick={() => updateRecall({ [role.source]: 'api' })}
+                      >云端 API</button>
+                      <button
+                        type="button"
+                        disabled={disabled}
+                        aria-pressed={current === 'ollama'}
+                        onClick={() => updateRecall({ [role.source]: 'ollama' })}
+                      >本地 Ollama</button>
+                    </div>
+                  </li>
+                )
+              })}
+            </ul>
+          </div>
+        </section>
+      ) : null}
+
+      <details className="settings-drawer">
+        <summary>
+          <span>默认出题偏好</span>
+          <small className="study-summary-tag">
+            每轮 {count} 题 · {types.length ? `已选 ${types.length} 种题型` : '自动选题型'}
+          </small>
+        </summary>
+        <div className="settings-drawer__body">
           <ul className="settings-fields settings-fields--rows">
             <li className="settings-field settings-field--compact">
               <div className="settings-field__head">
@@ -285,110 +285,12 @@ const StudyQuizSettingsPanel = forwardRef(function StudyQuizSettingsPanel({ publ
                 </div>
               </div>
             </li>
-          </ul>
-        </div>
-        {publicDemo ? (
-          <p className="settings-model__note">独立学习模型与用途分配仅在本地运行时开放。</p>
-        ) : recallUnavailable ? (
-          <p className="settings-model__note">{recallUnavailable}</p>
-        ) : null}
-      </section>
 
-      {!publicDemo && recallDraft ? (
-        <>
-          <details className="settings-advanced">
-            <summary>
-              <span>学习专用云端 API</span>
-              <small className="study-summary-tag">
-                {recallDraft.hasApiKey ? `已配置 · ${recallDraft.model || '未填模型'}` : '未配置'}
-              </small>
-            </summary>
-            <div className="study-drawer-body">
-              <div className="study-presets" role="group" aria-label="常用云端服务预设">
-                {RECALL_PRESETS.map((preset) => (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    disabled={disabled}
-                    aria-pressed={activePresetId === preset.id}
-                    onClick={() => updateRecall({
-                      provider: preset.provider,
-                      baseUrl: preset.baseUrl,
-                      ...(preset.model ? { model: preset.model } : {}),
-                    })}
-                  >
-                    {preset.label}
-                  </button>
-                ))}
-              </div>
-              <ul className="settings-fields settings-fields--rows">
+            {!publicDemo && recallDraft && recallDraft.provider === 'deepseek' ? (
+              <>
                 <li className="settings-field settings-field--compact">
                   <div className="settings-field__head">
-                    <label className="settings-field__label" htmlFor="recall-base-url">API 地址</label>
-                  </div>
-                  <div className="settings-field__value">
-                    <input
-                      id="recall-base-url"
-                      type="text"
-                      disabled={disabled}
-                      value={recallDraft.baseUrl || ''}
-                      placeholder="https://api.deepseek.com"
-                      onChange={(e) => updateRecall({ baseUrl: e.target.value })}
-                    />
-                  </div>
-                </li>
-                <li className="settings-field settings-field--compact">
-                  <div className="settings-field__head">
-                    <label className="settings-field__label" htmlFor="recall-api-key">API Key</label>
-                  </div>
-                  <div className="settings-field__value">
-                    <input
-                      id="recall-api-key"
-                      type="password"
-                      disabled={disabled}
-                      value={apiKeyInput}
-                      placeholder={recallDraft.hasApiKey ? `已配置 ${recallDraft.apiKeyPreview || ''}（留空保留）` : '未配置'}
-                      autoComplete="off"
-                      spellCheck={false}
-                      onChange={(e) => { setApiKeyInput(e.target.value); setApiTestResult(null) }}
-                    />
-                  </div>
-                </li>
-                <li className="settings-field settings-field--compact">
-                  <div className="settings-field__head">
-                    <label className="settings-field__label" htmlFor="recall-api-model">默认模型名</label>
-                  </div>
-                  <div className="settings-field__value">
-                    <div className="settings-field__control settings-field__control--action">
-                      <input
-                        id="recall-api-model"
-                        type="text"
-                        disabled={disabled}
-                        value={recallDraft.model || ''}
-                        placeholder="deepseek-flash"
-                        onChange={(e) => updateRecall({ model: e.target.value })}
-                      />
-                      <button
-                        type="button"
-                        className="settings-control-button"
-                        disabled={disabled || testingApi}
-                        onClick={testRecallApi}
-                      >
-                        {testingApi ? '测试中…' : '测试连接'}
-                      </button>
-                    </div>
-                    {apiTestResult ? (
-                      <p className="settings-field__hint" role="status">
-                        {apiTestResult.ok
-                          ? `连接正常${apiTestResult.latencyMs != null ? ` · ${apiTestResult.latencyMs} ms` : ''}`
-                          : (apiTestResult.error || '连接失败')}
-                      </p>
-                    ) : null}
-                  </div>
-                </li>
-                <li className="settings-field settings-field--compact">
-                  <div className="settings-field__head">
-                    <label className="settings-field__label" htmlFor="recall-reasoning-effort">推理强度</label>
+                    <label className="settings-field__label" htmlFor="recall-reasoning-effort">出题推理强度</label>
                   </div>
                   <div className="settings-field__value">
                     <select
@@ -403,107 +305,33 @@ const StudyQuizSettingsPanel = forwardRef(function StudyQuizSettingsPanel({ publ
                     </select>
                   </div>
                 </li>
-                {recallDraft.provider === 'deepseek' ? (
-                  <li className="settings-field settings-field--compact">
-                    <div className="settings-field__head">
-                      <label className="settings-field__label" htmlFor="recall-web-search">联网查证</label>
-                    </div>
-                    <div className="settings-field__value">
-                      <label className="study-pref-check" htmlFor="recall-web-search">
-                        <input
-                          id="recall-web-search"
-                          type="checkbox"
-                          disabled={disabled}
-                          checked={Boolean(recallDraft.webSearch)}
-                          onChange={(e) => updateRecall({ webSearch: e.target.checked })}
-                        />
-                        <span>开启 DeepSeek 联网查证</span>
-                      </label>
-                    </div>
-                  </li>
-                ) : null}
-              </ul>
-            </div>
-          </details>
-
-          <details className="settings-advanced">
-            <summary>
-              <span>学习专用本地 Ollama</span>
-              <small className="study-summary-tag">{recallDraft.ollamaModel || 'qwen3.5:9b'}</small>
-            </summary>
-            <div className="study-drawer-body">
-              <ul className="settings-fields settings-fields--rows">
                 <li className="settings-field settings-field--compact">
                   <div className="settings-field__head">
-                    <label className="settings-field__label" htmlFor="recall-ollama-url">Ollama 地址</label>
+                    <label className="settings-field__label" htmlFor="recall-web-search">知识点联网查证</label>
                   </div>
                   <div className="settings-field__value">
-                    <input
-                      id="recall-ollama-url"
-                      type="text"
-                      disabled={disabled}
-                      value={recallDraft.ollamaUrl || ''}
-                      placeholder="http://127.0.0.1:11434"
-                      onChange={(e) => updateRecall({ ollamaUrl: e.target.value })}
-                    />
+                    <label className="study-pref-check" htmlFor="recall-web-search">
+                      <input
+                        id="recall-web-search"
+                        type="checkbox"
+                        disabled={disabled}
+                        checked={Boolean(recallDraft.webSearch)}
+                        onChange={(e) => updateRecall({ webSearch: e.target.checked })}
+                      />
+                      <span>开启 DeepSeek 联网查证</span>
+                    </label>
                   </div>
                 </li>
-                <li className="settings-field settings-field--compact">
-                  <div className="settings-field__head">
-                    <label className="settings-field__label" htmlFor="recall-ollama-model">默认本地模型</label>
-                  </div>
-                  <div className="settings-field__value">
-                    <input
-                      id="recall-ollama-model"
-                      type="text"
-                      disabled={disabled}
-                      value={recallDraft.ollamaModel || ''}
-                      placeholder="qwen3.5:9b"
-                      onChange={(e) => updateRecall({ ollamaModel: e.target.value })}
-                    />
-                  </div>
-                </li>
-              </ul>
-            </div>
-          </details>
-
-          <details className="settings-advanced">
-            <summary>
-              <span>学习用途分配</span>
-              <small className="study-summary-tag">出题、判题、视觉与背诵模型来源</small>
-            </summary>
-            <div className="study-drawer-body">
-              <ul className="study-roles">
-                {MODEL_ROLES.map((role) => {
-                  const current = recallDraft[role.source] === 'ollama' ? 'ollama' : 'api'
-                  return (
-                    <li key={role.source} className="study-role">
-                      <div className="study-role__info">
-                        <strong>{role.label}</strong>
-                        <span>{role.hint}</span>
-                      </div>
-                      <div className="study-role-toggle" role="group" aria-label={`${role.label}模型来源`}>
-                        <button
-                          type="button"
-                          disabled={disabled}
-                          aria-pressed={current === 'api'}
-                          onClick={() => updateRecall({ [role.source]: 'api' })}
-                        >云端 API</button>
-                        <button
-                          type="button"
-                          disabled={disabled}
-                          aria-pressed={current === 'ollama'}
-                          onClick={() => updateRecall({ [role.source]: 'ollama' })}
-                        >本地 Ollama</button>
-                      </div>
-                    </li>
-                  )
-                })}
-              </ul>
-            </div>
-          </details>
-        </>
-      ) : null}
+              </>
+            ) : null}
+          </ul>
+          {publicDemo ? (
+            <p className="settings-model__note">独立学习模型与用途分配仅在本地运行时开放。</p>
+          ) : recallUnavailable ? (
+            <p className="settings-model__note">{recallUnavailable}</p>
+          ) : null}
+        </div>
+      </details>
     </div>
   )
 })
