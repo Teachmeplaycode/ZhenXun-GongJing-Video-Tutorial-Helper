@@ -223,6 +223,7 @@ export class MockApi {
     this.publicDemo = false // the web demo: /api/health says public, accounts are closed
     this.member = null // { name, questions, imports } once signed in
     this.oauth = [] // sign-in providers the server offers
+    this.routing = null // optional /api/health routing summary for observability tests
     this.frames = 8
     this.cuts = [30, 75] // shot changes the mock reports
     // How cited moments can be looked at again (backend modules/playback); tests set 'original' to get a player.
@@ -352,7 +353,7 @@ export class MockApi {
     const stream = (events) => route.fulfill({ status: 200, contentType: 'text/event-stream', body: sse(events) })
 
     if (path === '/api/health') return json({ ok: true, platforms: this.publicDemo ? ['bilibili', 'local'] : ['bilibili', 'wechat_channels', 'local'], ffmpeg: true, model: 'deepseek-flash', public: this.publicDemo,
-      ...(this.publicDemo ? { user: this.member, oauth: this.oauth } : {}) })
+      ...(this.publicDemo ? { user: this.member, oauth: this.oauth } : (this.routing ? { routing: this.routing } : {})) })
     if (path === '/api/auth/register' || path === '/api/auth/login') {
       this.member = { name: body.name, plan: 'free', label: '免费', questions: { used: 0, limit: 10 }, imports: { used: 0, limit: 3 } }
       return json({ ok: true, user: this.member })
