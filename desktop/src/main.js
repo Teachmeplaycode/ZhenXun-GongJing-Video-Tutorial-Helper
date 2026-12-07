@@ -469,15 +469,17 @@ if (!singleInstance) {
     nativeTheme.on('updated', syncWindowChromeTheme)
     buildMenu()
     createWindow()
-    await bootBackend()
-  })
 
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      createWindow()
-      if (backendUrl && !backendExited) mainWindow.loadURL(backendUrl)
-      else bootBackend()
-    }
+    app.on('activate', () => {
+      if (!app.isReady()) return
+      if (BrowserWindow.getAllWindows().length === 0) {
+        createWindow()
+        if (backendUrl && !backendExited) mainWindow.loadURL(backendUrl)
+        else bootBackend()
+      }
+    })
+
+    await bootBackend()
   })
 
   app.on('before-quit', (event) => {
