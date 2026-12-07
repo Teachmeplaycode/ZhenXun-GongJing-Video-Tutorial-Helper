@@ -24,7 +24,7 @@ from .settings import settings
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 PROJECT_ROOT = BACKEND_DIR.parent
 
-InstallTarget = Literal["study", "playwright", "alcedo", "asr_local", "qwen_asr"]
+InstallTarget = Literal["ffmpeg", "study", "playwright", "alcedo", "asr_local", "qwen_asr"]
 
 
 class InstallRequest(BaseModel):
@@ -64,13 +64,8 @@ def _has_alcedo() -> bool:
     conf = settings()
     if conf.get("ALCEDO_URL", "").strip():
         return True
-    configured = conf.get("ALCEDO_BIN", "").strip()
-    if configured and Path(configured).is_file():
-        return True
-    if shutil.which("alcedo"):
-        return True
-    tools_root = PROJECT_ROOT.parent
-    return any(p.is_file() for p in tools_root.glob("tools/alcedo-*/alcedo-cli-*/bin/alcedo"))
+    from .video_source.alcedo import find_binary
+    return find_binary() is not None
 
 
 def _ffmpeg_hint() -> str:
@@ -81,16 +76,36 @@ def _ffmpeg_hint() -> str:
     return "sudo apt install ffmpeg"
 
 
+def _ffmpeg_install_cmd() -> list[str] | None:
+    if sys.platform == "darwin" and shutil.which("brew"):
+        return [shutil.which("brew") or "brew", "install", "ffmpeg"]
+    if sys.platform == "win32" and shutil.which("winget"):
+        return [
+            shutil.which("winget") or "winget",
+            "install",
+            "-e",
+            "--id",
+            "Gyan.FFmpeg",
+            "--accept-source-agreements",
+            "--accept-package-agreements",
+        ]
+    return None
+
+
 def _spec_for_target(target: InstallTarget) -> tuple[list[str], Path, str]:
     uv_bin = shutil.which("uv") or "uv"
     is_mac_arm = sys.platform == "darwin" and platform.machine() == "arm64"
+    if target == "ffmpeg":
+        cmd = _ffmpeg_install_cmd()
+        if not cmd:
+            raise HTTPException(400, f"当前环境不支持自动安装 FFmpeg，请手动执行：{_ffmpeg_hint()}")
+        return cmd, BACKEND_DIR, "安装 FFmpeg 音视频处理工具"
     if target == "study":
         return [uv_bin, "sync", "--frozen", "--extra", "study"], BACKEND_DIR, "安装学习工作台组件（PyMuPDF / Pillow）"
     if target == "playwright":
         return [sys.executable, "-m", "playwright", "install", "--only-shell", "chromium"], BACKEND_DIR, "安装无头 Chromium（扫码与查证）"
     if target == "alcedo":
-        script = PROJECT_ROOT / "scripts" / "install-alcedo.sh"
-        return ["bash", str(script)], PROJECT_ROOT, "安装多平台视频解析器 alcedo"
+        return [sys.executable, "-m", "modules.alcedo_installer"], BACKEND_DIR, "安装多平台视频解析器 Alcedo（核心兜底组件）"
     if target == "asr_local":
         cmd = [uv_bin, "sync", "--frozen"] if is_mac_arm else [uv_bin, "sync", "--frozen", "--extra", "cloud"]
         return cmd, BACKEND_DIR, "安装本地语音转写与文字识别组件"
@@ -105,9 +120,13 @@ def _default_runner(cmd: list[str], cwd: Path, on_line: Callable[[str], None]) -
     if not Path(exe).is_file() and not shutil.which(exe):
         on_line(f"未找到可执行程序：{exe}")
         return 127
+    env = dict(os.environ)
+    if sys.prefix != sys.base_prefix and not env.get("UV_PROJECT_ENVIRONMENT"):
+        env["UV_PROJECT_ENVIRONMENT"] = sys.prefix
     proc = subprocess.Popen(
         cmd,
         cwd=str(cwd),
+        env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
@@ -134,12 +153,8 @@ class EnvironmentInstaller:
 
     def items(self) -> list[dict]:
         is_mac_arm = sys.platform == "darwin" and platform.machine() == "arm64"
-        alcedo_script_ready = (
-            sys.platform != "win32"
-            and (PROJECT_ROOT / "scripts" / "install-alcedo.sh").is_file()
-            and shutil.which("npm") is not None
-        )
         uv_ready = shutil.which("uv") is not None
+        ffmpeg_auto = _ffmpeg_install_cmd() is not None
 
         asr_ok = _has_module("mlx_whisper") if is_mac_arm else (_has_module("faster_whisper") and _has_module("rapidocr_onnxruntime"))
         qwen_ok = _has_module("mlx_audio") if is_mac_arm else _has_module("qwen_asr")
@@ -151,9 +166,18 @@ class EnvironmentInstaller:
                 "label": "FFmpeg",
                 "purpose": "视频抽帧、切片与音频提取",
                 "installed": shutil.which("ffmpeg") is not None,
-                "installable": False,
+                "installable": ffmpeg_auto,
                 "optional": False,
                 "manualHint": _ffmpeg_hint(),
+            },
+            {
+                "id": "alcedo",
+                "label": "Alcedo 多平台解析器",
+                "purpose": "抖音、YouTube、小红书等 35+ 平台与解析兜底核心组件",
+                "installed": _has_alcedo(),
+                "installable": True,
+                "optional": False,
+                "manualHint": "python -m modules.alcedo_installer",
             },
             {
                 "id": "study",
@@ -181,15 +205,6 @@ class EnvironmentInstaller:
                 "installable": uv_ready,
                 "optional": False,
                 "manualHint": "cd backend && uv sync --frozen" if is_mac_arm else "cd backend && uv sync --frozen --extra cloud",
-            },
-            {
-                "id": "alcedo",
-                "label": "Alcedo 多平台解析器",
-                "purpose": "支持抖音、YouTube、小红书等 35+ 平台链接",
-                "installed": _has_alcedo(),
-                "installable": alcedo_script_ready,
-                "optional": True,
-                "manualHint": "./scripts/install-alcedo.sh",
             },
             {
                 "id": "qwen_asr",

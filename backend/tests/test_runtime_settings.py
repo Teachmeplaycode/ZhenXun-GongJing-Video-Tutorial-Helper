@@ -182,6 +182,7 @@ def test_paraformer_keeps_service_settings_together_for_each_job(layers, tmp_pat
 
 # The deployment owns these settings, including those read lazily by a cached engine.
 PROCESS_ONLY = {
+    "ALCEDO_VERSION": "Optional override for the pinned alcedo release downloaded by modules.alcedo_installer.",
     "APP_VERSION": "Version stamped by the image build.",
     "ARCHIVE_DIR": "Operator-selected archive mount and readiness path.",
     "BIND_PLATFORMS": "Member binding policy.",

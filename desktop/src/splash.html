@@ -161,6 +161,7 @@
     </div>
     <pre id="detail" class="detail"></pre>
     <div id="actions" class="actions">
+      <button id="auto-setup-btn" class="primary" type="button" hidden>一键自动下载配置</button>
       <button id="retry-btn" class="primary" type="button">重试启动</button>
       <button id="pick-python-btn" type="button">选择 Python 环境</button>
       <button id="logs-btn" type="button">打开日志目录</button>
@@ -172,15 +173,26 @@
     const detailEl = document.getElementById('detail')
     const actionsEl = document.getElementById('actions')
 
-    window.frameSeekDesktop?.onStatus(({ message, detail, error }) => {
+    const autoSetupBtn = document.getElementById('auto-setup-btn')
+    const retryBtn = document.getElementById('retry-btn')
+
+    window.frameSeekDesktop?.onStatus(({ message, detail, error, canAutoSetup }) => {
       statusText.textContent = message || '正在启动…'
       statusEl.dataset.error = error ? 'true' : 'false'
       detailEl.textContent = detail || ''
       detailEl.dataset.show = detail ? 'true' : 'false'
       actionsEl.dataset.show = error ? 'true' : 'false'
+      autoSetupBtn.hidden = !canAutoSetup
+      retryBtn.hidden = Boolean(canAutoSetup)
     })
 
-    document.getElementById('retry-btn').addEventListener('click', () => {
+    autoSetupBtn.addEventListener('click', () => {
+      actionsEl.dataset.show = 'false'
+      statusEl.dataset.error = 'false'
+      statusText.textContent = '正在自动下载并配置后端环境…'
+      window.frameSeekDesktop?.autoSetupBackend()
+    })
+    retryBtn.addEventListener('click', () => {
       actionsEl.dataset.show = 'false'
       statusEl.dataset.error = 'false'
       statusText.textContent = '正在重新启动…'

@@ -21,8 +21,11 @@ def test_environment_status_returns_items_and_no_store(monkeypatch):
     assert resp.status_code == 200
     assert resp.headers["cache-control"] == "no-store"
     data = resp.json()
-    ids = {item["id"] for item in data["items"]}
-    assert {"ffmpeg", "study", "playwright", "asr_local", "alcedo", "qwen_asr"} <= ids
+    by_id = {item["id"]: item for item in data["items"]}
+    assert {"ffmpeg", "study", "playwright", "asr_local", "alcedo", "qwen_asr"} <= set(by_id)
+    assert by_id["alcedo"]["optional"] is False
+    assert by_id["alcedo"]["installable"] is True
+    assert by_id["study"]["optional"] is False
 
 
 def test_environment_blocks_remote_origin_and_public_demo(monkeypatch):

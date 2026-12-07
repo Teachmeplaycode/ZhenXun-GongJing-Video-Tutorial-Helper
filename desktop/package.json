@@ -10,10 +10,11 @@
     "dev": "electron .",
     "test": "node --test test/runtime.test.mjs",
     "icons": "node scripts/generate-icons.mjs",
+    "prepare:alcedo": "node scripts/prepare-alcedo.mjs",
     "prepare:web": "npm --prefix ../front run build",
-    "pack": "npm run icons && npm run prepare:web && electron-builder --dir",
-    "dist:mac": "npm run icons && npm run prepare:web && electron-builder --mac dmg zip",
-    "dist:win": "npm run icons && npm run prepare:web && electron-builder --win nsis"
+    "pack": "npm run icons && npm run prepare:alcedo && npm run prepare:web && electron-builder --dir",
+    "dist:mac": "npm run icons && npm run prepare:alcedo && npm run prepare:web && electron-builder --mac dmg zip",
+    "dist:win": "npm run icons && npm run prepare:alcedo && npm run prepare:web && electron-builder --win nsis"
   },
   "devDependencies": {
     "electron": "^35.1.5",
@@ -35,6 +36,14 @@
       {
         "from": "../front/dist",
         "to": "front-dist"
+      },
+      {
+        "from": "build/bin",
+        "to": "bin",
+        "filter": [
+          "alcedo",
+          "alcedo.exe"
+        ]
       },
       {
         "from": "../backend",

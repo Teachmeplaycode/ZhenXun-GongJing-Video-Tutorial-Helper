@@ -15,8 +15,9 @@ import useMobileViewport from './lib/useMobileViewport'
 import ClickSpark from './components/ClickSpark'
 import DockNav from './components/DockNav'
 import ImportPanel, { loadSampling } from './stages/ImportPanel'
-import { createLinkJob, deleteSource, downloadClip, fetchChapters, fetchCuts, fetchSource, getHealth, getLinkJob, getSession, signOut, linkFrameUrl, retryLinkJob, streamLinkJob, uploadImages, uploadVideo } from './api/client'
+import { apiUrl, createLinkJob, deleteSource, downloadClip, fetchChapters, fetchCuts, fetchSource, getHealth, getLinkJob, getSession, signOut, linkFrameUrl, retryLinkJob, streamLinkJob, uploadImages, uploadVideo } from './api/client'
 import useSessionLibrary from './hooks/useSessionLibrary'
+import { missingRequiredItems } from './lib/envCheck'
 import EvidenceBadge from './components/EvidenceBadge'
 import { EvidenceContext } from './lib/evidence'
 import { mockUpload } from './api/mock'
@@ -50,6 +51,7 @@ const UploadMask = lazy(() => import('./stages/UploadMask'))
 const AnalyzeHud = lazy(() => import('./stages/AnalyzeHud'))
 const MobileProcessing = lazy(() => import('./stages/MobileProcessing'))
 const CommandPalette = lazy(() => import('./components/CommandPalette'))
+const EnvironmentSetupDialog = lazy(() => import('./components/EnvironmentSetupDialog'))
 
 // The standalone sample keeps its walkthrough; real imports open the conversation on send.
 const STEPS = [
@@ -187,6 +189,8 @@ export default function App() {
   } = useSessionLibrary()
   const [historyOpen, setHistoryOpen] = useState(false)
   const [paletteOpen, setPaletteOpen] = useState(false)
+  const [envSetupStatus, setEnvSetupStatus] = useState(null)
+  const [envSetupOpen, setEnvSetupOpen] = useState(false)
   const inConversation = stage === 'chat' || stage === 'pictures'
   const chatLobby = stage === 'chat-lobby'
   const desktopLayout = !mobile && (inConversation || chatLobby)
@@ -291,6 +295,21 @@ export default function App() {
       if (health?.public && !seen && !new URLSearchParams(window.location.search).get('login')) setGuideDialog({})
       if (health?.public && new URLSearchParams(window.location.search).get('login') === 'failed') {
         setMemberDialog({ mode: 'login', reason: '第三方登录没有成功，请再试一次或用用户名登录。' })
+      }
+      if (!health?.public) {
+        let dismissed = false
+        try { dismissed = sessionStorage.getItem('frameseek.envSetupDismissed') === '1' } catch { /* show */ }
+        if (!dismissed) {
+          fetch(apiUrl('/api/environment/status'), { cache: 'no-store' })
+            .then((resp) => (resp.ok ? resp.json() : null))
+            .then((data) => {
+              if (data && missingRequiredItems(data.items).length > 0) {
+                setEnvSetupStatus(data)
+                setEnvSetupOpen(true)
+              }
+            })
+            .catch(() => {})
+        }
       }
     }).catch(() => {})
   }, [])
@@ -1738,6 +1757,20 @@ export default function App() {
           publicDemo={publicDemo}
           hideHome={desktopApp}
           onSelect={handlePaletteSelect}
+        />
+      </Suspense>
+    ) : null}
+    {envSetupOpen && envSetupStatus ? (
+      <Suspense fallback={null}>
+        <EnvironmentSetupDialog
+          open={envSetupOpen}
+          initialStatus={envSetupStatus}
+          onStatusUpdate={setEnvSetupStatus}
+          onOpenSettings={() => openSettings('environment')}
+          onClose={() => {
+            setEnvSetupOpen(false)
+            try { sessionStorage.setItem('frameseek.envSetupDismissed', '1') } catch { /* ignore */ }
+          }}
         />
       </Suspense>
     ) : null}

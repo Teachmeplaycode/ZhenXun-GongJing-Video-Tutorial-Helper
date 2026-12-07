@@ -77,6 +77,11 @@ function resolvePaths({
 
   const managedVenvDir = path.join(userDataDir || path.join(os.homedir(), '.frameseek'), 'backend-venv')
   const logsDir = path.join(userDataDir || path.join(os.homedir(), '.frameseek'), 'logs')
+  const alcedoName = isWindows() ? 'alcedo.exe' : 'alcedo'
+  const alcedoBin = env.ALCEDO_BIN
+    || (isPackaged
+      ? path.join(resourcesPath, 'bin', alcedoName)
+      : path.join(repoRoot, 'desktop', 'build', 'bin', alcedoName))
 
   return {
     frontDistDir,
@@ -85,6 +90,7 @@ function resolvePaths({
     configDir,
     managedVenvDir,
     logsDir,
+    alcedoBin,
   }
 }
 
@@ -114,8 +120,15 @@ function resolvePythonCandidate({
   }
 }
 
-function buildBackendEnv({ paths, port, baseEnv = process.env, platform = process.platform, homeDir = os.homedir() }) {
-  return {
+function buildBackendEnv({
+  paths,
+  port,
+  baseEnv = process.env,
+  platform = process.platform,
+  homeDir = os.homedir(),
+  existsSync = fs.existsSync,
+}) {
+  const env = {
     ...baseEnv,
     PATH: buildRuntimePath(baseEnv.PATH || '', platform, homeDir),
     PYTHONUNBUFFERED: '1',
@@ -125,6 +138,10 @@ function buildBackendEnv({ paths, port, baseEnv = process.env, platform = proces
     FRAMESEEK_DESKTOP: '1',
     FRAMESEEK_PORT: String(port),
   }
+  if (!env.ALCEDO_BIN && paths.alcedoBin && existsSync(paths.alcedoBin)) {
+    env.ALCEDO_BIN = paths.alcedoBin
+  }
+  return env
 }
 
 function findFreePort(host = '127.0.0.1') {

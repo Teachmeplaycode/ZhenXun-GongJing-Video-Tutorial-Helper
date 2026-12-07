@@ -72,8 +72,16 @@ def find_binary() -> str | None:
     on_path = shutil.which("alcedo")
     if on_path:
         return on_path
-    found = sorted(TOOLS.glob("alcedo-*/alcedo-cli-*/bin/alcedo"))
-    return str(found[-1]) if found else None
+    roots: list[Path] = []
+    if data_dir := os.environ.get("GONGJING_DATA_DIR", "").strip():
+        roots.append(Path(data_dir).expanduser() / "tools")
+    roots.append(TOOLS)
+    for root in roots:
+        for pattern in ("alcedo-*/alcedo-cli-*/bin/alcedo", "alcedo-*/alcedo-cli-*/bin/alcedo.exe"):
+            found = sorted(p for p in root.glob(pattern) if p.is_file())
+            if found:
+                return str(found[-1])
+    return None
 
 
 @functools.lru_cache(maxsize=1)

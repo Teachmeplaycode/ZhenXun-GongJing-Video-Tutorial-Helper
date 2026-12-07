@@ -75,15 +75,17 @@ test('buildRuntimePath prepends Homebrew and user bins without duplicates and bu
   assert.equal(foundUv, '/opt/homebrew/bin/uv')
 
   const env = buildBackendEnv({
-    paths: { dataDir: '/d', configDir: '/c', frontDistDir: '/f' },
+    paths: { dataDir: '/d', configDir: '/c', frontDistDir: '/f', alcedoBin: '/app/bin/alcedo' },
     port: 18123,
     baseEnv: { PATH: '/usr/bin' },
     platform: 'darwin',
     homeDir: '/Users/alice',
+    existsSync: (p) => p === '/app/bin/alcedo',
   })
   assert.equal(env.GONGJING_DATA_DIR, '/d')
   assert.equal(env.GONGJING_CONFIG_DIR, '/c')
   assert.equal(env.FRAMESEEK_FRONT_DIST, '/f')
+  assert.equal(env.ALCEDO_BIN, '/app/bin/alcedo')
   assert.equal(env.FRAMESEEK_DESKTOP, '1')
   assert.equal(env.FRAMESEEK_PORT, '18123')
 })

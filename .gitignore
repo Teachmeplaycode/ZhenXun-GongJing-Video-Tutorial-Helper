@@ -26,6 +26,7 @@ front/playwright-report/
 desktop/node_modules/
 desktop/dist/
 desktop/out/
+desktop/build/bin/
 
 # Downloaded papers: large, and not all licenses allow redistribution; essay/README_先看我.md links each one
 essay/*.pdf

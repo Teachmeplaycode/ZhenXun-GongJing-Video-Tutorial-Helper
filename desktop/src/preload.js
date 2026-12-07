@@ -23,6 +23,7 @@ contextBridge.exposeInMainWorld('frameSeekDesktop', {
     return () => ipcRenderer.removeListener('desktop:status', listener)
   },
   retryBoot: () => ipcRenderer.invoke('desktop:retry-boot'),
+  autoSetupBackend: () => ipcRenderer.invoke('desktop:auto-setup-backend'),
   pickPython: () => ipcRenderer.invoke('desktop:pick-python'),
   openDataDir: () => ipcRenderer.invoke('desktop:open-data-dir'),
   openLogsDir: () => ipcRenderer.invoke('desktop:open-logs-dir'),

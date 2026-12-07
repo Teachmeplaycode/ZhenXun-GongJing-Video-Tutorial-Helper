@@ -106,6 +106,49 @@ function stopBackend() {
   })
 }
 
+function runInstallUv() {
+  return new Promise((resolve, reject) => {
+    const isWin = process.platform === 'win32'
+    const env = {
+      ...process.env,
+      PATH: buildRuntimePath(process.env.PATH || ''),
+    }
+    sendStatus({
+      message: '正在自动下载并安装 uv 运行时管理器…',
+      detail: isWin ? '使用官方 Astral PowerShell 安装脚本' : '使用官方 Astral 安装脚本（~/.local/bin/uv）',
+      error: false,
+    })
+    const cmd = isWin ? 'powershell' : 'sh'
+    const args = isWin
+      ? ['-ExecutionPolicy', 'ByPass', '-NoProfile', '-Command', 'irm https://astral.sh/uv/install.ps1 | iex']
+      : ['-c', 'curl -LsSf https://astral.sh/uv/install.sh | sh']
+    const child = spawn(cmd, args, { env, stdio: ['ignore', 'pipe', 'pipe'] })
+    const tail = []
+    const onData = (chunk) => {
+      const text = chunk.toString('utf8')
+      appendLog(text)
+      for (const line of text.split(/\r?\n/)) {
+        const clean = line.trim()
+        if (!clean) continue
+        tail.push(clean)
+        if (tail.length > 8) tail.shift()
+      }
+      sendStatus({
+        message: '正在自动下载并安装 uv 运行时管理器…',
+        detail: tail.join('\n'),
+        error: false,
+      })
+    }
+    child.stdout.on('data', onData)
+    child.stderr.on('data', onData)
+    child.on('error', (err) => reject(err))
+    child.on('exit', (code) => {
+      if (code === 0) resolve()
+      else reject(new Error(`自动安装 uv 失败（退出码 ${code}）。\n${tail.join('\n')}`))
+    })
+  })
+}
+
 function runBootstrapVenv(uvBin, paths) {
   return new Promise((resolve, reject) => {
     const env = {
@@ -114,11 +157,11 @@ function runBootstrapVenv(uvBin, paths) {
       UV_PROJECT_ENVIRONMENT: paths.managedVenvDir,
     }
     sendStatus({
-      message: '首次启动：正在使用 uv 准备本地 Python 后端环境（仅需一次）…',
+      message: '首次启动：正在使用 uv 准备本地 Python 后端与学习组件（仅需一次）…',
       detail: `环境目录：${paths.managedVenvDir}`,
       error: false,
     })
-    const args = ['sync', '--project', paths.backendDir, '--frozen', '--no-dev']
+    const args = ['sync', '--project', paths.backendDir, '--frozen', '--no-dev', '--extra', 'study']
     const child = spawn(uvBin, args, { cwd: paths.backendDir, env, stdio: ['ignore', 'pipe', 'pipe'] })
     const tail = []
     const onData = (chunk) => {
@@ -146,7 +189,7 @@ function runBootstrapVenv(uvBin, paths) {
   })
 }
 
-async function bootBackend() {
+async function bootBackend({ allowAutoInstallUv = false } = {}) {
   if (booting) return
   booting = true
   try {
@@ -176,13 +219,22 @@ async function bootBackend() {
     let { python, needsBootstrap } = resolvePythonCandidate({ paths, savedConfig: saved })
     if (needsBootstrap) {
       const runtimePath = buildRuntimePath(process.env.PATH || '')
-      const uvBin = findExecutable('uv', runtimePath)
+      let uvBin = findExecutable('uv', runtimePath)
+      if (!uvBin && !allowAutoInstallUv) {
+        sendStatus({
+          message: '检测到本地后端环境尚未初始化',
+          detail: '需要下载 uv 与 Python 后端运行环境（含学习工作台组件），点击下方「一键自动下载配置」即可全自动完成。',
+          error: true,
+          canAutoSetup: true,
+        })
+        return
+      }
       if (!uvBin) {
-        throw new Error(
-          '未检测到本地 Python 后端虚拟环境，也未找到 uv。\n'
-          + '你可以点击下方「选择 Python 环境」指向已有 backend/.venv 里的 python，\n'
-          + '或安装 uv（macOS: brew install uv / Windows: pip install uv）后点击重试。',
-        )
+        await runInstallUv()
+        uvBin = findExecutable('uv', buildRuntimePath(process.env.PATH || ''))
+        if (!uvBin) {
+          throw new Error('uv 安装完成但未在 PATH 中找到，请重启应用或手动选择 Python 环境。')
+        }
       }
       await runBootstrapVenv(uvBin, paths)
       python = venvPythonPath(paths.managedVenvDir)
@@ -432,7 +484,11 @@ function createWindow() {
 }
 
 ipcMain.handle('desktop:retry-boot', async () => {
-  await bootBackend()
+  await bootBackend({ allowAutoInstallUv: true })
+})
+
+ipcMain.handle('desktop:auto-setup-backend', async () => {
+  await bootBackend({ allowAutoInstallUv: true })
 })
 
 ipcMain.handle('desktop:pick-python', async () => {
