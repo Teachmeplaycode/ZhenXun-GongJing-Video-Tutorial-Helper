@@ -62,6 +62,7 @@ export function SessionItem({
     <li
       className={`session-item ${compact ? 'session-item--compact' : ''}`}
       data-current={current || undefined}
+      data-menu-open={moveOpen || undefined}
       draggable={draggable || undefined}
       data-dragging={dragging || undefined}
       onDragStart={onDragStart}
@@ -153,7 +154,7 @@ export function useStaggeredDrawer(rootRef, open) {
       first.current = false
       gsap.set(panel, { xPercent: open ? 0 : 105, autoAlpha: open ? 1 : 0 })
       gsap.set(layers, { xPercent: open ? 0 : 105, autoAlpha: 0 })
-      gsap.set(rows, { x: 0, autoAlpha: 1 })
+      gsap.set(rows, { clearProps: 'transform', autoAlpha: 1 })
       return undefined
     }
     const tl = gsap.timeline({ defaults: { ease: 'power3.inOut' } })
@@ -162,7 +163,7 @@ export function useStaggeredDrawer(rootRef, open) {
       gsap.set(rows, { x: 24, autoAlpha: 0 })
       tl.to(layers, { xPercent: 0, duration: 0.46, stagger: 0.075, ease: 'power4.out' }, 0)
         .to(panel, { xPercent: 0, autoAlpha: 1, duration: 0.56, ease: 'power4.out' }, 0.14)
-        .to(rows, { x: 0, autoAlpha: 1, duration: 0.34, stagger: 0.045, ease: 'power2.out' }, 0.24)
+        .to(rows, { x: 0, autoAlpha: 1, duration: 0.34, stagger: 0.045, ease: 'power2.out', clearProps: 'transform' }, 0.24)
         .set(layers, { autoAlpha: 0 }, 0.72)
     } else {
       gsap.set(layers, { xPercent: 0, autoAlpha: 1 })

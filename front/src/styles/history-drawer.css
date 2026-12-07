@@ -185,6 +185,14 @@
   font-variant-numeric: tabular-nums;
 }
 
+.session-item[data-menu-open] {
+  position: relative;
+  z-index: 50;
+}
+.history__folder-group:has(.session-item[data-menu-open]) {
+  position: relative;
+  z-index: 50;
+}
 .session-item__move-wrap {
   position: relative;
   flex: none;
