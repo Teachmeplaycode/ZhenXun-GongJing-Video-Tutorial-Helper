@@ -3,8 +3,8 @@
   --workspace-rail-bottom: 0px;
   --workspace-rail-surface: var(--bg-canvas);
   --workspace-rail-muted: var(--text-secondary);
-  --workspace-rail-active: #191919;
-  --workspace-rail-on-active: #fff;
+  --workspace-rail-active: var(--accent-active);
+  --workspace-rail-on-active: var(--text-on-accent);
   min-width: 0;
   height: 100%;
   padding-inline-start: var(--workspace-rail-width);

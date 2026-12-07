@@ -99,6 +99,15 @@ export default function StudyConversationTurn({ turn, busy, progress, onOpenBank
                   </button>
                 </div>
                 {result?.picturedCount > 0 ? <small>{result.picturedCount} 道含题图</small> : null}
+                {result?.verificationSummary ? (
+                  <small className="study-chat__verify-summary">
+                    {[
+                      result.verificationSummary.verified > 0 ? `已验证 ${result.verificationSummary.verified}` : '',
+                      result.verificationSummary.autoFixed > 0 ? `已自动修正 ${result.verificationSummary.autoFixed}` : '',
+                      result.verificationSummary.needsReview > 0 ? `待复核 ${result.verificationSummary.needsReview}` : '',
+                    ].filter(Boolean).join(' · ')}
+                  </small>
+                ) : null}
                 {result?.warnings?.length ? <small>{result.warnings.join(' ')}</small> : null}
               </div>
             ) : null}

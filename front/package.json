@@ -12,7 +12,7 @@
     "prebuild": "node scripts/prepare-ocr-assets.mjs && npm run prepare:study",
     "prepare:study": "node scripts/prepare-study.mjs",
     "test:ocr": "node --test test/clientOcr.test.mjs",
-    "test:notes": "node --test test/conversationTurns.test.mjs test/noteRevisionLayout.test.mjs test/math.test.mjs test/activeSteps.test.mjs test/sessionFolders.test.mjs test/studyPrefs.test.mjs test/studyVideo.test.mjs test/commandPalette.test.mjs test/envCheck.test.mjs",
+    "test:notes": "node --test test/conversationTurns.test.mjs test/noteRevisionLayout.test.mjs test/math.test.mjs test/activeSteps.test.mjs test/sessionFolders.test.mjs test/studyPrefs.test.mjs test/studyVideo.test.mjs test/commandPalette.test.mjs test/envCheck.test.mjs test/workspaceNavigation.test.mjs",
     "test:unit": "node --test \"test/*.test.mjs\"",
     "test:study": "npm --prefix study run test"
   },
@@ -24,6 +24,7 @@
     "@techstark/opencv-js": "4.9.0-release.3",
     "gsap": "^3.12.5",
     "katex": "0.16.22",
+    "lucide-react": "^0.577.0",
     "onnxruntime-web": "1.20.1",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",

@@ -74,6 +74,8 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
   const active = Boolean(LABELS[view])
   const [mounted, setMounted] = useState(active)
   const [ready, setReady] = useState(false)
+  const [frameKey, setFrameKey] = useState(0)
+  const [frameTimedOut, setFrameTimedOut] = useState(false)
   const [material, setMaterial] = useState(null)
   const [draft, setDraft] = useState('')
   const [file, setFile] = useState(null)
@@ -92,7 +94,9 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
   const [error, setError] = useState('')
   const [practiceFrameOpen, setPracticeFrameOpen] = useState(false)
   const [unsaved, setUnsaved] = useState(null)
+  const [pendingPracticeRequest, setPendingPracticeRequest] = useState(null)
   const frameHost = useRef(null)
+  const submitLatest = useRef(null)
   const iframe = useRef(null)
   const upload = useRef(null)
   const input = useRef(null)
@@ -212,6 +216,15 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
   }, [active, publicDemo])
 
   useEffect(() => {
+    if (!mounted || publicDemo || !showFrame || ready) {
+      setFrameTimedOut(false)
+      return undefined
+    }
+    const timer = setTimeout(() => setFrameTimedOut(true), 15_000)
+    return () => clearTimeout(timer)
+  }, [mounted, publicDemo, showFrame, ready, frameKey])
+
+  useEffect(() => {
     const receive = (event) => {
       if (event.origin !== window.location.origin || event.source !== iframe.current?.contentWindow) return
       const message = event.data
@@ -249,6 +262,27 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
       if (message.type === 'open-practice') {
         setPracticeFrameOpen(false)
         latest.current.onOpenPractice?.()
+      }
+      if (message.type === 'request-practice' && typeof message.instruction === 'string' && message.instruction.trim()) {
+        const nextInstruction = message.instruction.trim().slice(0, 3000)
+        const targetSetId = typeof message.setId === 'string' ? message.setId.trim() : ''
+        const targetCount = Number.isInteger(message.questionCount) && message.questionCount >= 1 && message.questionCount <= 30
+          ? String(message.questionCount)
+          : ''
+        setPracticeFrameOpen(false)
+        latest.current.onOpenPractice?.()
+        if (targetSetId) {
+          setContext((prev) => prev.bankId === targetSetId ? prev : { ...EMPTY_CONTEXT, bankId: targetSetId })
+        }
+        if (targetCount) {
+          setCount(targetCount)
+        }
+        setDraft(nextInstruction)
+        if (message.autoSubmit) {
+          setPendingPracticeRequest({ instruction: nextInstruction, setId: targetSetId, count: targetCount })
+        } else {
+          requestAnimationFrame(() => input.current?.focus({ preventScroll: true }))
+        }
       }
       if (message.type === 'open-host-settings') {
         latest.current.onOpenSettings?.(typeof message.tab === 'string' ? message.tab : 'model')
@@ -365,6 +399,7 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
       imported,
       revised: Boolean(revision.previousSetId),
       warnings: quiz.importWarnings || [],
+      verificationSummary: quiz.verificationSummary || null,
     }
     setTurns((items) => items.map((turn) => turn.id === turnId
       ? { ...turn, result, summary: quiz.revisionSummary, error: null, stopped: false }
@@ -507,6 +542,7 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
         ...(next.material?.text ? { material: next.material } : {}),
         ...(useWeb ? { topic: next.topic, web: true } : {}),
         instruction: instruction.slice(0, 3000),
+        verify: true,
         ...(previousBank ? { previous_bank: previousBank, history: inherited.history } : {}),
       }, onStep, signal, onObservation)
       if (!imported) setCount(String(quiz.questions.length))
@@ -523,6 +559,20 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
       await storeQuiz(quiz, turnId, imported, source, signal, revision)
     }, turnId)
   }
+  submitLatest.current = submit
+
+  useEffect(() => {
+    if (!pendingPracticeRequest) return
+    if (draft.trim() !== pendingPracticeRequest.instruction) return
+    if (pendingPracticeRequest.setId && context.bankId !== pendingPracticeRequest.setId) return
+    if (pendingPracticeRequest.count && count !== pendingPracticeRequest.count) return
+    setPendingPracticeRequest(null)
+    if (!busy && ready && !unsaved) {
+      submitLatest.current?.({ preventDefault() {}, nativeEvent: {} })
+    } else {
+      requestAnimationFrame(() => input.current?.focus({ preventScroll: true }))
+    }
+  }, [pendingPracticeRequest, draft, context.bankId, count, busy, ready, unsaved])
 
   const openPracticeView = (type, data, status) => {
     void execute(async (signal) => {
@@ -572,8 +622,32 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
               <IconArrowLeft size={20} /> 返回练习对话
             </button>
           ) : null}
-          {(!ready || (settingsOpen && !settingsReady)) && showFrame ? <p className="study-workspace__loading" role="status">正在打开学习工作台…</p> : null}
-          <iframe ref={iframe} title="学习工作台" src={STUDY_FRAME} data-opening={settingsOpen && !settingsReady || undefined} />
+          {(!ready || (settingsOpen && !settingsReady)) && showFrame ? (
+            <div className="study-workspace__loading" role="status">
+              {frameTimedOut ? (
+                <>
+                  <span>学习工作台加载超时，请重试。</span>
+                  <button
+                    type="button"
+                    className="btn btn--ghost study-workspace__retry"
+                    onClick={() => {
+                      setReady(false)
+                      setFrameTimedOut(false)
+                      setFrameKey((k) => k + 1)
+                    }}
+                  >
+                    重新加载
+                  </button>
+                </>
+              ) : (
+                <>
+                  <span className="study-workspace__spinner" aria-hidden="true" />
+                  <span>正在打开学习工作台…</span>
+                </>
+              )}
+            </div>
+          ) : null}
+          <iframe key={frameKey} ref={iframe} title="学习工作台" src={STUDY_FRAME} data-opening={settingsOpen && !settingsReady || undefined} />
         </dialog>
       ) : null}
       {active && view === 'practice' && !practiceFrameOpen && !publicDemo ? (

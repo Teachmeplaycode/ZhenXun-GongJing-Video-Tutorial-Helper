@@ -27,4 +27,5 @@ contextBridge.exposeInMainWorld('frameSeekDesktop', {
   pickPython: () => ipcRenderer.invoke('desktop:pick-python'),
   openDataDir: () => ipcRenderer.invoke('desktop:open-data-dir'),
   openLogsDir: () => ipcRenderer.invoke('desktop:open-logs-dir'),
+  setTheme: (choice) => ipcRenderer.invoke('desktop:set-theme', choice),
 })

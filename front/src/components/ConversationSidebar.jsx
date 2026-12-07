@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
-import { IconCheck, IconChevron, IconClose, IconEdit, IconFolder, IconFolderPlus, IconPlus } from './Icons'
+import { IconCheck, IconChevron, IconClose, IconEdit, IconFolder, IconFolderPlus, IconPlus, IconSearch } from './Icons'
 import { SessionItem } from './SessionList'
 import SnakeMark from './SnakeMark'
 import Wordmark from './Wordmark'
@@ -28,6 +28,7 @@ export default function ConversationSidebar({
 }) {
   const [overlay, setOverlay] = useState(false)
   const [collapsed, setCollapsed] = useState(() => readCollapsedFolders())
+  const [filter, setFilter] = useState('')
   const [creating, setCreating] = useState(false)
   const [newName, setNewName] = useState('')
   const [renamingId, setRenamingId] = useState('')
@@ -70,9 +71,17 @@ export default function ConversationSidebar({
     ? ''
     : currentTitle?.trim() || (currentId ? '当前会话' : '')
 
+  const normalizedFilter = filter.trim().toLowerCase()
+  const visibleSessions = useMemo(
+    () => (normalizedFilter
+      ? sessions.filter((s) => `${s.title || ''} ${s.video_id || ''} ${s.last_question || ''}`.toLowerCase().includes(normalizedFilter))
+      : sessions),
+    [sessions, normalizedFilter],
+  )
+
   const { folderGroups, uncategorized } = useMemo(
-    () => groupSessionsByFolder(sessions, folders),
-    [sessions, folders],
+    () => groupSessionsByFolder(visibleSessions, folders),
+    [visibleSessions, folders],
   )
 
   const draggingSession = useMemo(
@@ -201,6 +210,8 @@ export default function ConversationSidebar({
       dragging={draggingId === session.id}
       onDragStart={startDrag(session)}
       onDragEnd={endDrag}
+      folders={folders}
+      onMoveSession={onMoveSession}
       current={session.id === currentId}
       onOpen={onOpen}
       onDelete={onDelete}
@@ -223,6 +234,24 @@ export default function ConversationSidebar({
           <IconPlus />
           新会话
         </button>
+
+        {sessions.length > 0 ? (
+          <div className="desktop-sidebar__filter">
+            <IconSearch size={13} className="desktop-sidebar__filter-icon" />
+            <input
+              type="search"
+              value={filter}
+              placeholder="筛选会话… (⌘K)"
+              aria-label="筛选历史会话"
+              onChange={(e) => setFilter(e.target.value)}
+            />
+            {filter ? (
+              <button type="button" className="desktop-sidebar__folder-btn" aria-label="清空筛选" onClick={() => setFilter('')}>
+                <IconClose size={11} />
+              </button>
+            ) : null}
+          </div>
+        ) : null}
 
         <section className="desktop-sidebar__recent" aria-labelledby="desktop-recent-conversations">
           <h2 id="desktop-recent-conversations" className="desktop-sidebar__title">

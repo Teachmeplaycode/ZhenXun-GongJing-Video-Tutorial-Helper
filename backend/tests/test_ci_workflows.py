@@ -50,6 +50,7 @@ def test_ci_workflow_gates_and_test_coverage():
     jobs = _job_blocks(ci)
 
     assert "changes" in jobs
+    assert "scripts/" in jobs["changes"].split("check backend ", 1)[1].splitlines()[0]
     assert "--extra cloud --extra study" in jobs["backend"]
     assert "pytest -q -ra" in jobs["backend"]
 
@@ -74,6 +75,7 @@ def test_desktop_release_workflow_permissions_and_tag_guards():
     assert "publish-release" in jobs
     assert re.search(r"^\s{4}permissions:\s*\n\s+contents:\s*write\b", jobs["publish-release"], flags=re.M)
     assert "|| true" not in jobs["publish-release"]
+    assert "GH_REPO: ${{ github.repository }}" in jobs["publish-release"]
     assert "gh release upload" in jobs["publish-release"]
     assert "desktop/package.json" in jobs["build-desktop"]
     assert "prepare-study.mjs --install-only" in jobs["build-desktop"]

@@ -1,4 +1,4 @@
-import React, { useId, useRef } from 'react'
+import React, { useId, useRef, useState } from 'react'
 import { IconChevron } from './Icons'
 import { fmtTime } from '../lib/format'
 import '../styles/timeline-tray.css'
@@ -10,6 +10,7 @@ export default function TimelineTray({ open, onOpenChange, onSeek, time = 0, pro
   const panelId = useId()
   const press = useRef(null)
   const suppressClick = useRef(false)
+  const [hoverPos, setHoverPos] = useState(null)
   const label = open ? '收起时间轴' : '展开时间轴'
   const span = duration || frames.at(-1)?.time || 0
   const position = Math.min(span, Math.max(0, time))
@@ -51,13 +52,34 @@ export default function TimelineTray({ open, onOpenChange, onSeek, time = 0, pro
     onOpenChange(event.key === 'ArrowUp')
   }
 
+  const onScrubMove = (event) => {
+    if (!span || !frames.length) return
+    const rect = event.currentTarget.getBoundingClientRect()
+    if (!rect.width) return
+    const ratio = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width))
+    setHoverPos({ pct: ratio * 100, time: ratio * span })
+  }
+
   return (
     <div className="timeline-tray" data-open={open || undefined} data-processing={processing || undefined} data-busy={busy || undefined}>
       <div id={panelId} className="timeline-tray__panel" hidden={!open}>{children}</div>
       <div className="composer__chrome timeline-tray__bar">
-        <div className="timeline-tray__strip" onClick={() => onOpenChange(!open)}>
-          <span className="timeline-tray__label">时间轴</span>
-          <span className="timeline-tray__progress" style={{ '--timeline-position': `${fill}%` }} title={status}>
+        <div className="timeline-tray__strip">
+          <button type="button" className="timeline-tray__toggle-zone" onClick={() => onOpenChange(!open)} aria-expanded={open} aria-controls={panelId}>
+            <span className="timeline-tray__label">时间轴</span>
+          </button>
+          <span
+            className="timeline-tray__progress"
+            style={{ '--timeline-position': `${fill}%` }}
+            title={status}
+            onPointerMove={onScrubMove}
+            onPointerLeave={() => setHoverPos(null)}
+          >
+            {hoverPos ? (
+              <span className="timeline-tray__tooltip" style={{ left: `${hoverPos.pct}%` }} aria-hidden="true">
+                {fmtTime(hoverPos.time)}
+              </span>
+            ) : null}
             <span className="timeline-tray__progress-track" aria-hidden="true">
               <span className="timeline-tray__progress-fill" />
             </span>
@@ -70,7 +92,9 @@ export default function TimelineTray({ open, onOpenChange, onSeek, time = 0, pro
                 if (!open) onSeek(event.currentTarget.valueAsNumber)
               }} />
           </span>
-          <span className="timeline-tray__meta">{meta}</span>
+          <button type="button" className="timeline-tray__toggle-zone timeline-tray__meta" onClick={() => onOpenChange(!open)} aria-expanded={open} aria-controls={panelId}>
+            {meta}
+          </button>
         </div>
         <button type="button" className="timeline-tray__handle" aria-controls={panelId}
           aria-expanded={open} aria-label={label} title={label}

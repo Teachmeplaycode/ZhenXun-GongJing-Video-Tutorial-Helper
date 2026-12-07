@@ -19,7 +19,7 @@ from modules.agent.tools import web_enabled
 from modules.frames import FrameJob
 from modules.llm import ChatClient, LLMError, OllamaClient, Usage
 
-from . import question_agent
+from . import question_agent, question_verifier
 from .evidence import (MAX_SOURCES, MAX_STUDY_IMAGE_BYTES, MAX_VIDEO_IMAGES, Evidence, VideoFrame, conversation_evidence,
                        material_evidence, read_frame_image, safe_url)
 from .question_types import (CHOICE_VARIANTS, QUESTION_TYPES, RecallQuestionType, RequestedQuestionType, choice_variant,
@@ -74,6 +74,7 @@ class QuestionRequest(BaseModel):
     web: bool = Field(default=False, strict=True)
     material: StudyMaterial | None = None
     previous_questions: list[Annotated[str, StringConstraints(max_length=600)]] = Field(default_factory=list, max_length=30)
+    verify: bool = Field(default=False, strict=True)
 
 
 
@@ -340,7 +341,8 @@ def ensure_knowledge_points(questions: list[dict], points: list[dict]) -> list[d
 
 def parse_answer(raw: str, refs: dict[str, Evidence], wanted: int, allowed: set[str],
                  slots: list[int] | None = None, *, accepted_figures: StudyFigures | None = None,
-                 used_stems: set[str] | None = None) -> tuple[list[dict], list[dict], list[dict]]:
+                 used_stems: set[str] | None = None,
+                 evidence_refs_out: dict[str, str] | None = None) -> tuple[list[dict], list[dict], list[dict]]:
     text = raw.strip()
     if text.startswith("```") and text.endswith("```"):
         text = text.partition("\n")[2][:-3].strip()
@@ -398,6 +400,8 @@ def parse_answer(raw: str, refs: dict[str, Evidence], wanted: int, allowed: set[
             seen.add(key)
             questions.append(question)
             accepted_rows.append(row)
+            if evidence_refs_out is not None:
+                evidence_refs_out[question["id"]] = clean(row.get("evidenceId"), 12)
         if len(questions) >= wanted:
             break
     if not questions:
@@ -500,13 +504,20 @@ def bank_result(sources, questions, points, assets, wanted):
     warnings = list(sources.warnings)
     if len(questions) < wanted:
         warnings.append(f"需要 {wanted} 道题，当前素材生成了 {len(questions)} 道通过校验的题目。")
+    extra = {}
+    if any(isinstance(q.get("verification"), dict) for q in questions):
+        summary = question_verifier.summarize_verifications(questions)
+        extra["verificationSummary"] = summary
+        if summary["needsReview"]:
+            warnings.append(f"{summary['needsReview']} 道题在自动复核中存在分歧或条件疑点，请在「核对题目」查看并确认。")
     return {"title": sources.title, "sourceFile": f"{sources.title}.txt", "text": sources.text,
             "questions": questions, "knowledge": points, "importWarnings": warnings,
-            **({"figureAssets": assets} if assets else {})}
+            **({"figureAssets": assets} if assets else {}), **extra}
 
 
 async def generate_question_events(request, jobs, histories, client, include_images):
     figures = None
+    evidence_refs: dict[str, str] = {}
 
     async def read_sources():
         return await collect_sources(request, jobs, histories, include_images)
@@ -515,13 +526,32 @@ async def generate_question_events(request, jobs, histories, client, include_ima
         nonlocal figures
         if figures is None:
             figures = StudyFigures(refs)
-        return parse_answer(raw, refs, wanted, allowed, slots, accepted_figures=figures, used_stems=used)
+        return parse_answer(raw, refs, wanted, allowed, slots, accepted_figures=figures,
+                            used_stems=used, evidence_refs_out=evidence_refs)
+
+    async def verify_batch(sources, target_questions, assets, repair_failed):
+        ev_ids = [evidence_refs.get(q["id"], "") for q in target_questions]
+
+        async def wrapped_repair(failed_items):
+            repaired_map = await repair_failed(failed_items)
+            return {idx: (new_q, evidence_refs.get(new_q["id"], "")) for idx, new_q in repaired_map.items()}
+
+        return await question_verifier.verify_questions_batch(
+            client,
+            target_questions,
+            refs=sources.refs,
+            evidence_ids=ev_ids,
+            figure_assets=assets,
+            repair_fn=wrapped_repair,
+        )
 
     def finish(sources, questions, points, assets):
         return bank_result(sources, questions, points, assets, request.question_count)
 
-    async with aclosing(question_agent.run(request, client, read_sources, draft_questions,
-                                           check, finish)) as run:
+    async with aclosing(question_agent.run(
+        request, client, read_sources, draft_questions, check, finish,
+        verify=verify_batch if request.verify else None,
+    )) as run:
         async for event, data in run:
             yield event, data
 
@@ -610,15 +640,58 @@ def create_router(*, get_job: Callable, conversation_id: Callable, children: Cal
     @router.post("/questions")
     async def generate_questions(request: QuestionRequest):
         jobs, histories = inputs(request)
+        evidence_refs: dict[str, str] = {}
         try:
             async with AsyncExitStack() as resources:
                 client, include_images = model(request.model_source, resources, with_video=bool(jobs))
                 sources = await collect_sources(request, jobs, histories, include_images)
                 raw = await draft_questions(client, request, sources, request.question_count)
+                figures = StudyFigures(sources.refs)
+                questions, points, assets = await asyncio.to_thread(
+                    parse_answer, raw, sources.refs, request.question_count, set(request.question_types),
+                    accepted_figures=figures, evidence_refs_out=evidence_refs,
+                )
+                if request.verify and questions:
+                    stems = {question_agent.question_key(row) for row in questions}
+
+                    async def repair_one_round(failed_items):
+                        slots = [idx + 1 for idx, _, _ in failed_items]
+                        repair_adjustment = {
+                            "本轮要求": request.instruction,
+                            "对话历史": [],
+                            "题位": [
+                                {
+                                    "slot": idx + 1,
+                                    "待修订原题": question_agent.short_question(q),
+                                    "校验发现问题（必须逐条修正）": issues,
+                                }
+                                for idx, q, issues in failed_items
+                            ],
+                        }
+                        raw_repair = await draft_questions(client, request, sources, len(failed_items), repair_adjustment)
+                        repaired_qs, repaired_links, repaired_files = await asyncio.to_thread(
+                            parse_answer, raw_repair, sources.refs, len(failed_items), set(request.question_types),
+                            slots, accepted_figures=figures,
+                            used_stems=stems - {question_agent.question_key(q) for _, q, _ in failed_items},
+                            evidence_refs_out=evidence_refs,
+                        )
+                        question_agent.merge_knowledge(points, repaired_links, repaired_qs, overwrite=True)
+                        assets.extend(repaired_files)
+                        return {
+                            idx: (new_q, evidence_refs.get(new_q["id"], ""))
+                            for (idx, _, _), new_q in zip(failed_items, repaired_qs)
+                        }
+
+                    questions, _ = await question_verifier.verify_questions_batch(
+                        client,
+                        questions,
+                        refs=sources.refs,
+                        evidence_ids=[evidence_refs.get(q["id"], "") for q in questions],
+                        figure_assets=assets,
+                        repair_fn=repair_one_round,
+                    )
         except LLMError as exc:
             raise model_error(exc, request.model_source) from exc
-        questions, points, assets = await asyncio.to_thread(
-            parse_answer, raw, sources.refs, request.question_count, set(request.question_types))
         return bank_result(sources, questions, points, assets, request.question_count)
 
     @router.post("/questions/stream")

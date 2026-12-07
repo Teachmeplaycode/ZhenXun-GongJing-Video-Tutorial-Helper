@@ -97,6 +97,7 @@ jobs:
       - name: Ensure Release exists and upload installers
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
         run: |
           shopt -s nullglob
           files=(dist-artifacts/*.dmg dist-artifacts/*.zip dist-artifacts/*.exe dist-artifacts/*.blockmap)

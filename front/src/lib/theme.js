@@ -35,6 +35,7 @@ export function useTheme() {
       const next = resolve(choice)
       document.documentElement.dataset.theme = next
       setTheme(next)
+      window.frameSeekDesktop?.setTheme?.(choice)
     }
     apply()
     const m = media()

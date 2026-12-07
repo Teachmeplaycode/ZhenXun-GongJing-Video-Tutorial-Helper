@@ -19,7 +19,7 @@
   position: absolute;
   inset: 0;
   z-index: 22;
-  background: color-mix(in srgb, var(--text-on-accent) 28%, transparent);
+  background: rgba(0, 0, 0, 0.32);
 }
 
 .desktop-sidebar__header {
@@ -442,4 +442,43 @@
 .desktop-sidebar .session-item[data-dragging] {
   opacity: 0.45;
   cursor: grabbing;
+}
+
+.desktop-sidebar__filter {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-6);
+  margin-top: var(--sp-10);
+  padding: 0 var(--sp-6) 0 var(--sp-8);
+  min-height: 32px;
+  border: var(--border-hairline);
+  border-radius: 8px;
+  background: var(--bg-surface);
+  transition: border-color 140ms var(--ease-enter);
+}
+.desktop-sidebar__filter:focus-within {
+  border-color: var(--border-focus);
+}
+.desktop-sidebar__filter-icon {
+  flex: none;
+  color: var(--text-secondary);
+}
+.desktop-sidebar__filter input {
+  flex: 1;
+  min-width: 0;
+  min-height: 30px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12.5px;
+  outline: none;
+}
+.desktop-sidebar__filter input::placeholder {
+  color: var(--text-secondary);
+}
+
+@media (hover: none) {
+  .desktop-sidebar__folder-actions { opacity: 1; }
 }

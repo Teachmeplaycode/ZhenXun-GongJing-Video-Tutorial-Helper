@@ -14,15 +14,21 @@ def test_cloud_app_serves_custom_front_dist_and_subapp_index(tmp_path, monkeypat
     (dist / "assets" / "app.js").write_text("console.log('ok')", encoding="utf-8")
 
     monkeypatch.setenv("FRAMESEEK_FRONT_DIST", str(dist))
-    import cloud_app
+    import app as app_mod
 
-    reloaded = importlib.reload(cloud_app)
-    client = TestClient(reloaded.app)
+    orig_routes = list(app_mod.app.router.routes)
+    try:
+        import cloud_app
 
-    assert client.get("/").text == "<html><body>root-spa</body></html>"
-    assert client.get("/study/").text == "<html><body>study-app</body></html>"
-    assert client.get("/assets/app.js").text == "console.log('ok')"
-    assert client.get("/api/nonexistent-desktop-check").status_code == 404
+        reloaded = importlib.reload(cloud_app)
+        client = TestClient(reloaded.app)
+
+        assert client.get("/").text == "<html><body>root-spa</body></html>"
+        assert client.get("/study/").text == "<html><body>study-app</body></html>"
+        assert client.get("/assets/app.js").text == "console.log('ok')"
+        assert client.get("/api/nonexistent-desktop-check").status_code == 404
+    finally:
+        app_mod.app.router.routes[:] = orig_routes
 
 
 def test_settings_config_dir_env_override(tmp_path, monkeypatch):

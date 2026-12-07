@@ -82,6 +82,32 @@ export type QuestionVisual = {
 
 export type QuestionReference = { title: string; url: string }
 
+export type QuestionVerificationStatus = 'verified' | 'auto_fixed' | 'needs_review'
+
+export type QuestionVerification = {
+  status: QuestionVerificationStatus
+  blindSolved?: boolean
+  blindMatch?: boolean
+  blindAnswer?: string
+  selfSufficient?: boolean
+  mathChecked?: boolean
+  mathOk?: boolean
+  codeChecked?: boolean
+  codeOk?: boolean
+  groundingChecked?: boolean
+  groundingOk?: boolean
+  repaired?: boolean
+  manuallyConfirmed?: boolean
+  issues?: string[]
+  initialIssues?: string[]
+}
+
+export type VerificationSummary = {
+  verified: number
+  autoFixed: number
+  needsReview: number
+}
+
 export type ParsedQuestion = {
   id: string
   type: QuestionType
@@ -109,6 +135,7 @@ export type ParsedQuestion = {
   raw: string
   confidence: number
   warnings: string[]
+  verification?: QuestionVerification
   enabled: boolean
   ignored?: boolean
   ocrReviewState?: OcrReviewState

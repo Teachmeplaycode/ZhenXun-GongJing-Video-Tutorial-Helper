@@ -117,4 +117,64 @@ describe('QuestionEditor math formula preview', () => {
     expect(broken.issues[0].field).toBe('题干')
     expect(broken.issues[0].message).toContain('未闭合')
   })
+
+  it('displays verification status badges, warning callouts, and one-click single-question regenerate', async () => {
+    const verified = mount(QuestionEditor, {
+      props: {
+        question: makeQuestion({
+          type: 'short',
+          stem: '简述归并排序的稳定性。',
+          answer: '归并排序在合并相等元素时保持原有顺序。',
+          explanation: '因此是稳定排序。',
+          verification: { status: 'verified', blindSolved: true, blindMatch: true, selfSufficient: true },
+        }),
+        index: 0,
+        canMergeNext: false,
+      },
+    })
+    expect(verified.find('.verification-badge--verified').text()).toBe('已验证')
+    expect(verified.find('.verification-callout').exists()).toBe(false)
+
+    const autoFixed = mount(QuestionEditor, {
+      props: {
+        question: makeQuestion({
+          type: 'short',
+          stem: '已知 $f(x)=x^3$，求导数。',
+          answer: '$3x^2$',
+          verification: {
+            status: 'auto_fixed',
+            repaired: true,
+            initialIssues: ['SymPy 导数验算不一致'],
+          },
+        }),
+        index: 1,
+        canMergeNext: false,
+      },
+    })
+    expect(autoFixed.find('.verification-badge--auto_fixed').text()).toBe('已自动修正')
+    expect(autoFixed.find('.verification-autofix-note').text()).toContain('SymPy 导数验算不一致')
+
+    const flagged = mount(QuestionEditor, {
+      props: {
+        question: makeQuestion({
+          type: 'short',
+          stem: '用罗尔定理证明存在零点。',
+          answer: '略',
+          confidence: 0.55,
+          warnings: ['题干涉及中值定理但未给出连续/可导等必要前提条件', '独立盲解答案不一致'],
+          verification: { status: 'needs_review', selfSufficient: false, blindMatch: false },
+        }),
+        index: 2,
+        canMergeNext: false,
+      },
+    })
+    expect(flagged.find('.verification-badge--needs_review').text()).toBe('待复核')
+    const callout = flagged.find('.verification-callout')
+    expect(callout.exists()).toBe(true)
+    expect(callout.text()).toContain('连续/可导')
+    expect(callout.text()).toContain('独立盲解答案不一致')
+
+    await callout.find('.verification-callout__action').trigger('click')
+    expect(flagged.emitted('aiRegenerate')).toEqual([[true]])
+  })
 })

@@ -75,7 +75,7 @@ jobs:
             fi
           }
 
-          check backend '^(backend/|deploy/|\.dockerignore|\.github/workflows/|desktop/package\.json|front/package\.json)'
+          check backend '^(backend/|deploy/|scripts/|\.dockerignore|\.github/workflows/|desktop/package\.json|front/package\.json)'
           check frontend '^(front/|desktop/|\.github/workflows/ci\.yml)'
           check windows '^(backend/|front/|desktop/|scripts/|start\.py|start\.cmd|\.github/workflows/ci\.yml)'
           check docker '^(backend/|front/|deploy/linyi/|deploy/huawei/smoke\.py|\.dockerignore|\.github/workflows/ci\.yml)'
