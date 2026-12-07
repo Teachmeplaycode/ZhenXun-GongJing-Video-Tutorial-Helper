@@ -6,6 +6,7 @@ import { prefersReducedMotion } from '../lib/motion'
 import FrameLightbox from './FrameLightbox'
 import { captureWindowOrigin } from '../lib/window-motion'
 import IntervalForm from './IntervalForm'
+import '../styles/timeline-dock.css'
 
 const NEIGHBOR_RADIUS = 3
 const PREVIEW_DELAY = 400 // ms

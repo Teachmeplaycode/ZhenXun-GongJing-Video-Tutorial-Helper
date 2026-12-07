@@ -26,6 +26,8 @@ import { clipIntent, rangeIn } from '../lib/clipIntent'
 import ClipStudio from '../components/ClipStudio'
 import Workbench, { workbenchOverlayQuery } from '../components/Workbench'
 import NotesTab from '../components/bench/NotesTab'
+import '../styles/markdown.css'
+import '../styles/chat-stage.css'
 import '../styles/desktop-conversation.css'
 
 const videoLinks = (text) => extractLinks(text).filter((url) => linkPlatform(url)?.id)

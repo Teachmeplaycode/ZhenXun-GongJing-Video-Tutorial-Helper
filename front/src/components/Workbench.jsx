@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { IconChevron, IconClose } from './Icons'
 import { useEscape } from '../lib/useEscape'
+import '../styles/workbench-drawer.css'
 
 // The workbench: a sidebar on the right of the chat that holds the per-video tools, one tab each.
 // A handle on its left edge (a small triangle) pulls it out and pushes it back. Panels stay mounted

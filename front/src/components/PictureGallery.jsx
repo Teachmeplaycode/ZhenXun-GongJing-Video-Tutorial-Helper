@@ -4,6 +4,7 @@ import { IconCheck, IconChevron, IconExpand } from './Icons'
 import { fetchPictureTexts } from '../api/client'
 import { platformName } from '../lib/platforms'
 import { captureWindowOrigin } from '../lib/window-motion'
+import '../styles/picture-gallery.css'
 
 
 // An image post or upload in the conversation workbench. A cited image sets focus to its index.

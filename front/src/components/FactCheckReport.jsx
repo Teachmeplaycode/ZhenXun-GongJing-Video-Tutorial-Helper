@@ -4,6 +4,7 @@ import { IconCheck, IconClose as IconX, IconAlert as IconAlertTriangle, IconLink
 import { IconHelpCircle, IconShield, IconSearch } from './FactCheckIcons'
 import { prefersReducedMotion } from '../lib/motion'
 import { streamFactCheck, getFactCheck } from '../api/factcheck'
+import '../styles/factcheck-report.css'
 
 const VERDICT_CONFIG = {
   correct:    { label: '正确',   cls: 'verdict--correct',    Icon: IconCheck,        tone: 'ok' },

@@ -154,6 +154,8 @@ jobs:
           npm --prefix ../desktop test
       - name: Build
         run: npm run build
+      - name: Check bundle budget
+        run: npm run check:budget
       - name: Read Playwright version
         id: pw-ver
         run: echo "version=$(node -p "require('./node_modules/@playwright/test/package.json').version")" >> "$GITHUB_OUTPUT"

@@ -11,6 +11,7 @@ import { host, isVisibleStep, stepKind } from '../lib/steps'
 import EvidenceSummary, { useCiteChips } from './EvidenceSummary'
 import SkillReports, { skillReports } from './SkillReports'
 import { commandFor } from '../lib/commands'
+import '../styles/timeline-dock.css'
 
 const MAX_THUMBS = 5
 const URL_RE = /https?:\/\/[^\s<>()（）[\]，。；、"'“”]+/g

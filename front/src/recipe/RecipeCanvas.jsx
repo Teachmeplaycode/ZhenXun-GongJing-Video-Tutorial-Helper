@@ -3,6 +3,7 @@ import { renderMarkdown } from '../lib/markdown'
 import { applyRecipe, blenderAddonUrl, blenderStatus, checkRecipe, fetchRecipeScript, getRecipe, recipeScriptUrl, reviseRecipe, saveRecipeLayout, undoRecipe } from '../api/client'
 import { fmtClock } from '../lib/format'
 import { HEAD, PAD, ROW, W, asText, autoLayout, bounds, card, headerColor, rowY, socketColor, socketPoint } from './graph'
+import '../styles/markdown.css'
 import './recipe.css'
 
 const MIN_ZOOM = 0.2
