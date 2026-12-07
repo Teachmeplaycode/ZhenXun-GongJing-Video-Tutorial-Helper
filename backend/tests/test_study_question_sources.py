@@ -288,3 +288,99 @@ def test_source_rest_endpoints_and_dual_track_stream_recall_plus_ai_supplement(t
     # 6. Public demo blocks source management
     monkeypatch.setattr(router.visitors, "enabled", lambda: True)
     assert client.get("/api/study/sources").status_code == 403
+
+
+def test_codex_review_regressions_for_sources_anki_and_docx_order(tmp_path):
+    from modules.study.question_sources import (
+        CodeforcesProvider,
+        LocalPoolProvider,
+        QuestionSourcePackInput,
+        SourceOption,
+        SourceQuestion,
+        SourceQuestionInput,
+        parse_apkg_bytes,
+        source_question_to_native,
+    )
+    from modules.study.recall.docx_import import extract_docx_figures
+    from modules.study.router import _merge_recalled_and_ai_points, _tag_variant_questions
+
+    # 1. "boiling point" must NOT trigger Codeforces recall via unbounded "oi"
+    cf = CodeforcesProvider(fetcher=lambda tags: (_ for _ in ()).throw(AssertionError("should not call CF")))
+    assert asyncio.run(cf.search("Explain the boiling point of water", tags=[], allowed_types=set(), limit=5)) == []
+
+    # 2. Anki clozes containing colons (12:30) and nested braces (\(x^{2}\))
+    apkg = _make_apkg_bytes([
+        ("Departure is {{c1::12:30}} from platform {{c2::4::track}}.\x1fSchedule", "english"),
+        ("Derivative of {{c1::\\(x^{2}\\)}} is 2x.\x1fPower rule", "math"),
+    ])
+    parsed_pack = parse_apkg_bytes(apkg, deck_name="EdgeCloze")
+    assert len(parsed_pack.questions) == 2
+    assert parsed_pack.questions[0].type == "blank"
+    assert parsed_pack.questions[0].blankAnswers == [["12:30"], ["4"]]
+    assert parsed_pack.questions[1].type == "blank"
+    assert parsed_pack.questions[1].blankAnswers == [["\\(x^{2}\\)"]]
+
+    # 3. Reading passage preserved across LocalPoolProvider round-trip & choice keys canonicalized ("a, b" -> "AB")
+    pool = LocalPoolProvider(tmp_path)
+    pool.save_pack(QuestionSourcePackInput(
+        id="reading_and_choice",
+        name="阅读与多选",
+        sourceTag="真题 · 英语",
+        license="MIT",
+        questions=[
+            SourceQuestionInput(
+                type="reading",
+                passage="This is a full reading comprehension passage with sufficient detail for the learner.",
+                stem="What is the main idea of the passage?",
+                options=[SourceOption(label="A", text="First"), SourceOption(label="B", text="Second")],
+                answer="a, b",
+                tags=["reading"],
+            ),
+        ],
+    ))
+    hits = asyncio.run(pool.search("reading comprehension main idea", tags=["reading"], allowed_types=set(), limit=5))
+    assert len(hits) == 1
+    native = source_question_to_native(hits[0])
+    assert native["passage"].startswith("This is a full reading comprehension passage")
+    assert native["answer"] == "AB"
+    assert not native.get("answerNeedsReview")
+
+    # 4. Variant provenance uses explicit seedId and never misattributes unrelated seeds
+    seeds = [
+        SourceQuestion(pack_id="p1", source_tag="Seed1", source_kind="personal_pool", license="MIT", type="short", stem="S1"),
+        SourceQuestion(pack_id="p2", source_tag="Seed2", source_kind="personal_pool", license="Apache-2.0", type="short", stem="S2"),
+    ]
+    qs = [{"id": "q1", "stem": "var1"}, {"id": "q2", "stem": "var2"}]
+    _tag_variant_questions(qs, seeds, {"q1": "S2"})
+    assert qs[0]["sourceTag"] == "真题变式 · Seed2"
+    assert qs[0]["sourceLicense"] == "Apache-2.0"
+    assert qs[1]["sourceTag"] == "真题变式"
+    assert "sourceLicense" not in qs[1]
+
+    # 5. Recalled native questions get their own synthesized knowledge points instead of AI points[0]
+    recalled_q = [{"id": "r1", "type": "proof", "stem": "利用罗尔定理证明", "answer": "证明略", "knowledgeIds": []}]
+    ai_q = [{"id": "a1", "type": "short", "stem": "幂函数求导", "answer": "nx^{n-1}", "knowledgeIds": ["k_ai"]}]
+    ai_pts = [{"id": "k_ai", "title": "幂函数求导"}]
+    merged_pts = _merge_recalled_and_ai_points(recalled_q, ai_q, ai_pts)
+    assert recalled_q[0]["knowledgeIds"][0] != "k_ai"
+    assert len(merged_pts) == 2
+
+    # 6. DOCX inline image before answer marker inside same <w:r> stays ordered before answer text
+    from xml.etree import ElementTree
+    from modules.study.recall.docx_import import _iter_paragraph_tokens
+
+    para = ElementTree.fromstring(
+        '<w:p xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
+        'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><w:r>'
+        '<w:t>1. 如图所示，</w:t>'
+        '<w:drawing><a:blip r:embed="rId1"/></w:drawing>'
+        '<w:t>求面积？ 参考答案：6。</w:t>'
+        '</w:r></w:p>'
+    )
+    tokens = list(_iter_paragraph_tokens(para))
+    assert tokens == [
+        ("text", "1. 如图所示，"),
+        ("image", "rId1"),
+        ("text", "求面积？ 参考答案：6。"),
+    ]

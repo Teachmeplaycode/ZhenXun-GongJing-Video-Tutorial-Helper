@@ -82,15 +82,37 @@ _UNDERLINED_SPACE_SEG_RE = re.compile(r"(?:[ \t\u00a0\u2000-\u200a\u3000]{2,}|[\
 
 
 def _iter_paragraph_tokens(paragraph):
-    """Yield ('text', str) and ('image', rel_id) tokens, turning underlined whitespace runs into ______ blanks."""
+    """Yield ('text', str) and ('image', rel_id) tokens in document order, turning underlined whitespace into ______."""
     prev_was_blank = False
+
+    def flush_run_text(parts, underlined):
+        nonlocal prev_was_blank
+        if not parts:
+            return
+        run_text = "".join(parts)
+        parts.clear()
+        if not run_text:
+            return
+        if underlined and not run_text.strip():
+            if not prev_was_blank:
+                yield ("text", "______")
+                prev_was_blank = True
+        elif underlined and _UNDERLINED_SPACE_SEG_RE.search(run_text):
+            replaced = _UNDERLINED_SPACE_SEG_RE.sub("______", run_text)
+            if prev_was_blank and replaced.startswith("______"):
+                replaced = replaced[len("______"):]
+            if replaced:
+                yield ("text", replaced)
+            prev_was_blank = replaced.endswith("______") if replaced else prev_was_blank
+        else:
+            prev_was_blank = False
+            yield ("text", run_text)
 
     def walk(node):
         nonlocal prev_was_blank
         if node.tag.endswith("}r"):
             underlined = _run_is_underlined(node)
             run_text_parts = []
-            images = []
             for child in node.iter():
                 if child.tag.endswith("}t"):
                     run_text_parts.append(child.text or "")
@@ -101,30 +123,16 @@ def _iter_paragraph_tokens(paragraph):
                 elif child.tag.endswith("}blip"):
                     rel = child.get(f"{{{REL_NS}}}embed") or child.get(f"{{{REL_NS}}}link")
                     if rel:
-                        images.append(rel)
+                        yield from flush_run_text(run_text_parts, underlined)
+                        prev_was_blank = False
+                        yield ("image", rel)
                 elif child.tag.endswith("}imagedata"):
                     rel = child.get(f"{{{REL_NS}}}id")
                     if rel:
-                        images.append(rel)
-            run_text = "".join(run_text_parts)
-            if run_text:
-                if underlined and not run_text.strip():
-                    if not prev_was_blank:
-                        yield ("text", "______")
-                        prev_was_blank = True
-                elif underlined and _UNDERLINED_SPACE_SEG_RE.search(run_text):
-                    replaced = _UNDERLINED_SPACE_SEG_RE.sub("______", run_text)
-                    if prev_was_blank and replaced.startswith("______"):
-                        replaced = replaced[len("______"):]
-                    if replaced:
-                        yield ("text", replaced)
-                    prev_was_blank = replaced.endswith("______") if replaced else prev_was_blank
-                else:
-                    prev_was_blank = False
-                    yield ("text", run_text)
-            for rel in images:
-                prev_was_blank = False
-                yield ("image", rel)
+                        yield from flush_run_text(run_text_parts, underlined)
+                        prev_was_blank = False
+                        yield ("image", rel)
+            yield from flush_run_text(run_text_parts, underlined)
             return
         for child in node:
             yield from walk(child)

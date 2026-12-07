@@ -6,6 +6,7 @@ import { codeLanguageOptions } from './studyOptions'
 import CodeRunPanel from './CodeRunPanel.vue'
 import CodeReviewPanel from './CodeReviewPanel.vue'
 import QuestionFigures from './QuestionFigures.vue'
+import QuestionReferenceLink from './QuestionReferenceLink.vue'
 import { useReviewStore } from '../stores/review'
 import { readLocal, writeLocal } from '../services/db/browserStorage'
 import { runCode } from '../services/judge/codeJudge'
@@ -118,6 +119,7 @@ async function execute(mode: 'run' | 'submit') {
       <div class="question-stem-block">
         <p class="programming-stem">{{ question.stem }}</p>
         <QuestionFigures :asset-ids="question.figureAssetIds" :asset-urls="store.assetUrls" />
+        <QuestionReferenceLink v-if="question.reference" :source="question.reference" />
       </div>
       <section v-for="(sample, i) in samples" :key="i" class="programming-sample">
         <h3>样例 {{ i + 1 }}</h3>

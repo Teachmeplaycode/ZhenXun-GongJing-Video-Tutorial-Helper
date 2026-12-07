@@ -56,7 +56,7 @@ CF_TAG_MAP: list[tuple[re.Pattern[str], str]] = [
 ]
 
 ALGO_HINT_RE = re.compile(
-    r"算法|编程|代码|leetcode|codeforces|acm|oi|数据结构|二分|动态规划|图论|最短路|贪心|排序|双指针|并查集|二叉树|链表|字符串|数论|\bdp\b|\bdfs\b|\bbfs\b",
+    r"算法|编程|代码|\bleetcode\b|\bcodeforces\b|\bacm\b|\bicpc\b|\boi\b|数据结构|二分|动态规划|图论|最短路|贪心|排序|双指针|并查集|二叉树|链表|字符串|数论|\bdp\b|\bdfs\b|\bbfs\b",
     re.I,
 )
 
@@ -73,6 +73,7 @@ class SourceOption(BaseModel):
 class SourceQuestionInput(BaseModel):
     type: RecallQuestionType = "short"
     stem: str = Field(min_length=1, max_length=2400)
+    passage: str = Field(default="", max_length=12000)
     options: list[SourceOption] = Field(default_factory=list, max_length=8)
     answer: str = Field(default="", max_length=3000)
     explanation: str = Field(default="", max_length=1800)
@@ -120,6 +121,7 @@ class SourceQuestion:
     license: str
     type: str
     stem: str
+    passage: str = ""
     answer: str = ""
     explanation: str = ""
     options: list[dict[str, str]] = field(default_factory=list)
@@ -176,6 +178,63 @@ def _clean_html(raw: str) -> str:
     return text.strip()
 
 
+_ANKI_CLOZE_START_RE = re.compile(r"\{\{c\d+::")
+
+
+def _extract_anki_clozes(text: str) -> tuple[str, list[str]]:
+    """Parse Anki {{c1::answer}} / {{c1::answer::hint}} deletions while allowing colons and nested braces inside answers."""
+    if not text or "{{c" not in text:
+        return text, []
+    out: list[str] = []
+    answers: list[str] = []
+    pos = 0
+    n = len(text)
+    while pos < n:
+        match = _ANKI_CLOZE_START_RE.search(text, pos)
+        if not match:
+            out.append(text[pos:])
+            break
+        out.append(text[pos:match.start()])
+        cursor = match.end()
+        brace_depth = 0
+        close_at = -1
+        while cursor < n - 1:
+            ch = text[cursor]
+            if ch == "{":
+                brace_depth += 1
+            elif ch == "}":
+                if brace_depth > 0:
+                    brace_depth -= 1
+                elif text[cursor + 1] == "}":
+                    close_at = cursor
+                    break
+            cursor += 1
+        if close_at < 0:
+            out.append(text[match.start():])
+            break
+        inner = text[match.end():close_at]
+        # Strip optional ::hint only at brace depth 0 (preserving single ':' like 12:30 and nested braces like \(x^{2}\))
+        hint_sep = -1
+        depth = 0
+        for idx in range(len(inner) - 1):
+            c = inner[idx]
+            if c == "{":
+                depth += 1
+            elif c == "}" and depth > 0:
+                depth -= 1
+            elif depth == 0 and inner[idx:idx + 2] == "::":
+                hint_sep = idx
+                break
+        answer_text = (inner[:hint_sep] if hint_sep >= 0 else inner).strip()
+        if answer_text:
+            answers.append(answer_text)
+            out.append("______")
+        else:
+            out.append(text[match.start():close_at + 2])
+        pos = close_at + 2
+    return "".join(out), answers
+
+
 def parse_apkg_bytes(
     data: bytes,
     *,
@@ -205,7 +264,6 @@ def parse_apkg_bytes(
 
     questions: list[SourceQuestionInput] = []
     seen_stems: set[str] = set()
-    cloze_re = re.compile(r"\{\{c\d+::([^}:]+)(?:::[^}]*)?\}\}")
 
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = Path(tmpdir) / "anki.sqlite"
@@ -229,9 +287,9 @@ def parse_apkg_bytes(
         if not front:
             continue
 
-        cloze_matches = cloze_re.findall(front)
+        cloze_stem, cloze_matches = _extract_anki_clozes(front)
         if cloze_matches:
-            stem = cloze_re.sub("______", front)[:2400]
+            stem = cloze_stem[:2400]
             blank_groups = [[m.strip()] for m in cloze_matches if m.strip()][:12]
             answer = "；".join(g[0] for g in blank_groups)
             explanation = _clean_html(fields[1])[:1800] if len(fields) > 1 else ""
@@ -384,6 +442,7 @@ class LocalPoolProvider:
                     license=license_str,
                     type=kind,
                     stem=stem,
+                    passage=str(item.get("passage") or "").strip(),
                     answer=str(item.get("answer") or ""),
                     explanation=str(item.get("explanation") or ""),
                     options=options,
@@ -543,19 +602,51 @@ class CodeforcesProvider:
         return results[:limit]
 
 
+def _normalize_source_choice_answer(answer: str, options: list[dict[str, str]]) -> tuple[str, bool]:
+    """Canonicalize source choice keys like 'A,B' or 'ab' to 'AB' and verify every label exists."""
+    cleaned = answer.strip()
+    if not cleaned:
+        return "", False
+    labels = {opt["label"].strip().upper() for opt in options if opt.get("label")}
+    if len(labels) < 2:
+        return "", True
+    compact = re.sub(r"[\s、,，;；/]+", "", cleaned.upper())
+    if compact.startswith("(") and compact.endswith(")"):
+        compact = compact[1:-1]
+    if re.fullmatch(r"[A-H]+", compact):
+        deduped = "".join(dict.fromkeys(compact))
+        if set(deduped) <= labels:
+            return deduped, False
+        return "", True
+    matches = [opt["label"].strip().upper() for opt in options if opt.get("text", "").strip() == cleaned]
+    if len(matches) == 1:
+        return matches[0], False
+    return "", True
+
+
 def source_question_to_native(
     item: SourceQuestion,
     *,
     knowledge_ids: list[str] | None = None,
 ) -> dict[str, Any]:
     """Convert a recalled SourceQuestion into a native FrameSeek/Recall study question dict."""
-    has_answer = bool(item.answer.strip() or item.blank_answers)
+    answer = item.answer.strip()
+    answer_needs_review = False
+    is_option_choice = item.type == "choice" or (item.type in ("reading", "passage_cloze") and len(item.options) >= 2)
+    if is_option_choice and answer:
+        answer, answer_needs_review = _normalize_source_choice_answer(answer, item.options)
+    has_answer = bool(answer or item.blank_answers)
+    warnings: list[str] = []
+    if answer_needs_review:
+        warnings.append(f"题源答案「{item.answer.strip()[:40]}」与选项不匹配，请核对标准答案")
+    elif not has_answer:
+        warnings.append("该公开题源仅提供原题元数据与链接，请对照原题链接自评或使用 AI 补解析")
     result: dict[str, Any] = {
         "id": "q_" + uuid4().hex[:16],
         "type": item.type,
         "stem": item.stem,
         "options": item.options,
-        "answer": item.answer,
+        "answer": answer,
         "explanation": item.explanation,
         "answerSource": "source" if has_answer else "missing",
         "originKind": "authoritative",
@@ -564,11 +655,15 @@ def source_question_to_native(
         "sourceLabel": item.source_tag,
         "knowledgeIds": list(knowledge_ids or []),
         "blankAnswers": item.blank_answers,
-        "warnings": [] if has_answer else ["该公开题源仅提供原题元数据与链接，请对照原题链接自评或使用 AI 补解析"],
+        "warnings": warnings,
         "raw": item.stem,
         "confidence": 1.0 if has_answer else 0.9,
         "enabled": True,
     }
+    if answer_needs_review:
+        result["answerNeedsReview"] = True
+    if item.passage:
+        result["passage"] = item.passage
     if item.programming:
         result["programming"] = item.programming
     if item.reference_url and safe_url(item.reference_url):

@@ -352,7 +352,8 @@ def ensure_knowledge_points(questions: list[dict], points: list[dict]) -> list[d
 def parse_answer(raw: str, refs: dict[str, Evidence], wanted: int, allowed: set[str],
                  slots: list[int] | None = None, *, accepted_figures: StudyFigures | None = None,
                  used_stems: set[str] | None = None,
-                 evidence_refs_out: dict[str, str] | None = None) -> tuple[list[dict], list[dict], list[dict]]:
+                 evidence_refs_out: dict[str, str] | None = None,
+                 seed_refs_out: dict[str, str] | None = None) -> tuple[list[dict], list[dict], list[dict]]:
     text = raw.strip()
     if text.startswith("```") and text.endswith("```"):
         text = text.partition("\n")[2][:-3].strip()
@@ -412,6 +413,10 @@ def parse_answer(raw: str, refs: dict[str, Evidence], wanted: int, allowed: set[
             accepted_rows.append(row)
             if evidence_refs_out is not None:
                 evidence_refs_out[question["id"]] = clean(row.get("evidenceId"), 12)
+            if seed_refs_out is not None:
+                seed_id = clean(row.get("seedId"), 16).upper()
+                if seed_id:
+                    seed_refs_out[question["id"]] = seed_id
         if len(questions) >= wanted:
             break
     if not questions:
@@ -525,30 +530,47 @@ def bank_result(sources, questions, points, assets, wanted):
             **({"figureAssets": assets} if assets else {}), **extra}
 
 
-def _tag_variant_questions(questions: list[dict], seeds: list[question_sources.SourceQuestion]) -> None:
-    if not seeds:
+def _tag_variant_questions(
+    questions: list[dict],
+    seeds: list[question_sources.SourceQuestion],
+    seed_refs: dict[str, str] | None = None,
+) -> None:
+    supplied = seeds[:6]
+    if not supplied:
         return
-    primary = seeds[0]
-    for idx, q in enumerate(questions):
-        seed = seeds[idx % len(seeds)]
+    seeds_by_id = {f"S{idx + 1}": seed for idx, seed in enumerate(supplied)}
+    for q in questions:
+        matched_seed = seeds_by_id.get((seed_refs or {}).get(q["id"], ""))
+        if matched_seed is None and len(supplied) == 1:
+            matched_seed = supplied[0]
         q["originKind"] = "source_variant"
-        q["sourceTag"] = f"真题变式 · {seed.source_tag}"
-        q["sourceLicense"] = seed.license
-        if seed.reference_url and "reference" not in q and safe_url(seed.reference_url):
-            q["reference"] = {"title": seed.reference_title or seed.source_tag, "url": seed.reference_url}
+        if matched_seed is not None:
+            q["sourceTag"] = f"真题变式 · {matched_seed.source_tag}"
+            q["sourceLicense"] = matched_seed.license
+            if matched_seed.reference_url and "reference" not in q and safe_url(matched_seed.reference_url):
+                q["reference"] = {"title": matched_seed.reference_title or matched_seed.source_tag, "url": matched_seed.reference_url}
+        else:
+            q["sourceTag"] = "真题变式"
 
 
 def _seed_material_summary(seeds: list[question_sources.SourceQuestion]) -> list[dict]:
     return [
         {
+            "seedId": f"S{idx + 1}",
             "sourceTag": seed.source_tag,
             "type": seed.type,
             "stem": seed.stem[:500],
             "answer": seed.answer[:400],
             "tags": seed.tags[:6],
         }
-        for seed in seeds[:6]
+        for idx, seed in enumerate(seeds[:6])
     ]
+
+
+def _merge_recalled_and_ai_points(recalled_native: list[dict], ai_questions: list[dict], ai_points: list[dict]) -> list[dict]:
+    recalled_points = ensure_knowledge_points(recalled_native, [])
+    normalized_ai_points = ensure_knowledge_points(ai_questions, ai_points) if ai_questions else list(ai_points)
+    return [*recalled_points, *normalized_ai_points]
 
 
 async def generate_question_events(
@@ -603,23 +625,34 @@ async def generate_question_events(
 
     ai_wanted = max(1, request.question_count - len(recalled_native))
     ai_request = request.model_copy(update={"question_count": ai_wanted}) if recalled_native else request
+    recalled_stems = {question_agent.question_key(q) for q in recalled_native}
+    if recalled_native:
+        excluded_stems = [clean(q.get("stem"), 160) for q in recalled_native[:8]]
+        excl_note = "以下题目已从权威题源召回，新出题目不得与它们重复或等价：" + json.dumps(excluded_stems, ensure_ascii=False)
+        ai_request = ai_request.model_copy(update={"instruction": f"{ai_request.instruction}\n{excl_note}".strip()[:3000]})
     if variant_seeds:
-        seed_note = "请参考以下权威母题（可替换数值、函数形式或提问角度生成严谨变式题，不可照抄原题）：" + json.dumps(
-            _seed_material_summary(variant_seeds), ensure_ascii=False,
+        seed_note = (
+            "请参考以下权威母题（可替换数值、函数形式或提问角度生成严谨变式题，不可照抄原题；"
+            "若基于某道母题改编，请在对应题目的 JSON 中写上 seedId，例如 \"seedId\":\"S1\"）："
+            + json.dumps(_seed_material_summary(variant_seeds), ensure_ascii=False)
         )
         combined_instruction = f"{ai_request.instruction}\n{seed_note}".strip()[:3000]
         ai_request = ai_request.model_copy(update={"instruction": combined_instruction})
+
+    seed_refs: dict[str, str] = {}
 
     def check(raw, refs, wanted, allowed, slots, used):
         nonlocal figures
         if figures is None:
             figures = StudyFigures(refs)
+        effective_used = (set(used or ()) | recalled_stems) if recalled_stems else used
         qs, pts, new_assets = parse_answer(
             raw, refs, wanted, allowed, slots, accepted_figures=figures,
-            used_stems=used, evidence_refs_out=evidence_refs,
+            used_stems=effective_used, evidence_refs_out=evidence_refs,
+            seed_refs_out=seed_refs if variant_seeds else None,
         )
         if variant_seeds:
-            _tag_variant_questions(qs, variant_seeds)
+            _tag_variant_questions(qs, variant_seeds, seed_refs)
         return qs, pts, new_assets
 
     async def verify_batch(sources, target_questions, assets, repair_failed):
@@ -641,7 +674,7 @@ async def generate_question_events(
     def finish(sources, questions, points, assets):
         if recalled_native:
             combined = [*recalled_native, *questions]
-            all_points = ensure_knowledge_points(combined, points)
+            all_points = _merge_recalled_and_ai_points(recalled_native, questions, points)
             return bank_result(sources, combined, all_points, assets, request.question_count)
         return bank_result(sources, questions, points, assets, request.question_count)
 
@@ -848,21 +881,32 @@ def create_router(*, get_job: Callable, conversation_id: Callable, children: Cal
 
                 ai_wanted = max(1, request.question_count - len(recalled_native))
                 ai_request = request
+                recalled_stems = {question_agent.question_key(q) for q in recalled_native}
+                if recalled_native:
+                    excluded_stems = [clean(q.get("stem"), 160) for q in recalled_native[:8]]
+                    excl_note = "以下题目已从权威题源召回，新出题目不得与它们重复或等价：" + json.dumps(excluded_stems, ensure_ascii=False)
+                    ai_request = ai_request.model_copy(update={"instruction": f"{ai_request.instruction}\n{excl_note}".strip()[:3000]})
                 if variant_seeds:
-                    seed_note = "请参考以下权威母题（可替换数值、函数形式或提问角度生成严谨变式题，不可照抄原题）：" + json.dumps(
-                        _seed_material_summary(variant_seeds), ensure_ascii=False,
+                    seed_note = (
+                        "请参考以下权威母题（可替换数值、函数形式或提问角度生成严谨变式题，不可照抄原题；"
+                        "若基于某道母题改编，请在对应题目的 JSON 中写上 seedId，例如 \"seedId\":\"S1\"）："
+                        + json.dumps(_seed_material_summary(variant_seeds), ensure_ascii=False)
                     )
-                    ai_request = request.model_copy(update={"instruction": f"{request.instruction}\n{seed_note}".strip()[:3000]})
+                    ai_request = ai_request.model_copy(update={"instruction": f"{ai_request.instruction}\n{seed_note}".strip()[:3000]})
+                seed_refs: dict[str, str] = {}
                 raw = await draft_questions(client, ai_request, sources, ai_wanted)
                 figures = StudyFigures(sources.refs)
                 questions, points, assets = await asyncio.to_thread(
                     parse_answer, raw, sources.refs, ai_wanted, set(request.question_types),
-                    accepted_figures=figures, evidence_refs_out=evidence_refs,
+                    accepted_figures=figures,
+                    used_stems=recalled_stems or None,
+                    evidence_refs_out=evidence_refs,
+                    seed_refs_out=seed_refs if variant_seeds else None,
                 )
                 if variant_seeds:
-                    _tag_variant_questions(questions, variant_seeds)
+                    _tag_variant_questions(questions, variant_seeds, seed_refs)
                 if request.verify and questions:
-                    stems = {question_agent.question_key(row) for row in questions}
+                    stems = {question_agent.question_key(row) for row in questions} | recalled_stems
 
                     async def repair_one_round(failed_items):
                         slots = [idx + 1 for idx, _, _ in failed_items]
@@ -884,9 +928,10 @@ def create_router(*, get_job: Callable, conversation_id: Callable, children: Cal
                             slots, accepted_figures=figures,
                             used_stems=stems - {question_agent.question_key(q) for _, q, _ in failed_items},
                             evidence_refs_out=evidence_refs,
+                            seed_refs_out=seed_refs if variant_seeds else None,
                         )
                         if variant_seeds:
-                            _tag_variant_questions(repaired_qs, variant_seeds)
+                            _tag_variant_questions(repaired_qs, variant_seeds, seed_refs)
                         question_agent.merge_knowledge(points, repaired_links, repaired_qs, overwrite=True)
                         assets.extend(repaired_files)
                         return {
@@ -904,7 +949,7 @@ def create_router(*, get_job: Callable, conversation_id: Callable, children: Cal
                     )
                 if recalled_native:
                     combined = [*recalled_native, *questions]
-                    points = ensure_knowledge_points(combined, points)
+                    points = _merge_recalled_and_ai_points(recalled_native, questions, points)
                 else:
                     combined = questions
         except LLMError as exc:
