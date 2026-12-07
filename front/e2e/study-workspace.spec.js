@@ -1743,3 +1743,97 @@ test('switching away from an active practice page and returning keeps the user o
   await expect(study.getByText('已生成 2 道题')).toBeVisible()
   await expect(study.getByRole('button', { name: '返回练习对话' })).toHaveCount(0)
 })
+
+test('verification badges, warnings, and one-click regenerate close the loop from check page to study chat', async ({ page }) => {
+  const mock = new MockApi(page)
+  await mock.install()
+  let callIndex = 0
+  const requests = await captureQuestions(page, () => {
+    callIndex += 1
+    if (callIndex === 1) {
+      return {
+        title: '微积分校验示例',
+        sourceFile: '微积分校验示例.txt',
+        text: '中值定理与求导规则。',
+        knowledge: [POINT],
+        importWarnings: ['1 道题在自动复核中存在分歧或条件疑点，请在「核对题目」查看并确认。'],
+        verificationSummary: { verified: 1, autoFixed: 1, needsReview: 1 },
+        questions: [
+          {
+            id: 'q-v1', type: 'short', stem: '第 1 题：简述闭区间连续的含义。',
+            answer: '区间内每点左右极限等于函数值。', explanation: '定义明确。', options: [],
+            knowledgeIds: [POINT.id], raw: '', confidence: 0.96, warnings: [], enabled: true,
+            verification: { status: 'verified', blindSolved: true, blindMatch: true, selfSufficient: true },
+          },
+          {
+            id: 'q-v2', type: 'short', stem: '第 2 题：求导步骤说明。',
+            answer: '先套用幂函数求导法则。', explanation: '已修正系数。', options: [],
+            knowledgeIds: [POINT.id], raw: '', confidence: 0.88, warnings: [], enabled: true,
+            verification: { status: 'auto_fixed', repaired: true, initialIssues: ['SymPy 导数验算不一致'] },
+          },
+          {
+            id: 'q-v3', type: 'short', stem: '第 3 题：直接用罗尔定理证明存在驻点。',
+            answer: '直接套用。', explanation: '缺少前提条件。', options: [],
+            knowledgeIds: [POINT.id], raw: '', confidence: 0.55, answerNeedsReview: true,
+            warnings: ['题干涉及中值定理但未给出连续/可导等必要前提条件'], enabled: true,
+            verification: { status: 'needs_review', selfSufficient: false, blindMatch: false },
+          },
+        ],
+      }
+    }
+    return {
+      title: '微积分校验示例',
+      sourceFile: '微积分校验示例.txt',
+      text: '中值定理与求导规则。',
+      knowledge: [POINT],
+      importWarnings: [],
+      revisionSummary: '已修订第 3 题，沿用 2 道原题。本版共 3 题。',
+      verificationSummary: { verified: 3, autoFixed: 0, needsReview: 0 },
+      questions: [
+        {
+          id: 'q-v1', type: 'short', stem: '第 1 题：简述闭区间连续的含义。',
+          answer: '区间内每点左右极限等于函数值。', explanation: '定义明确。', options: [],
+          knowledgeIds: [POINT.id], raw: '', confidence: 0.96, warnings: [], enabled: true,
+          verification: { status: 'verified' },
+        },
+        {
+          id: 'q-v2', type: 'short', stem: '第 2 题：求导步骤说明。',
+          answer: '先套用幂函数求导法则。', explanation: '已修正系数。', options: [],
+          knowledgeIds: [POINT.id], raw: '', confidence: 0.88, warnings: [], enabled: true,
+          verification: { status: 'verified' },
+        },
+        {
+          id: 'q-v3-fixed', type: 'short', stem: '第 3 题：设函数在 [a,b] 连续、(a,b) 可导且 f(a)=f(b)，说明罗尔定理结论。',
+          answer: '存在 ξ∈(a,b) 使 f\'(ξ)=0。', explanation: '条件完备。', options: [],
+          knowledgeIds: [POINT.id], raw: '', confidence: 0.96, warnings: [], enabled: true,
+          verification: { status: 'verified', blindSolved: true, blindMatch: true, selfSufficient: true },
+        },
+      ],
+    }
+  })
+
+  await page.goto('/')
+  const { study, embed } = await openPractice(page)
+
+  await study.getByLabel('练习要求').fill('出 3 道中值定理练习题')
+  await study.getByRole('button', { name: '发送' }).click()
+  await expect(study.getByText('已生成 3 道题')).toBeVisible()
+  await expect(study.getByText('已验证 1 · 已自动修正 1 · 待复核 1')).toBeVisible()
+  expect(requests[0].verify).toBe(true)
+
+  // Open check page and verify badges + warning callout
+  await study.getByRole('button', { name: '打开题库' }).last().click()
+  await expect(embed.locator('.verification-badge--verified')).toHaveText('已验证')
+  await expect(embed.locator('.verification-badge--auto_fixed')).toHaveText('已自动修正')
+  await expect(embed.locator('.verification-badge--needs_review')).toHaveText('待复核')
+  await expect(embed.locator('.verification-callout')).toContainText('连续/可导')
+
+  // Click one-click regenerate -> exits check page, auto-submits single-question fix request with bank context
+  await embed.getByRole('button', { name: '一键重出此题' }).click()
+  await expect(study.getByText('已修订第 3 题，沿用 2 道原题。本版共 3 题。')).toBeVisible()
+  expect(requests).toHaveLength(2)
+  expect(requests[1].verify).toBe(true)
+  expect(requests[1].instruction).toContain('第 3 题')
+  expect(requests[1].instruction).toContain('连续/可导')
+  expect(requests[1].previous_bank.questions).toHaveLength(3)
+})

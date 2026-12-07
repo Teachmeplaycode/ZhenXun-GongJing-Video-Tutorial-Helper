@@ -55,12 +55,23 @@ async function generateExplanation(question: ParsedQuestion) {
   }
 }
 
-function requestRegenerate(question: ParsedQuestion) {
+function requestRegenerate(question: ParsedQuestion, autoSubmit = false) {
   const num = questionIndex(question) + 1
-  const instruction = `请重新出第 ${num} 题（保留其余题目），换一道同考点且表述更清晰的题。`
+  const issues = question.warnings.filter((item) => item.trim()).slice(0, 3).join('；')
+  const instruction = issues
+    ? `请只重新出第 ${num} 题（保留其余题目），修正以下校验问题：${issues}。`
+    : `请只重新出第 ${num} 题（保留其余题目），换一道同考点且表述更严谨清晰的题。`
   if (window.parent !== window) {
-    window.parent.postMessage({ channel: 'frameseek-study', type: 'request-practice', instruction }, window.location.origin)
-    aiActionNote.value = `已向练习对话发送第 ${num} 题的重出请求。`
+    window.parent.postMessage({
+      channel: 'frameseek-study',
+      type: 'request-practice',
+      instruction,
+      setId: store.currentSet?.id || '',
+      autoSubmit,
+    }, window.location.origin)
+    aiActionNote.value = autoSubmit
+      ? `已发起第 ${num} 题的一键重出请求。`
+      : `已向练习对话发送第 ${num} 题的重出指令。`
   } else {
     aiActionNote.value = `可在练习对话中输入：「${instruction}」`
   }
@@ -73,8 +84,21 @@ const missingPassageIds = computed(() => new Set(
 ))
 const pendingReview = computed(() => questions.value.filter((question) =>
   !question.ignored && (question.answerNeedsReview || question.optionNeedsReview || question.suggestedType
-    || question.ocrReviewState === 'needs_review' || missingPassageIds.value.has(question.id)),
+    || question.ocrReviewState === 'needs_review' || question.verification?.status === 'needs_review'
+    || missingPassageIds.value.has(question.id)),
 ))
+const verificationStats = computed(() => {
+  let verified = 0
+  let autoFixed = 0
+  let needsReview = 0
+  for (const q of questions.value) {
+    if (q.ignored) continue
+    if (q.verification?.status === 'verified') verified += 1
+    else if (q.verification?.status === 'auto_fixed') autoFixed += 1
+    else if (q.verification?.status === 'needs_review') needsReview += 1
+  }
+  return { total: verified + autoFixed + needsReview, verified, autoFixed, needsReview }
+})
 const typeReviewText = computed(() => {
   const review = store.currentSet?.typeReview
   if (!review) return ''
@@ -263,6 +287,10 @@ const missingTypeOptions = [{ value: 'short', label: '简答题' }, { value: 'bl
           <h1>题库</h1>
           <p class="muted">
             {{ store.currentSet?.sourceFile }} · {{ questions.length }} 题 · 启用 {{ store.enabledQuestions.length }}
+            <template v-if="verificationStats.total">
+              · 已验证 {{ verificationStats.verified }}
+              <template v-if="verificationStats.autoFixed"> · 自动修正 {{ verificationStats.autoFixed }}</template>
+            </template>
             <template v-if="needsReviewCount"> · <span class="text-alert">{{ needsReviewCount }} 题待确认</span></template>
             <template v-if="missingAnswerCount"> · {{ missingAnswerCount }} 题缺答案</template>
           </p>
@@ -437,7 +465,7 @@ const missingTypeOptions = [{ value: 'short', label: '简答题' }, { value: 'bl
             @merge-next="store.mergeWithNext"
             @ignore="store.setQuestionIgnored"
             @ai-explain="generateExplanation(question)"
-            @ai-regenerate="requestRegenerate(question)"
+            @ai-regenerate="(autoSubmit) => requestRegenerate(question, Boolean(autoSubmit))"
           />
         </div>
 

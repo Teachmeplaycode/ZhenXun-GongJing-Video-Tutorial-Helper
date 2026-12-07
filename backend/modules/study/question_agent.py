@@ -270,7 +270,7 @@ def merge_knowledge(points, batch_points, batch_questions):
         points.append(point)
 
 
-async def run(request, client, read_sources, draft, check, finish):
+async def run(request, client, read_sources, draft, check, finish, verify=None):
     yield step("sources", "read_sources", "running", "正在读取出题素材")
     sources = await read_sources()
     yield step("sources", "read_sources", "done", f"已读取《{sources.title}》的 {len(sources.refs)} 条素材，"
@@ -407,6 +407,60 @@ async def run(request, client, read_sources, draft, check, finish):
             if new:
                 yield "observation", {"id": check_id, "text": f"第 {positions[0]} 题已通过校验 · {new[0]['stem'][:180]}"}
             break
+    changed_positions = [i for i, _ in changed]
+    if verify is not None and changed_positions:
+        yield step("verify", "verify_questions", "running",
+                   f"正在对 {len(changed_positions)} 道新题进行盲解复核、公式验算与素材溯源")
+        target_questions = [result_rows[i] for i in changed_positions]
+
+        async def repair_failed(failed_items):
+            if not failed_items:
+                return {}
+            repair_positions = [changed_positions[idx] for idx, _, _ in failed_items]
+            repair_adjustment = {
+                "本轮要求": focus or request.instruction,
+                "对话历史": context["对话历史"],
+                "题位": [
+                    {
+                        "slot": changed_positions[idx],
+                        "待修订原题": short_question(q),
+                        "校验发现问题（必须逐条修正）": issues,
+                    }
+                    for idx, q, issues in failed_items
+                ],
+                "修复说明": "以下题目未通过独立盲解、公式验算或素材溯源核查。请补全缺失前提条件、纠正错误答案/选项或替换为严谨无歧义的新题，原样按 slot 返回。",
+            }
+            raw_repair = await draft(client, request, sources, len(failed_items), repair_adjustment)
+            repaired_qs, repaired_links, repaired_files = await asyncio.to_thread(
+                check, raw_repair, sources.refs, len(failed_items), set(request.question_types),
+                repair_positions, stems - {question_key(q) for _, q, _ in failed_items},
+            )
+            merge_knowledge(points, repaired_links, repaired_qs)
+            assets.extend(repaired_files)
+            stems.update(question_key(row) for row in repaired_qs)
+            return {idx: new_q for (idx, _, _), new_q in zip(failed_items, repaired_qs)}
+
+        verified_questions, summary = await verify(sources, target_questions, assets, repair_failed)
+        for pos, verified_q in zip(changed_positions, verified_questions):
+            result_rows[pos] = verified_q
+        parts = []
+        if summary.get("verified"):
+            parts.append(f"{summary['verified']} 题已验证")
+        if summary.get("autoFixed"):
+            parts.append(f"{summary['autoFixed']} 题已自动修正")
+        if summary.get("needsReview"):
+            parts.append(f"{summary['needsReview']} 题待复核")
+        summary_text = "校验完成：" + ("，".join(parts) if parts else f"{len(verified_questions)} 题已复核")
+        yield step("verify", "verify_questions", "done", summary_text)
+        if summary.get("autoFixed") or summary.get("needsReview"):
+            flagged = [
+                f"第 {pos} 题（{(result_rows[pos].get('verification') or {}).get('status')}）："
+                + "；".join((result_rows[pos].get("warnings") or (result_rows[pos].get("verification") or {}).get("initialIssues") or [])[:2])
+                for pos in changed_positions
+                if (result_rows[pos].get("verification") or {}).get("status") in {"auto_fixed", "needs_review"}
+            ]
+            yield "observation", {"id": "verify-summary", "text": f"{summary_text} · " + " | ".join(flagged[:3])[:260]}
+
     questions = [result_rows[i] for i in sorted(result_rows)]
     result = finish(sources, questions, points, assets)
     if previous:
