@@ -13,25 +13,24 @@ import Wordmark from './components/Wordmark'
 import SnakeMark from './components/SnakeMark'
 import useMobileViewport from './lib/useMobileViewport'
 import DockNav from './components/DockNav'
-import ImportPanel, { loadSampling } from './stages/ImportPanel'
-import { apiUrl, createLinkJob, deleteSource, downloadClip, fetchChapters, fetchCuts, fetchSource, getHealth, getLinkJob, getSession, signOut, linkFrameUrl, retryLinkJob, streamLinkJob, uploadImages, uploadVideo } from './api/client'
+import ImportPanel from './stages/ImportPanel'
+import { apiUrl, deleteSource, downloadClip, fetchChapters, fetchCuts, fetchSource, getHealth, getSession, signOut } from './api/client'
 import useSessionLibrary from './hooks/useSessionLibrary'
+import useWorkspaceNavigation, {
+  DOCKED_SIDEBAR,
+  DRAWER_WORKBENCH,
+  GUIDE_SEEN,
+  rememberConversation,
+  resolveWorkspaceView,
+} from './hooks/useWorkspaceNavigation'
+import useVideoImport, { EMPTY_ANALYSIS, pendingEvidence, visibleScreentext } from './hooks/useVideoImport'
 import { hasConfiguredCloudKey, needsCloudApiSetup } from './lib/envCheck'
 import EvidenceBadge from './components/EvidenceBadge'
 import { EvidenceContext } from './lib/evidence'
-import { mockUpload } from './api/mock'
-import { restoreActiveAnswers, restoreMessages, submitAgentQuestion, useAgentChatSessions } from './api/useAgentChat'
-import { pickFrameCount, syntheticFrames } from './lib/video'
-import { startClientOcr } from './lib/clientOcr'
-import { token } from './lib/tokens'
+import { restoreActiveAnswers, restoreMessages, useAgentChatSessions } from './api/useAgentChat'
 import { DUR, EASE, prefersReducedMotion } from './lib/motion'
 import { captureWindowOrigin } from './lib/window-motion'
-import { fmtTime } from './lib/format'
 import { BRAND } from './config/workspace'
-import { hasSourceIssue, importProgressPatch, videoImportOverview } from './lib/importProgress'
-import { samplingSpec } from './components/SamplingOptions'
-import { loadSwitches } from './components/Composer'
-import { clipIntent } from './lib/clipIntent'
 import './styles/desktop-workspace.css'
 
 const SculptureCanvas = lazy(() => import('./components/SculptureCanvas'))
@@ -59,17 +58,11 @@ const STEPS = [
   { n: '02', label: '解析时间轴', picturesLabel: '读取图片', stages: ['uploading', 'analyzing', 'ready'] },
   { n: '03', label: '对话分析', stages: ['chat', 'pictures'] }, // pictures: an image post's page, straight from import
 ]
-const GUIDE_SEEN = 'zhenxun.guide.v1' // localStorage: the walkthrough has been shown once
-const SAMPLE_META = { name: '示例素材.mp4', size: 0, type: 'video/mp4', duration: 192, width: 1920, height: 1080, sample: true }
-const EMPTY_ANALYSIS = { meta: false, frames: 0, total: 0, missing: 0, index: false, transcript: null, screentext: null }
 const CACHED_SOURCE = { state: 'cache' }
 // Frames sampled before chat may start while the rest keep arriving in the background.
 const EARLY_CHAT_FRAMES = 16
 const WIPE_PIXEL_COUNT = 160
 const WIPE_PIXELS = Array.from({ length: WIPE_PIXEL_COUNT }, (_, index) => index)
-const DOCKED_SIDEBAR = '(min-width: 1100px)'
-const DRAWER_WORKBENCH = '(max-width: 1179px)'
-const SIDEBAR_PREFERENCE = 'frameseek.desktop-sidebar'
 
 function pixelDelay(index, reverse = false) {
   const columns = window.innerWidth <= 860 ? 10 : 16
@@ -79,102 +72,17 @@ function pixelDelay(index, reverse = false) {
   return (reverse ? (columns - 1 - x) + (rows - 1 - y) : x + y) * 0.009
 }
 
-// Missing-frame reasons as sent in a job snapshot (live events carry the message themselves).
-const MISSING_REASONS = {
-  trial: '试看限制，无法读取',
-  unreachable: '播放地址均无法读取',
-  timeout: '读取超时',
-  error: '解码失败',
-  interrupted: '抓取被中断（后端重启）',
-}
-
-// Partial coverage is a normal outcome: say what is missing and keep going.
-function coverageNotice(coverage) {
-  if (!coverage || !coverage.total) return ''
-  if (!coverage.ok) return '没有取到任何画面，仍可基于视频标题和简介对话，也可以稍后补抓'
-  if (!coverage.missing) return ''
-  const ranges = coverage.missing_ranges.slice(0, 3).map(([a, b]) => `${fmtTime(a)}–${fmtTime(b)}`).join('、')
-  const more = coverage.missing_ranges.length > 3 ? ' 等' : ''
-  return `已获取 ${coverage.ok}/${coverage.total} 帧，${ranges}${more} 未取得画面；可以直接对话，也可以补抓`
-}
-
-// Frames in time order: shot-fill keyframes arrive later with higher indexes (backend modules/frames/job.py).
-const byTime = (list) => [...list].sort((a, b) => a.time - b.time)
-
-const screentextActive = (screentext) => ['pending', 'running'].includes(screentext?.status)
-const visibleScreentext = (screentext, enabled = true) =>
-  enabled && screentext?.status !== 'disabled' ? screentext ?? null : null
-
-function readSettingsTab() {
-  const match = /^#\/settings(?:\/(model|routing|quiz|env|accounts|runtime))?\/?$/.exec(window.location.hash)
-  if (!match) return null
-  return match[1] === 'quiz' ? 'routing' : (match[1] || 'model')
-}
-
-function rememberConversation(conversation) {
-  const state = { ...window.history.state }
-  if (conversation) state.frameSeekConversation = conversation
-  else delete state.frameSeekConversation
-  window.history.replaceState(state, '')
-}
-
 export default function App() {
   const desktopApp = typeof window !== 'undefined' && Boolean(window.frameSeekDesktop)
   const mobile = useMobileViewport()
   const [stage, setStage] = useState(() => (desktopApp ? 'chat-lobby' : 'idle'))
   const [importPanelKey, setImportPanelKey] = useState(0)
   const [conversationId, setConversationId] = useState(null)
-  const [studyView, setStudyView] = useState(null)
-  const [studyMounted, setStudyMounted] = useState(false)
-  const quizOpenerRef = useRef(null)
-  const pendingQuizRef = useRef(null)
-  useEffect(() => {
-    if (studyView) setStudyMounted(true)
-  }, [studyView])
-  const flushPendingQuiz = useCallback(() => {
-    const pending = pendingQuizRef.current
-    if (!pending || !quizOpenerRef.current) return
-    pendingQuizRef.current = null
-    Promise.resolve(quizOpenerRef.current(pending.quiz)).then(pending.resolve, pending.reject)
-  }, [])
-  const openStudyQuiz = useCallback((quiz) => {
-    if (quizOpenerRef.current) return quizOpenerRef.current(quiz)
-    return new Promise((resolve, reject) => {
-      pendingQuizRef.current = { quiz, resolve, reject }
-      setStudyMounted(true)
-    })
-  }, [])
   const lastConversation = useRef(null)
   const [viewKey, setViewKey] = useState(null)
-  const [importActivities, setImportActivities] = useState({})
-  const importActivity = importActivities[conversationId || viewKey] || null
   const agentSessions = useAgentChatSessions()
-  const updateActivity = useCallback((id, update) => {
-    setImportActivities((activities) => {
-      const next = update(activities[id])
-      return next === activities[id] ? activities : { ...activities, [id]: next }
-    })
-  }, [])
-  const moveActivity = (draft, id) => {
-    setImportActivities(({ [draft]: activity, ...rest }) => ({ ...rest, [id]: activity }))
-  }
-  const [meta, setMeta] = useState(null)
-  const [video, setVideo] = useState(null)
-  useEffect(() => {
-    if (conversationId && video?.jobId) {
-      lastConversation.current = { conversationId, sourceId: video.jobId }
-    }
-  }, [conversationId, video?.jobId])
-  const [uploadProgress, setUploadProgress] = useState(0)
-  const [maskMounted, setMaskMounted] = useState(false)
-  const [analysis, setAnalysis] = useState(EMPTY_ANALYSIS)
-  const [frames, setFrames] = useState([])
-  const [notice, setNotice] = useState('')
   const [clipToast, setClipToast] = useState(null) // cutting a GIF / MP4: { text, error }
   const [selected, setSelected] = useState([])
-  const [importError, setImportError] = useState('')
-  const [coverage, setCoverage] = useState(null)
-  const [initialMessages, setInitialMessages] = useState([])
   const {
     sessions,
     sessionFolders,
@@ -188,103 +96,63 @@ export default function App() {
     handleDeleteFolder,
     handleMoveSession,
   } = useSessionLibrary()
-  const [historyOpen, setHistoryOpen] = useState(false)
-  const [paletteOpen, setPaletteOpen] = useState(false)
-  const [envSetupOpen, setEnvSetupOpen] = useState(false)
   const inConversation = stage === 'chat' || stage === 'pictures'
   const chatLobby = stage === 'chat-lobby'
   const desktopLayout = !mobile && (inConversation || chatLobby)
-  const [dockedSidebar, setDockedSidebar] = useState(() => window.matchMedia(DOCKED_SIDEBAR).matches)
-  const [sidebarPinned, setSidebarPinned] = useState(() => {
-    try { return localStorage.getItem(SIDEBAR_PREFERENCE) !== '0' } catch { return true }
-  })
-  const [sidebarDrawerOpen, setSidebarDrawerOpen] = useState(false)
-  const sidebarToggleRef = useRef(null)
-  const sidebarOpen = dockedSidebar ? sidebarPinned : sidebarDrawerOpen
-  useEffect(() => {
-    const media = window.matchMedia(DOCKED_SIDEBAR)
-    const onChange = () => {
-      setDockedSidebar(media.matches)
-      setSidebarDrawerOpen(false)
-    }
-    media.addEventListener('change', onChange)
-    return () => media.removeEventListener('change', onChange)
-  }, [])
-  const [settingsTab, setSettingsTab] = useState(readSettingsTab)
-  const [settingsVersion, setSettingsVersion] = useState(0)
-  const [settingsFocus, setSettingsFocus] = useState(null)
-  const [settingsEntranceOrigin, setSettingsEntranceOrigin] = useState(null)
-  const settingsReturnFocus = useRef(null)
-  const openSettings = (tab = 'model', focus = null, control = document.activeElement) => {
-    settingsReturnFocus.current = control?.closest('.more-menu')?.querySelector('.btn--more') || control
-    setSettingsEntranceOrigin(captureWindowOrigin(control))
-    setSettingsFocus(focus)
-    window.history.pushState({ ...window.history.state, frameSeekSettingsFromWorkspace: true }, '', `#/settings/${tab}`)
-    setSettingsTab(tab)
-  }
-  const changeSettingsTab = (tab) => {
-    window.history.replaceState(window.history.state, '', `#/settings/${tab}`)
-    setSettingsTab(tab)
-  }
-  const closeSettings = useCallback(() => {
-    if (window.history.state?.frameSeekSettingsFromWorkspace) window.history.back()
-    else {
-      window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search)
-      setSettingsEntranceOrigin(null)
-      setSettingsTab(null)
-    }
-  }, [])
-  useEffect(() => {
-    const sync = () => {
-      setSettingsTab(readSettingsTab())
-      setSettingsFocus(null)
-      setSettingsEntranceOrigin(null)
-    }
-    window.addEventListener('popstate', sync)
-    window.addEventListener('hashchange', sync)
-    return () => { window.removeEventListener('popstate', sync); window.removeEventListener('hashchange', sync) }
-  }, [])
-  useLayoutEffect(() => {
-    if (settingsTab || !settingsReturnFocus.current) return
-    const target = settingsReturnFocus.current
-    settingsReturnFocus.current = null
-    if (target.isConnected && target.getClientRects().length) target.focus({ preventScroll: true })
-    if (document.activeElement !== target) document.querySelector('.workspace-rail__settings, .btn--more')?.focus({ preventScroll: true })
-  }, [settingsTab])
+
   const [publicDemo, setPublicDemo] = useState(false) // the web demo: no platform logins
   // The web demo's account: { user, oauth }; the sign-in dialog when open: { mode, reason }.
   const [member, setMember] = useState(null)
-  const [memberDialog, setMemberDialog] = useState(null)
-  const [guideDialog, setGuideDialog] = useState(null) // the mascot's walkthrough; opens by itself on a first visit to the web demo
-  const [docsDialog, setDocsDialog] = useState(null)
-  const [picker, setPicker] = useState(null)
-  const [profileOpen, setProfileOpen] = useState(false) // 我的: the signed-in person's allowance, logins and sign-out
-  const closeGuide = useCallback(() => {
-    setGuideDialog(null)
-    try { localStorage.setItem(GUIDE_SEEN, '1') } catch { /* private mode: it shows again next time */ }
-  }, [])
   const [theme, themeChoice, cycleTheme] = useTheme()
   // A time clicked in an answer: the timeline points at the nearest frame. `key` re-triggers the same time.
   const [seek, setSeek] = useState(null)
   // How cited moments can be looked at again (original / cache / none), and the open player, if any.
   const [source, setSource] = useState(CACHED_SOURCE)
   const [player, setPlayer] = useState(null) // { time, key }
-  const [workbenchOpen, setWorkbenchOpenState] = useState(false)
-  const [workbenchBusy, setWorkbenchBusy] = useState(false)
-  const setWorkbenchOpen = useCallback((open) => {
-    setWorkbenchOpenState(open)
-    if (open) setSidebarDrawerOpen(false)
-    else setPlayer(null)
-  }, [])
-  const setSidebarOpen = (open) => {
-    if (dockedSidebar) {
-      setSidebarPinned(open)
-      try { localStorage.setItem(SIDEBAR_PREFERENCE, open ? '1' : '0') } catch { /* private mode */ }
-    } else {
-      setSidebarDrawerOpen(open)
-      if (open) setWorkbenchOpen(false)
-    }
-  }
+  const onWorkbenchClose = useCallback(() => setPlayer(null), [])
+  const {
+    studyView,
+    setStudyView,
+    studyMounted,
+    quizOpenerRef,
+    openStudyQuiz,
+    flushPendingQuiz,
+    historyOpen,
+    setHistoryOpen,
+    paletteOpen,
+    setPaletteOpen,
+    envSetupOpen,
+    setEnvSetupOpen,
+    dockedSidebar,
+    setSidebarDrawerOpen,
+    sidebarToggleRef,
+    sidebarOpen,
+    setSidebarOpen,
+    settingsTab,
+    settingsVersion,
+    setSettingsVersion,
+    settingsFocus,
+    settingsEntranceOrigin,
+    openSettings,
+    changeSettingsTab,
+    closeSettings,
+    memberDialog,
+    setMemberDialog,
+    guideDialog,
+    setGuideDialog,
+    docsDialog,
+    setDocsDialog,
+    picker,
+    setPicker,
+    profileOpen,
+    setProfileOpen,
+    closeGuide,
+    workbenchOpen,
+    setWorkbenchOpen,
+    workbenchBusy,
+    setWorkbenchBusy,
+  } = useWorkspaceNavigation({ onWorkbenchClose })
+
   const [visionEnabled, setVisionEnabled] = useState(true)
   useEffect(() => {
     getHealth().then((health) => {
@@ -318,47 +186,8 @@ export default function App() {
         }
       }
     }).catch(() => {})
-  }, [])
-  const sourceJob = video?.jobId
-  const visibleJob = useRef(null)
-  useLayoutEffect(() => { visibleJob.current = sourceJob }, [sourceJob])
-  const retrying = Boolean(importActivity?.sources.find((item) => sourceJob && item.id === sourceJob)?.retrying)
-  const analysisDone = analysis.index
-  const ocrMode = video?.ocrMode || 'server'
-  const ocrActive = screentextActive(analysis.screentext)
-  useEffect(() => {
-    if (!sourceJob || !ocrActive || !['hybrid', 'local'].includes(ocrMode)) return undefined
-    return startClientOcr(sourceJob, { mode: ocrMode })
-  }, [sourceJob, ocrMode, ocrActive])
-  const sourceOcrStops = useRef(new Map())
-  useEffect(() => {
-    const stops = sourceOcrStops.current
-    const others = (stage === 'chat' || stage === 'pictures' ? importActivity?.sources || [] : [])
-      .filter((item) => item.id && item.id !== sourceJob && screentextActive(item.screentext)
-        && ['hybrid', 'local'].includes(item.ocrMode))
-    const ids = new Set(others.map((item) => item.id))
-    for (const [id, stop] of stops) {
-      if (ids.has(id)) continue
-      stop()
-      stops.delete(id)
-    }
-    for (const { id, ocrMode: mode } of others) {
-      if (!stops.has(id)) stops.set(id, startClientOcr(id, { mode }))
-    }
-  }, [importActivity?.sources, sourceJob, stage])
-  useEffect(() => () => {
-    sourceOcrStops.current.forEach((stop) => stop())
-    sourceOcrStops.current.clear()
-  }, [])
-  useEffect(() => {
-    setPlayer(null)
-    if (!sourceJob) return undefined
-    const ctl = new AbortController()
-    fetchSource(sourceJob, { signal: ctl.signal }).catch(() => null).then((next) => {
-      if (!ctl.signal.aborted) setSource(next ?? CACHED_SOURCE)
-    })
-    return () => ctl.abort()
-  }, [sourceJob, analysisDone])
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+
   const [pictureFocus, setPictureFocus] = useState(null) // { index, key }: an answer's 「第 n 张」 shows that picture
   const focusPicture = (index) => setPictureFocus({ index: Math.floor(index), key: Date.now() })
   const [extraFrames, setExtraFrames] = useState([]) // replayed / closer-look frames from the chat, shown on the timeline
@@ -370,6 +199,160 @@ export default function App() {
   const [activeChapter, setActiveChapter] = useState(null) // index picked in the workbench, lit on the timeline
   const [hoverChapter, setHoverChapter] = useState(null) // index pointed at in the workbench
   const [chatBusy, setChatBusy] = useState(false) // an answer or a replay in progress: no new replay meanwhile
+  const [clip, setClip] = useState(null) // { start, end } framed on the timeline to ask about
+  const [replayRequest, setReplayRequest] = useState(null) // { start, end, key, jobId } framed to replay now
+  // Start each conversation with the filmstrip folded into the composer.
+  const [timelineOpen, setTimelineOpen] = useState(false)
+  const [timelineTime, setTimelineTime] = useState(0)
+  const [timelinePulse, setTimelinePulse] = useState(0)
+  const seekTimeline = (time) => {
+    setTimelineOpen(true)
+    setTimelineTime(time)
+    setSeek({ time, key: Date.now() })
+  }
+
+  const sculptureLayerRef = useRef(null)
+  const uiLayerRef = useRef(null)
+  const slideRef = useRef(null)
+  const maskRef = useRef(null)
+  const contourRef = useRef(null)
+  const wipeRef = useRef(null)
+  const abortRef = useRef(null) // the currently visible timeline and sample
+  const sessionRequestRef = useRef(null)
+  const navigationRef = useRef(null)
+
+  useLayoutEffect(() => () => {
+    abortRef.current?.abort()
+    sessionRequestRef.current?.abort()
+    navigationRef.current?.kill()
+  }, [])
+
+  const onResetExtras = useCallback(() => {
+    setReplayRequest(null)
+    setSelected([])
+    setExtraFrames([])
+    setHiddenExtras(new Set())
+    setCited([])
+    setClip(null)
+    setActiveChapter(null)
+    setHoverChapter(null)
+    setPictureFocus(null)
+  }, [])
+
+  // Container refresh: pixel cells cover the workspace, `apply` swaps the content behind them at the
+  // peak, then the cells release diagonally like extracted video frames. The snake mark either flies
+  // to `snakeTo` (an {x, y} offset from the centre) or fades where it is.
+  const wipeThrough = useCallback((apply, snakeTo = null) => {
+    loadChatStage().catch(() => {})
+    navigationRef.current?.kill()
+    const wipe = wipeRef.current
+    if (prefersReducedMotion() || !wipe) {
+      apply()
+      return Promise.resolve(true)
+    }
+    const wipeSnake = wipe.querySelector('.wipe__snake')
+    const pixels = [...wipe.querySelectorAll('.wipe__pixel')]
+    return new Promise((resolve) => {
+      const finish = (completed) => {
+        navigationRef.current = null
+        resolve(completed)
+      }
+      navigationRef.current = gsap.timeline({ onComplete: () => finish(true), onInterrupt: () => finish(false) })
+        .set(wipe, { display: 'block' })
+        .set(pixels, { scale: 0, transformOrigin: '50% 50%' })
+        .set(wipeSnake, { opacity: 0, scale: 0.84, x: 0, y: 6, rotation: 0 })
+        .to(pixels, { scale: 1.035, duration: 0.2, ease: EASE.enter, stagger: (index) => pixelDelay(index) }, 0)
+        .to(wipeSnake, { opacity: 1, scale: 1, x: 0, y: 0, rotation: 0, duration: 0.28, ease: EASE.enter }, 0.24)
+        .add(apply, 0.44)
+        .to(wipeSnake, snakeTo
+          ? { ...snakeTo, scale: 0.32, opacity: 0, duration: 0.42, ease: EASE.enter }
+          : { opacity: 0, scale: 0.7, duration: 0.24, ease: EASE.exit }, 0.56)
+        .to(pixels, { scale: 0, duration: 0.2, ease: EASE.exit, stagger: (index) => pixelDelay(index, true) }, 0.58)
+        .set(wipe, { display: 'none' })
+        .set(pixels, { clearProps: 'transform' })
+        .set(wipeSnake, { clearProps: 'all' })
+    })
+  }, [])
+
+  const {
+    importActivities,
+    importActivity,
+    updateActivity,
+    meta,
+    video,
+    sourceJob,
+    retrying,
+    uploadProgress,
+    maskMounted,
+    setMaskMounted,
+    analysis,
+    setAnalysis,
+    frames,
+    setFrames,
+    notice,
+    setNotice,
+    importError,
+    setImportError,
+    coverage,
+    initialMessages,
+    setInitialMessages,
+    watchingSources,
+    applyLinkEvent,
+    followLinkJob,
+    sourceFromJob,
+    watchSource,
+    displayJob,
+    addConversationLinks,
+    retrySource,
+    retryMissing,
+    start,
+    resetImportMedia,
+  } = useVideoImport({
+    mobile,
+    publicDemo,
+    member,
+    stage,
+    setStage,
+    conversationId,
+    setConversationId,
+    viewKey,
+    setViewKey,
+    agentSessions,
+    refreshSessions,
+    setStudyView,
+    setWorkbenchOpen,
+    setMemberDialog,
+    setTimelineOpen,
+    setTimelineTime,
+    setSeek,
+    setChapterRevision,
+    onResetExtras,
+    wipeThrough,
+    sculptureLayerRef,
+    uiLayerRef,
+    slideRef,
+    maskRef,
+    contourRef,
+    abortRef,
+    sessionRequestRef,
+    navigationRef,
+  })
+
+  useEffect(() => {
+    if (conversationId && video?.jobId) {
+      lastConversation.current = { conversationId, sourceId: video.jobId }
+    }
+  }, [conversationId, video?.jobId])
+  const analysisDone = analysis.index
+  useEffect(() => {
+    setPlayer(null)
+    if (!sourceJob) return undefined
+    const ctl = new AbortController()
+    fetchSource(sourceJob, { signal: ctl.signal }).catch(() => null).then((next) => {
+      if (!ctl.signal.aborted) setSource(next ?? CACHED_SOURCE)
+    })
+    return () => ctl.abort()
+  }, [sourceJob, analysisDone])
   useEffect(() => {
     if (!inConversation || !conversationId || !video?.jobId) return
     const answering = agentSessions.snapshot(conversationId, []).some(
@@ -377,21 +360,19 @@ export default function App() {
     )
     rememberConversation({ id: conversationId, sourceId: video.jobId, answering })
   }, [agentSessions, inConversation, conversationId, video?.jobId, chatBusy])
-  const [clip, setClip] = useState(null) // { start, end } framed on the timeline to ask about
-  const [replayRequest, setReplayRequest] = useState(null) // { start, end, key, jobId } framed to replay now
   // A stretch framed on the timeline (or the phone's picker): replay it, ask about it, or cut it out.
-  const onRangeAction = (start, end, action) => {
-    if (action === 'play') setReplayRequest({ start, end, key: Date.now(), jobId: video?.jobId })
-    else if (action === 'gif' || action === 'mp4') cutClip(start, end, action)
-    else setClip({ start, end })
+  const onRangeAction = (startTime, endTime, action) => {
+    if (action === 'play') setReplayRequest({ start: startTime, end: endTime, key: Date.now(), jobId: video?.jobId })
+    else if (action === 'gif' || action === 'mp4') cutClip(startTime, endTime, action)
+    else setClip({ start: startTime, end: endTime })
   }
-  const cutClip = async (start, end, format) => {
+  const cutClip = async (startTime, endTime, format) => {
     const jobId = video?.jobId
     if (!jobId) return
-    const long = format === 'gif' ? end - start > 10 : end - start > 60
+    const long = format === 'gif' ? endTime - startTime > 10 : endTime - startTime > 60
     setClipToast({ text: `正在截取 ${format.toUpperCase()}${long ? `（只取前 ${format === 'gif' ? 10 : 60} 秒）` : ''}…` })
     try {
-      const name = await downloadClip(jobId, start, end, format)
+      const name = await downloadClip(jobId, startTime, endTime, format)
       setClipToast({ text: `已保存 ${name}` })
     } catch (err) {
       setClipToast({ text: err.message, error: true })
@@ -439,616 +420,11 @@ export default function App() {
     poll(0)
     return () => { stopped = true; clearTimeout(timer) }
   }, [video?.jobId, inChat, chapterRevision])
-  // Start each conversation with the filmstrip folded into the composer.
-  const [timelineOpen, setTimelineOpen] = useState(false)
-  const [timelineTime, setTimelineTime] = useState(0)
-  const [timelinePulse, setTimelinePulse] = useState(0)
-  const seekTimeline = (time) => {
-    setTimelineOpen(true)
-    setTimelineTime(time)
-    setSeek({ time, key: Date.now() })
-  }
-
-  const sculptureLayerRef = useRef(null)
-  const uiLayerRef = useRef(null)
-  const slideRef = useRef(null)
-  const maskEnterRef = useRef(null)
-  const maskRef = useRef(null)
-  const contourRef = useRef(null)
-  const wipeRef = useRef(null)
-  const abortRef = useRef(null) // the currently visible timeline and sample
-  const importControllerRef = useRef(null) // sources keep parsing when the view changes
-  const watchingSources = useRef(new Map())
-  const sourceRetries = useRef(new Set())
-  const importSequence = useRef(0)
-  const sessionRequestRef = useRef(null)
-  const navigationRef = useRef(null)
-
-  useLayoutEffect(() => () => {
-    abortRef.current?.abort()
-    importControllerRef.current?.abort()
-    sessionRequestRef.current?.abort()
-    navigationRef.current?.kill()
-  }, [])
 
   // Refresh after the backend has assigned the new conversation an ID.
   useEffect(() => {
     if (stage === 'idle' || chatLobby || historyOpen || paletteOpen || (desktopLayout && sourceJob)) refreshSessions()
   }, [stage, chatLobby, historyOpen, paletteOpen, desktopLayout, sourceJob, refreshSessions])
-
-  useEffect(() => {
-    const onKeyDown = (e) => {
-      if (e.isComposing || e.altKey || e.shiftKey) return
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault()
-        setPaletteOpen((open) => !open)
-      }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [])
-
-  // §7.1 idle_to_uploading: the import slide opens into a window that grows to the full screen,
-  // revealing the contour terrain through it, while the headline lifts away and the model recedes.
-  // Keyed on the mask only: a fast upload must not cut the opening short.
-  useLayoutEffect(() => {
-    if (!maskMounted || !maskRef.current) return undefined
-    const mask = maskRef.current
-    const frame = mask.querySelector('.upload-mask__frame')
-    const vw = window.innerWidth
-    const vh = window.innerHeight
-    const r = slideRef.current?.getBoundingClientRect()
-    const box = r && r.width
-      ? { t: r.top, r: vw - r.right, b: vh - r.bottom, l: r.left, rad: 8 }
-      : { t: vh / 2, r: vw / 2, b: vh / 2, l: vw / 2, rad: 8 }
-    const apply = () => {
-      mask.style.clipPath = `inset(${box.t}px ${box.r}px ${box.b}px ${box.l}px round ${box.rad}px)`
-      Object.assign(frame.style, { top: `${box.t}px`, right: `${box.r}px`, bottom: `${box.b}px`, left: `${box.l}px`, borderRadius: `${box.rad}px` })
-    }
-    const heroParts = uiLayerRef.current?.querySelectorAll('[data-exit]') ?? []
-    const slideBody = slideRef.current?.querySelector('.import-slide__body')
-    const entering = mask.querySelectorAll('[data-enter]')
-    const tl = gsap.timeline()
-    maskEnterRef.current = tl
-    if (prefersReducedMotion()) {
-      tl.set(mask, { opacity: 1, clipPath: 'none' }).set(contourRef.current, { opacity: 1 }).set(sculptureLayerRef.current, { opacity: 0 })
-      return () => tl.kill()
-    }
-    apply()
-    tl.set(mask, { opacity: 1 })
-      .set(frame, { opacity: 1 })
-      .to(slideBody, { opacity: 0, duration: DUR.micro, ease: EASE.exit }, 0)
-      .to(heroParts, { opacity: 0, y: -12, duration: DUR.short, ease: EASE.exit, stagger: 0.04 }, 0)
-      .to(sculptureLayerRef.current, { opacity: 0, scale: 0.96, duration: DUR.medium, ease: EASE.move }, 0)
-      .to(slideRef.current, { opacity: 0, duration: DUR.short, ease: EASE.move }, 0.1)
-      .to(box, { t: 0, r: 0, b: 0, l: 0, rad: 0, duration: DUR.long, ease: EASE.expand, onUpdate: apply }, 0.12)
-      .fromTo(contourRef.current, { opacity: 0 }, { opacity: 1, duration: DUR.medium, ease: EASE.enter }, 0.12)
-      .to(frame, { opacity: 0, duration: DUR.short, ease: EASE.enter }, 1.15)
-      .set(mask, { clipPath: 'none' })
-      .fromTo(entering, { opacity: 0, y: 12 }, { opacity: 1, y: 0, duration: DUR.short, ease: EASE.enter, stagger: 0.06 }, 1.0)
-    return () => tl.kill()
-  }, [maskMounted]) // eslint-disable-line react-hooks/exhaustive-deps
-
-  // Leaving the upload screen: it wipes up like a curtain onto the analysis scene underneath.
-  const exitMask = async (signal) => {
-    signal.throwIfAborted()
-    if (!maskRef.current) return
-    await waitMaskEnter(signal)
-    return new Promise((resolve, reject) => {
-      signal.throwIfAborted()
-      const onAbort = () => {
-        tl.kill()
-        reject(new DOMException('aborted', 'AbortError'))
-      }
-      const tl = gsap.timeline({ onComplete: () => {
-        signal.removeEventListener('abort', onAbort)
-        resolve()
-      } })
-      signal.addEventListener('abort', onAbort, { once: true })
-      if (prefersReducedMotion()) {
-        tl.set(maskRef.current, { opacity: 0 }).set(sculptureLayerRef.current, { opacity: 1, scale: 1 })
-        return
-      }
-      const mask = maskRef.current
-      const box = { b: 0 }
-      tl.to(mask.querySelectorAll('[data-enter]'), { opacity: 0, y: -12, duration: DUR.short, ease: EASE.exit, stagger: 0.04 }, 0.1)
-        .to(box, {
-          b: 100,
-          duration: DUR.long,
-          ease: EASE.expand,
-          onUpdate: () => { mask.style.clipPath = `inset(0 0 ${box.b}% 0)` },
-        }, 0.2)
-        .fromTo(sculptureLayerRef.current, { opacity: 0, scale: 1.04 }, { opacity: 1, scale: 1, duration: DUR.scene, ease: EASE.move }, 0.4)
-    })
-  }
-
-  const waitMaskEnter = async (signal) => {
-    signal.throwIfAborted()
-    const enter = maskEnterRef.current
-    if (!maskRef.current || !enter || enter.progress() === 1) return
-    await new Promise((resolve, reject) => {
-      const onAbort = () => reject(new DOMException('aborted', 'AbortError'))
-      signal.addEventListener('abort', onAbort, { once: true })
-      enter.eventCallback('onComplete', () => {
-        signal.removeEventListener('abort', onAbort)
-        resolve()
-      })
-    })
-  }
-
-  const applyLinkEvent = (jobId, ev, notes) => {
-    if (ev.type === 'frame' || ev.type === 'missing') {
-      const ok = ev.type === 'frame'
-      setFrames((list) => list.map((f) => (f.index === ev.index
-        ? { ...f, src: ok ? linkFrameUrl(jobId, ev.index) : null, status: ok ? 'ok' : 'missing', reason: ok ? '' : ev.message, reasonCode: ok ? '' : ev.reason }
-        : f)))
-      setAnalysis((a) => ({ ...a, frames: a.frames + (ok ? 1 : 0), missing: a.missing + (ok ? 0 : 1) }))
-    } else if (ev.type === 'slots') {
-      setFrames((list) => byTime([...list, ...ev.slots.map((slot) => ({ index: slot.index, time: slot.time, src: null, status: 'pending' }))]))
-    } else if (ev.type === 'status') {
-      setAnalysis((a) => ({ ...a, status: ev.message }))
-    } else if (ev.type === 'transcript') {
-      setAnalysis((a) => ({ ...a, transcript: { status: ev.status, message: ev.message, count: ev.count } }))
-    } else if (ev.type === 'screentext') {
-      setAnalysis((a) => ({ ...a, screentext: { ...ev } }))
-    } else if (ev.type === 'done') {
-      setCoverage(ev.coverage)
-      setNotice([...notes, coverageNotice(ev.coverage)].filter(Boolean).join('；'))
-      setAnalysis((a) => ({ ...a, index: true, status: '' }))
-      setStage((current) => (current === 'analyzing' ? 'ready' : current))
-    }
-  }
-
-  const followLinkJob = async (jobId, since, signal, notes = [], { onEvent, includeScreentext = true } = {}) => {
-    await streamLinkJob(jobId, since, (event) => {
-      if (signal.aborted || (event.type === 'screentext' && !visibleScreentext(event, includeScreentext))) return
-      onEvent?.(event)
-      applyLinkEvent(jobId, event, notes)
-    }, signal)
-    signal.throwIfAborted()
-    setAnalysis((a) => ({ ...a, index: true, status: '' }))
-    setStage((current) => (current === 'analyzing' ? 'ready' : current))
-  }
-
-  const pendingEvidence = (status) => ['pending', 'running'].includes(status?.status)
-  const sourceFromJob = (job, includeScreentext = true) => {
-    const v = job.video
-    const screentext = visibleScreentext(job.screentext, includeScreentext)
-    return {
-      id: job.job_id, video_id: v.video_id, url: job.url || v.canonical_url, title: v.title || v.video_id, kind: v.kind || 'video',
-      duration: v.duration, platform: v.platform, ocrMode: v.ocr_mode,
-      status: job.running || pendingEvidence(job.transcript) || pendingEvidence(screentext) ? 'reading' : 'done',
-      framesDone: !job.running, ok: job.coverage?.ok ?? 0, missing: job.coverage?.missing ?? 0, total: job.slots.length,
-      reasons: job.coverage?.reasons,
-      transcript: job.transcript, screentext,
-    }
-  }
-
-  const updateSourceRow = (id, test, patch) => updateActivity(id, (activity) => activity && {
-    ...activity, sources: activity.sources.map((source) => test(source)
-      ? { ...source, ...(typeof patch === 'function' ? patch(source) : patch) } : source),
-  })
-
-  const importSignal = () => {
-    if (!importControllerRef.current || importControllerRef.current.signal.aborted) {
-      importControllerRef.current = new AbortController()
-    }
-    return importControllerRef.current.signal
-  }
-
-  const watchSource = (id, job, {
-    onVisibleEvent, includeScreentext = true, waitForSpeech = pendingEvidence(job.transcript),
-    waitForText = pendingEvidence(visibleScreentext(job.screentext, includeScreentext)),
-  } = {}) => {
-    const jobId = job.job_id
-    const current = watchingSources.current.get(jobId)
-    if (current) return current
-    const signal = importSignal()
-    const patch = (value) => updateSourceRow(id, (item) => item.id === jobId, value)
-    let framesDone = !job.running
-    const incomplete = () => !framesDone || waitForSpeech || waitForText
-    const watch = async () => {
-      try {
-        await streamLinkJob(jobId, job.seq || 0, (event) => {
-          if (signal.aborted || (event.type === 'screentext' && !visibleScreentext(event, includeScreentext))) return
-          if (event.type === 'started' || event.type === 'slots') framesDone = false
-          if (event.type === 'done') framesDone = true
-          if (event.type === 'transcript') waitForSpeech = pendingEvidence(event)
-          if (event.type === 'screentext') waitForText = pendingEvidence(event)
-          patch((item) => {
-            const change = importProgressPatch(item, event)
-            return pendingEvidence(change.transcript) || pendingEvidence(change.screentext)
-              ? { ...change, detail: '' } : change
-          })
-          onVisibleEvent?.(event)
-        }, signal, { incomplete })
-        if (incomplete()) throw new Error('与解析服务的连接中断，请恢复解析')
-        if (!signal.aborted) patch({ status: 'done', detail: '', error: '' })
-      } catch (err) {
-        if (!signal.aborted) patch({ status: 'failed', error: err.message })
-      } finally {
-        watchingSources.current.delete(jobId)
-      }
-    }
-    const task = watch()
-    watchingSources.current.set(jobId, task)
-    return task
-  }
-
-  const displayJob = (job, { isImport = false, file, includeScreentext = true } = {}) => {
-    const v = job.video
-    const item = sourceFromJob(job, includeScreentext)
-    const nextFrames = byTime(job.slots.map((slot) => ({
-      index: slot.index, time: slot.time, src: slot.status === 'ok' ? linkFrameUrl(item.id, slot.index) : null,
-      status: slot.status || 'pending', reasonCode: slot.reason,
-      reason: slot.status === 'missing' ? MISSING_REASONS[slot.reason] || slot.reason : '',
-    })))
-    setMeta({ name: file?.name || item.title, size: file?.size || 0, duration: v.duration, width: 0, height: 0,
-      link: v.platform !== 'local', backend: true, sample: false, platform: v.platform, videoId: v.video_id,
-      author: v.author, part: v.part, partCount: v.parts?.length || 0, kind: item.kind, description: v.description || '',
-      tags: v.tags || [], stats: v.stats || {} })
-    setVideo({ videoId: item.id, jobId: item.id, task: job.task, title: item.title, description: v.description,
-      ocrMode: includeScreentext ? v.ocr_mode || 'server' : 'server' })
-    setFrames(nextFrames)
-    setCoverage(job.coverage)
-    setAnalysis({ ...EMPTY_ANALYSIS, meta: true, frames: item.ok, missing: item.missing, total: item.total,
-      transcript: item.transcript, screentext: item.screentext, index: !job.running || item.kind === 'images' })
-    setNotice(!isImport && job.running ? '' : [...(v.notes || []), !job.running && coverageNotice(job.coverage)].filter(Boolean).join('；'))
-    return nextFrames
-  }
-
-  const runImport = async ({ links, file, images, task, sampling }, draftKey, viewSignal) => {
-    const signal = importSignal()
-    const autoWatch = !task && Boolean(links?.length)
-    const localName = file?.name || `${images?.length || 0} 张图片`
-    const sources = links?.length ? links.map((url, order) => ({ key: `${draftKey}:${order}`, url, title: url, order, sampling, status: 'resolving' }))
-      : [{ title: localName, status: 'uploading', upload: 0 }]
-    let key = draftKey
-    let rootId = null
-    let rootItem = null
-    let destination = 'chat'
-    let pageSwapped = false
-    updateActivity(key, () => ({ task, autoWatch, sources, showActivity: true }))
-    wipeThrough(() => {
-      if (viewSignal.aborted) return
-      pageSwapped = true
-      setStage(destination)
-    })
-
-    const update = (index, patch) => updateActivity(key, (activity) => activity && {
-      ...activity, sources: activity.sources.map((source, i) => i === index ? { ...source, ...patch } : source),
-    })
-    const importOne = async (source, index) => {
-      try {
-        const onProgress = (upload) => update(index, { upload })
-        const job = source.url
-          ? await createLinkJob(source.url, { task: rootId ? '' : task, sampling, sessionId: rootId, sourceOrder: index, signal })
-          : images?.length
-            ? await uploadImages(images, { task, signal, onProgress })
-            : await uploadVideo(file, { task, sampling, signal, onProgress })
-        signal.throwIfAborted()
-        const primary = !rootId
-        const includeScreentext = job.video.kind === 'images' || sampling?.ocr_fps !== 0
-        const item = sourceFromJob(job, includeScreentext)
-        if (primary) {
-          rootId = job.session_id || job.job_id
-          rootItem = item
-          moveActivity(key, rootId)
-          key = rootId
-          if (!viewSignal.aborted) {
-            setConversationId(rootId)
-            displayJob(job, { isImport: true, file, includeScreentext })
-            if (item.kind === 'images') {
-              destination = 'pictures'
-              if (pageSwapped) setStage(destination)
-            }
-          }
-          refreshSessions()
-        }
-        update(index, { ...item, url: source.url })
-        if (primary || item.status === 'reading') watchSource(key, job, {
-          includeScreentext,
-          onVisibleEvent: primary ? (event) => {
-            if (!viewSignal.aborted) applyLinkEvent(job.job_id, event, job.video.notes || [])
-          } : undefined,
-        })
-        return item
-      } catch (err) {
-        if (!signal.aborted) update(index, { status: 'failed', error: err.message, retryable: err.retryable })
-        return null
-      }
-    }
-
-    // The first working source anchors the conversation. Once it exists, the rest resolve in parallel.
-    let next = 0
-    while (next < sources.length && !rootId && !signal.aborted) {
-      await importOne(sources[next], next)
-      next += 1
-    }
-    const others = await Promise.all(sources.slice(next).map((source, index) => importOne(source, next + index)))
-    if (!rootId || signal.aborted) return
-    if (viewSignal.aborted && !agentSessions.snapshot(rootId, []).length) {
-      const ready = [rootItem, ...others.filter(Boolean)]
-      const overview = autoWatch ? videoImportOverview(ready) : null
-      const initial = task && (rootItem.kind === 'images' || !clipIntent(task)) ? {
-        question: task, options: { ...loadSwitches(), sourceIds: ready.map((item) => item.id) },
-      } : overview
-      if (initial && submitAgentQuestion({
-        agentSessions, conversationKey: rootId, videoId: rootItem.id,
-        video: { jobId: rootItem.id, title: rootItem.title }, sources: ready, ...initial,
-      })) updateActivity(rootId, (activity) => activity && { ...activity, submitted: true })
-    }
-    refreshSessions()
-  }
-
-  const addConversationLinks = (links, task, switches) => {
-    if (!conversationId) return false
-    const key = conversationId
-    const signal = importSignal()
-    const batchId = ++importSequence.current
-    const sampling = samplingSpec(loadSampling())
-    const order = importActivity?.sources.length || 1
-    const items = links.map((url, index) => ({
-      key: `${batchId}:${index}`, url, title: url, order: order + index, sampling, status: 'resolving',
-    }))
-    updateActivity(key, (activity) => ({
-      ...activity, sources: [...(activity?.sources || []), ...items], showActivity: true,
-    }))
-    return Promise.all(items.map(async (source) => {
-      const match = (item) => item.key === source.key
-      try {
-        const job = await createLinkJob(source.url, { sessionId: key, sourceOrder: source.order, sampling, signal })
-        if (signal.aborted) return null
-        const item = sourceFromJob(job, job.video.kind === 'images' || sampling.ocr_fps !== 0)
-        updateSourceRow(key, match, { ...item, url: source.url })
-        if (item.status === 'reading') watchSource(key, job, { includeScreentext: job.video.kind === 'images' || sampling.ocr_fps !== 0 })
-        return item
-      } catch (err) {
-        if (!signal.aborted) updateSourceRow(key, match, { status: 'failed', error: err.message, retryable: err.retryable })
-        return null
-      }
-    })).then((results) => {
-      if (signal.aborted) return []
-      const imported = results.filter(Boolean)
-      const sourceIds = imported.map((item) => item.id)
-      if (task && sourceIds.length) {
-        submitAgentQuestion({
-          agentSessions, conversationKey: key, initialMessages, videoId: video.jobId, video,
-          sources: imported, question: task, options: { ...switches, sourceIds },
-        })
-      }
-      refreshSessions()
-      return sourceIds
-    })
-  }
-
-  const retrySource = async (source) => {
-    let key = conversationId || viewKey
-    if (!key || !source?.id && !source?.url) return
-    const lock = source.id || (conversationId ? source.key || source.url : key)
-    if (sourceRetries.current.has(lock)) return
-    sourceRetries.current.add(lock)
-    const signal = importSignal()
-    const match = (item) => source.key ? item.key === source.key : source.id ? item.id === source.id : item.url === source.url
-    const patch = (value) => {
-      if (!signal.aborted) updateSourceRow(key, match, value)
-    }
-    const watch = (job, options = {}) => {
-      const viewSignal = options.viewSignal || (visibleJob.current === job.job_id ? abortRef.current?.signal : null)
-      return watchSource(key, job, { ...options, onVisibleEvent: (event) => {
-        if (viewSignal && !viewSignal.aborted) applyLinkEvent(job.job_id, event, job.video?.notes || [])
-      } })
-    }
-
-    updateActivity(key, (activity) => activity && { ...activity, showActivity: true })
-    patch({ retrying: true, retryError: '' })
-    try {
-      if (!source.id) {
-        const viewSignal = abortRef.current?.signal
-        patch({ status: 'resolving', error: '' })
-        const job = await createLinkJob(source.url, {
-          task: conversationId ? '' : importActivity?.task,
-          sampling: source.sampling, sessionId: conversationId, sourceOrder: source.order, signal,
-        })
-        signal.throwIfAborted()
-        const includeScreentext = job.video.kind === 'images' || source.sampling?.ocr_fps !== 0
-        if (!conversationId) {
-          const root = job.session_id || job.job_id
-          moveActivity(key, root)
-          key = root
-          if (!viewSignal?.aborted) {
-            setConversationId(root)
-            displayJob(job, { isImport: true, includeScreentext })
-            setStage(job.video.kind === 'images' ? 'pictures' : 'chat')
-          }
-        }
-        const next = sourceFromJob(job, includeScreentext)
-        patch({ ...next, url: source.url, error: '', retryable: undefined })
-        refreshSessions()
-        if (next.status === 'reading') await watch(job, { includeScreentext, viewSignal: conversationId ? null : viewSignal })
-        return
-      }
-
-      const refreshSource = async () => {
-        const job = await getLinkJob(source.id, { signal })
-        signal.throwIfAborted()
-        const next = sourceFromJob(job)
-        patch({ ...next, url: next.url || source.url, error: '', retryError: '' })
-        if (visibleJob.current === source.id && !abortRef.current?.signal.aborted) displayJob(job)
-        return { job, next }
-      }
-      if (source.status === 'failed') {
-        const { job, next } = await refreshSource()
-        if (next.status === 'reading') {
-          await watch(job, { waitForSpeech: pendingEvidence(next.transcript), waitForText: pendingEvidence(next.screentext) })
-          return
-        }
-        if (!hasSourceIssue(next)) return
-      }
-
-      const { retrying: count, transcript, screentext, since } = await retryLinkJob(source.id, { signal })
-      signal.throwIfAborted()
-      if (!count && !transcript && !screentext) {
-        const { job, next } = await refreshSource()
-        if (next.status === 'reading') await watch(job, { waitForSpeech: pendingEvidence(next.transcript), waitForText: pendingEvidence(next.screentext) })
-        else if (hasSourceIssue(next)) patch({ retryError: '暂时没有可重新执行的解析项' })
-        return
-      }
-      const speech = transcript ? { status: 'running', message: '正在重新转写语音', count: 0 } : null
-      const screen = screentext ? { status: 'running', message: '正在重新识别画面文字', count: 0 } : null
-      const detail = [count ? `正在补抓 ${count} 帧` : '', speech?.message, screen?.message].filter(Boolean).join('，')
-      patch((item) => ({
-        status: 'reading', error: '', missing: Math.max(0, item.missing - count), framesDone: count ? false : item.framesDone, detail,
-        ...(speech ? { transcript: speech } : {}), ...(screen ? { screentext: screen } : {}),
-      }))
-      if (visibleJob.current === source.id && !abortRef.current?.signal.aborted) {
-        if (count) setFrames((list) => list.map((frame) => frame.status === 'missing' && frame.reasonCode !== 'trial'
-          ? { ...frame, status: 'pending', reason: '' } : frame))
-        setAnalysis((current) => ({ ...current, missing: Math.max(0, current.missing - count),
-          ...(speech ? { transcript: speech } : {}), ...(screen ? { screentext: screen } : {}),
-        }))
-        if (speech || screen) setChapterRevision((n) => n + 1)
-      }
-      await watch({ job_id: source.id, seq: since, running: Boolean(count) }, { waitForSpeech: transcript, waitForText: screentext })
-    } catch (err) {
-      patch(source.id ? { retryError: err.message } : { status: 'failed', error: err.message, retryable: err.retryable })
-    } finally {
-      sourceRetries.current.delete(lock)
-      patch({ retrying: false })
-    }
-  }
-
-  const retryMissing = () => retrySource(importActivity?.sources.find((item) => item.id === sourceJob) || { id: sourceJob })
-
-  const start = useCallback(async ({ file, task, links = null, images = null, sampling = null, trigger = document.activeElement, onAccepted }) => {
-    // The wipe blocks pointer input while the focused importer can still receive Enter.
-    if (navigationRef.current) return
-    if (publicDemo && member && !member.user) { // the web demo: importing needs an account
-      setMemberDialog({
-        mode: 'register',
-        reason: '登录后才能导入视频和提问。可以直接点「游客体验」试用，或注册一个账号。',
-        entranceOrigin: captureWindowOrigin(trigger),
-      })
-      return
-    }
-    onAccepted?.()
-    setStudyView(null)
-    sessionRequestRef.current?.abort()
-    abortRef.current?.abort()
-    const controller = new AbortController()
-    abortRef.current = controller
-    const { signal } = controller
-    const draftKey = `import-${++importSequence.current}`
-    setConversationId(null)
-    setViewKey(draftKey)
-    setAnalysis(EMPTY_ANALYSIS)
-    setFrames([])
-    setNotice('')
-    setReplayRequest(null)
-    setSelected([]); setExtraFrames([]); setHiddenExtras(new Set()); setCited([]); setClip(null); setActiveChapter(null); setHoverChapter(null); setPictureFocus(null)
-    setUploadProgress(0)
-    setVideo(null)
-    setImportError('')
-    setCoverage(null)
-    setInitialMessages([])
-    setTimelineOpen(false)
-    setTimelineTime(0)
-    setWorkbenchOpen(false)
-    setSeek(null)
-    if (links?.length || file || images?.length) {
-      await runImport({ links, file, images, task, sampling }, draftKey, signal)
-      return
-    }
-
-    // The sample: a scripted demo on placeholder frames, with mocked upload and answers.
-    const nextMeta = SAMPLE_META
-    const openSample = () => {
-      setMeta(nextMeta)
-      setMaskMounted(!mobile)
-      setStage('uploading')
-    }
-    try {
-      if (mobile) {
-        if (!await wipeThrough(openSample)) return
-        signal.throwIfAborted()
-      } else openSample()
-      const uploaded = await mockUpload(null, {
-        onProgress: (progress) => { if (!signal.aborted) setUploadProgress(progress) },
-        signal,
-      })
-      signal.throwIfAborted()
-      setVideo({ videoId: uploaded.video_id, task })
-      if (mobile) {
-        if (!await wipeThrough(() => setStage('analyzing'))) return
-      } else {
-        await waitMaskEnter(signal)
-        signal.throwIfAborted()
-        setStage('analyzing')
-        await exitMask(signal)
-        setMaskMounted(false)
-      }
-      signal.throwIfAborted()
-
-      setAnalysis((a) => ({ ...a, meta: true }))
-      const total = pickFrameCount(nextMeta.duration)
-      setAnalysis((a) => ({ ...a, total }))
-      const list = syntheticFrames(total, nextMeta.duration, {
-        surface: token('--bg-surface-alt'),
-        line: token('--border-strong'),
-        ink: token('--text-secondary'),
-      })
-      for (let i = 0; i < list.length; i += 1) {
-        // Keep the demo slow enough for the frame queue to read as real work,
-        // rather than flashing past as a decorative transition.
-        await new Promise((r) => setTimeout(r, 80))
-        if (signal.aborted) throw new DOMException('aborted', 'AbortError')
-        setFrames(list.slice(0, i + 1))
-        setAnalysis((a) => ({ ...a, frames: i + 1 }))
-      }
-      await new Promise((r) => setTimeout(r, 600))
-      signal.throwIfAborted()
-      setFrames(list)
-      setAnalysis((a) => ({ ...a, index: true }))
-      setStage('ready')
-    } catch (err) {
-      if (!signal.aborted && err.name !== 'AbortError') setNotice(err.message)
-    }
-  }, [publicDemo, member, mobile, setWorkbenchOpen])
-
-  // Container refresh: pixel cells cover the workspace, `apply` swaps the content behind them at the
-  // peak, then the cells release diagonally like extracted video frames. The snake mark either flies
-  // to `snakeTo` (an {x, y} offset from the centre) or fades where it is.
-  const wipeThrough = (apply, snakeTo = null) => {
-    loadChatStage().catch(() => {})
-    navigationRef.current?.kill()
-    const wipe = wipeRef.current
-    if (prefersReducedMotion() || !wipe) {
-      apply()
-      return Promise.resolve(true)
-    }
-    const wipeSnake = wipe.querySelector('.wipe__snake')
-    const pixels = [...wipe.querySelectorAll('.wipe__pixel')]
-    return new Promise((resolve) => {
-      const finish = (completed) => {
-        navigationRef.current = null
-        resolve(completed)
-      }
-      navigationRef.current = gsap.timeline({ onComplete: () => finish(true), onInterrupt: () => finish(false) })
-      .set(wipe, { display: 'block' })
-      .set(pixels, { scale: 0, transformOrigin: '50% 50%' })
-      .set(wipeSnake, { opacity: 0, scale: 0.84, x: 0, y: 6, rotation: 0 })
-      .to(pixels, { scale: 1.035, duration: 0.2, ease: EASE.enter, stagger: (index) => pixelDelay(index) }, 0)
-      .to(wipeSnake, { opacity: 1, scale: 1, x: 0, y: 0, rotation: 0, duration: 0.28, ease: EASE.enter }, 0.24)
-      .add(apply, 0.44)
-      .to(wipeSnake, snakeTo
-        ? { ...snakeTo, scale: 0.32, opacity: 0, duration: 0.42, ease: EASE.enter }
-        : { opacity: 0, scale: 0.7, duration: 0.24, ease: EASE.exit }, 0.56)
-      .to(pixels, { scale: 0, duration: 0.2, ease: EASE.exit, stagger: (index) => pixelDelay(index, true) }, 0.58)
-      .set(wipe, { display: 'none' })
-      .set(pixels, { clearProps: 'transform' })
-      .set(wipeSnake, { clearProps: 'all' })
-    })
-  }
 
   const enterChat = () => {
     // The snake lands on the brand mark: the conversation is "inside" the workbench.
@@ -1230,16 +606,8 @@ export default function App() {
     setWorkbenchOpen(false)
     setSidebarDrawerOpen(false)
     setSeek(null)
-    setMaskMounted(false)
-    setFrames([])
-    setReplayRequest(null)
-    setSelected([]); setExtraFrames([]); setHiddenExtras(new Set()); setCited([]); setClip(null); setActiveChapter(null); setHoverChapter(null); setPictureFocus(null)
-    setMeta(null)
-    setVideo(null)
-    setAnalysis(EMPTY_ANALYSIS)
-    setUploadProgress(0)
-    setNotice('')
-    setCoverage(null)
+    resetImportMedia()
+    onResetExtras()
   }
 
   // Back one level behind the same pixel wipe as going forward: chat → timeline, anything else → import.
@@ -1437,7 +805,7 @@ export default function App() {
 
   const mobileProcessing = mobile && meta && ['uploading', 'analyzing', 'ready'].includes(stage)
   const desktopTitle = chatLobby ? '对话' : video?.title
-  const workspaceView = studyView || (desktopApp || inConversation || chatLobby ? 'chat' : 'home')
+  const workspaceView = resolveWorkspaceView({ studyView, desktopApp, inConversation, chatLobby })
   const studyConversation = conversationId ? { conversationId, sourceId: video?.jobId } : lastConversation.current
 
   const handlePaletteSelect = (payload) => {
