@@ -637,9 +637,20 @@ export const useReviewStore = defineStore('review', {
     updateQuestion(id: string, patch: Partial<ParsedQuestion>) {
       const question = this.currentSet?.questions.find((item) => item.id === id)
       if (!question) return
+      const substantiveEdit = (
+        patch.stem !== undefined
+        || patch.answer !== undefined
+        || patch.options !== undefined
+        || patch.passage !== undefined
+        || patch.blankAnswers !== undefined
+        || patch.type !== undefined
+      )
       if (patch.answer !== undefined && !patch.blankAnswers) question.blankAnswers = undefined
       if (patch.type !== undefined) question.suggestedType = undefined
       Object.assign(question, patch)
+      if (substantiveEdit && patch.verification === undefined && question.verification) {
+        delete question.verification
+      }
       if (patch.enabled !== undefined && patch.enabled) {
         question.ignored = false
         question.ocrReviewState = question.ocrReviewState === 'ignored' ? 'needs_review' : question.ocrReviewState
@@ -650,7 +661,7 @@ export const useReviewStore = defineStore('review', {
 
     confirmQuestionAnswer(id: string, useSuggestion = false) {
       const question = this.currentSet?.questions.find((item) => item.id === id)
-      if (!question || !(question.answerNeedsReview || question.optionNeedsReview)) return
+      if (!question || !(question.answerNeedsReview || question.optionNeedsReview || question.verification?.status === 'needs_review')) return
       if (useSuggestion) {
         if (!question.suggestedAnswer || !canConfirmSuggestedAnswer(question)) return
         if (question.suggestedOptions) question.options = question.suggestedOptions.map((option) => ({ ...option }))
@@ -665,14 +676,26 @@ export const useReviewStore = defineStore('review', {
         if (!canConfirmQuestionAnswer(question)) return
         if (question.answerSource === 'missing') delete question.answerSource
       }
+      const verificationIssues = new Set(question.verification?.issues ?? [])
+      if (question.verification?.status === 'needs_review') {
+        question.verification = {
+          ...question.verification,
+          status: 'verified',
+          manuallyConfirmed: true,
+          issues: [],
+        }
+        question.confidence = Math.max(question.confidence, 0.85)
+      }
       delete question.answerNeedsReview
       delete question.optionNeedsReview
       delete question.suggestedAnswer
       delete question.suggestedOptions
       delete question.answerRepairNote
       question.warnings = question.warnings.filter((warning) =>
-        !['答案与选项不匹配', '选择项不完整或重复', '选项格式无效'].some((prefix) => warning.startsWith(prefix))
-        && warning !== '未确定标准答案，提交后需自评' && warning !== '未识别到标准答案',
+        !verificationIssues.has(warning)
+        && !['答案与选项不匹配', '选择项不完整或重复', '选项格式无效'].some((prefix) => warning.startsWith(prefix))
+        && warning !== '未确定标准答案，提交后需自评' && warning !== '未识别到标准答案'
+        && warning !== '独立盲解或素材溯源复核未完成，请人工核对答案与条件',
       )
       if (isChoiceQuestion(question)) question.answer = canonicalChoiceKey(question.answer)
       this.touchCurrentSet()
@@ -754,6 +777,7 @@ export const useReviewStore = defineStore('review', {
       const option = question?.options[optionIndex]
       if (!option) return
       Object.assign(option, patch)
+      if (question.verification) delete question.verification
       this.touchCurrentSet()
     },
 

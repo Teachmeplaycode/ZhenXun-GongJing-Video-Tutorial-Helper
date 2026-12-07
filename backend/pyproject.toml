@@ -19,6 +19,7 @@ dependencies = [
   "numpy>=2.4.6",
   "markdown-it-py>=4,<5",
   "cryptography>=43",
+  "sympy>=1.13",
 ]
 
 [project.optional-dependencies]

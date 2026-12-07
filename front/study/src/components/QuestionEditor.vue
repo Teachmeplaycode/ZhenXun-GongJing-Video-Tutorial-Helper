@@ -35,8 +35,27 @@ const emit = defineEmits<{
   mergeNext: [id: string]
   ignore: [id: string, ignored: boolean]
   aiExplain: []
-  aiRegenerate: []
+  aiRegenerate: [autoSubmit?: boolean]
 }>()
+
+const verificationStatus = computed(() => props.question.verification?.status)
+const verificationBadgeLabel = computed(() => {
+  if (verificationStatus.value === 'verified') return '已验证'
+  if (verificationStatus.value === 'auto_fixed') return '已自动修正'
+  if (verificationStatus.value === 'needs_review') return '待复核'
+  return ''
+})
+const verificationTooltip = computed(() => {
+  const v = props.question.verification
+  if (!v) return ''
+  const parts: string[] = []
+  if (v.blindSolved) parts.push(v.blindMatch === false ? '盲解存在分歧' : '独立盲解通过')
+  if (v.mathChecked) parts.push(v.mathOk ? 'SymPy 公式验算通过' : 'SymPy 验算异常')
+  if (v.codeChecked) parts.push(v.codeOk ? '沙箱用例全部通过' : '沙箱用例未通过')
+  if (v.groundingChecked) parts.push(v.groundingOk ? '素材溯源一致' : '素材溯源异常')
+  if (v.repaired && v.initialIssues?.length) parts.push(`已自动修正：${v.initialIssues.join('；')}`)
+  return parts.join(' · ')
+})
 
 const visualOnly = computed(() => isVisualOnlyQuestion(props.question))
 const hasQuestionCrop = computed(() => props.question.visual && props.question.visual.source !== 'synthetic_text')
@@ -100,14 +119,35 @@ function patchOption(optionIndex: number, field: keyof QuestionOption, event: Ev
         <span v-if="question.visual" class="page-meta">第 {{ question.visual.pageNumber }} 页</span>
         <span v-if="question.visual?.engine" class="engine-meta">{{ question.visual.engine }}</span>
         <span class="confidence">{{ Math.round(question.confidence * 100) }}%</span>
+        <span
+          v-if="verificationBadgeLabel"
+          class="verification-badge"
+          :class="`verification-badge--${verificationStatus}`"
+          :title="verificationTooltip"
+        >{{ verificationBadgeLabel }}</span>
         <span v-if="question.ocrReviewState === 'needs_review'" class="warning">需确认</span>
         <span v-if="question.ignored" class="warning">已忽略</span>
-        <span v-if="question.warnings.length" class="warning">{{ question.warnings[0] }}</span>
+        <span v-if="question.warnings.length && !verificationStatus" class="warning">{{ question.warnings[0] }}</span>
       </div>
 
       <StudyFilter compact label="题型" :model-value="visualOnly ? 'short' : question.type"
         :options="hasQuestionCrop ? imageQuestionTypeOptions : questionTypeOptions" @update:model-value="type => emit('patch', question.id, { type })" />
     </header>
+
+    <div v-if="question.warnings.length && !visualOnly" class="verification-callout" role="note" aria-label="题目校验提示">
+      <div class="verification-callout__body">
+        <strong>{{ verificationStatus === 'needs_review' ? '自动复核发现以下疑点，建议确认或重出：' : '校验提示：' }}</strong>
+        <ul class="verification-callout__list">
+          <li v-for="(item, warnIdx) in question.warnings" :key="`${question.id}-warn-${warnIdx}`">{{ item }}</li>
+        </ul>
+      </div>
+      <button type="button" class="mini-command verification-callout__action" @click="emit('aiRegenerate', true)">
+        <RefreshCw :size="13" /> 一键重出此题
+      </button>
+    </div>
+    <div v-else-if="verificationStatus === 'auto_fixed' && question.verification?.initialIssues?.length && !visualOnly" class="verification-autofix-note">
+      <span>初检发现并已自动修正：{{ question.verification.initialIssues.join('；') }}</span>
+    </div>
 
     <div v-if="question.suggestedType" class="type-review-note">
       <small class="warning">AI 复核建议：{{ visualQuestionTypeLabel({ type: question.suggestedType }) }}</small>
@@ -253,7 +293,7 @@ function patchOption(optionIndex: number, field: keyof QuestionOption, event: Ev
           <Sparkles v-else :size="14" />
           {{ aiExplaining ? '生成解析中…' : 'AI 补解析' }}
         </button>
-        <button type="button" class="mini-command" @click="emit('aiRegenerate')">
+        <button type="button" class="mini-command" @click="emit('aiRegenerate', false)">
           <RefreshCw :size="14" /> 让 AI 重出
         </button>
         <button type="button" class="mini-command" @click="emit('split', question.id)">
@@ -337,5 +377,69 @@ function patchOption(optionIndex: number, field: keyof QuestionOption, event: Ev
   font-size: 0.74rem;
   letter-spacing: 0.02em;
   color: var(--muted, #71717a);
+}
+
+.verification-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.verification-badge--verified {
+  background: rgba(16, 185, 129, 0.14);
+  color: #047857;
+}
+
+.verification-badge--auto_fixed {
+  background: rgba(14, 165, 233, 0.14);
+  color: #0369a1;
+}
+
+.verification-badge--needs_review {
+  background: rgba(245, 158, 11, 0.18);
+  color: #b45309;
+}
+
+.verification-callout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+  padding: 10px 12px;
+  border: 1px solid rgba(245, 158, 11, 0.42);
+  border-radius: 10px;
+  background: rgba(245, 158, 11, 0.08);
+  font-size: 0.86rem;
+}
+
+.verification-callout__body {
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
+.verification-callout__list {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  line-height: 1.55;
+}
+
+.verification-callout__action {
+  flex: none;
+}
+
+.verification-autofix-note {
+  margin-bottom: 10px;
+  padding: 7px 10px;
+  border: 1px solid rgba(14, 165, 233, 0.3);
+  border-radius: 8px;
+  background: rgba(14, 165, 233, 0.07);
+  font-size: 0.82rem;
+  color: var(--muted, #52525b);
 }
 </style>
