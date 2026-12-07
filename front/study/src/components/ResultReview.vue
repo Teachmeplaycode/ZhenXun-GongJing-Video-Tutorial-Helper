@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { CheckCircle2, Eye, RotateCcw, XCircle } from 'lucide-vue-next'
+import { CheckCircle2, Eye, RotateCcw, Sparkles, XCircle } from 'lucide-vue-next'
 import type { GradeStatus, GradedQuestion } from '../types'
 import { isReadingWritingQuestionType } from '../services/questions/questionTypes'
 import { isChoiceQuestion, isVisualOnlyQuestion } from '../services/questions/visualQuestion'
 import { isMathQuestionType } from '../services/questions/mathResponse'
 import { canSelfAssessResult, isScoreIncluded, usesRuleBasedScore } from '../services/grading/grader'
+import { canRequestLanguageReview } from '../services/judge/languageReview'
 import QuestionVisualImage from './QuestionVisualImage.vue'
 import QuestionFigures from './QuestionFigures.vue'
 import ReadingPassage from './ReadingPassage.vue'
@@ -20,13 +21,17 @@ const props = defineProps<{
   index: number
   showAnswer: boolean
   assessmentPending?: boolean
+  aiReviewBusy?: boolean
   assetUrl?: string
   figureUrls?: Record<string, string>
 }>()
 
 const emit = defineEmits<{
   selfAssess: [questionId: string, status: 'correct' | 'review' | 'wrong']
+  requestAiReview: [questionId: string]
 }>()
+
+const canRequestAi = computed(() => canRequestLanguageReview(props.result))
 
 const canSelfAssess = computed(() => canSelfAssessResult(props.result))
 const type = computed(() => props.result.question.type)
@@ -246,7 +251,18 @@ function isExpectedOption(label: string): boolean {
     </section>
     <QuestionReferenceLink v-if="props.showAnswer && props.result.question.reference" :source="props.result.question.reference" />
     <p v-if="props.showAnswer && props.result.question.answerSource === 'ai' && !usesModelReference" class="setup-hint">参考答案由 AI 生成</p>
-    <footer v-if="!languageReview && !gradePending">{{ props.result.detail }}</footer>
+    <footer v-if="!languageReview && !gradePending" class="result-review__foot">
+      <span>{{ props.result.detail }}</span>
+      <button
+        v-if="canRequestAi"
+        type="button"
+        class="btn-ghost btn-sm"
+        :disabled="props.assessmentPending || props.aiReviewBusy"
+        @click="emit('requestAiReview', props.result.question.id)"
+      >
+        <Sparkles :size="14" /> {{ props.aiReviewBusy ? 'AI 点评中…' : 'AI 点评' }}
+      </button>
+    </footer>
   </article>
 </template>
 
@@ -301,5 +317,13 @@ function isExpectedOption(label: string): boolean {
 .language-review__issues dd {
   margin: 0;
   white-space: pre-wrap;
+}
+
+.result-review__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
 }
 </style>

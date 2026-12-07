@@ -131,9 +131,11 @@ async function jumpToWrong() {
         :index="index"
         :show-answer="store.showStandardAnswers"
         :assessment-pending="store.submitting"
+        :ai-review-busy="Boolean(store.checkingQuestions[result.question.id])"
         :asset-url="result.question.visual ? store.assetUrls[result.question.visual.assetId] : undefined"
         :figure-urls="store.assetUrls"
         @self-assess="store.selfAssessResult"
+        @request-ai-review="store.requestReviewForResult"
       />
       <p v-if="!store.filteredResults.length" class="empty-panel muted">这个筛选下没有题目。</p>
     </div>

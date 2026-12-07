@@ -1,9 +1,16 @@
 import type { GradedQuestion, LanguageReview, QuestionVisual } from '../../types'
-import { ruleBasedScore, isManualAssessment } from '../grading/grader'
+import { ruleBasedScore, isManualAssessment, usesRuleBasedScore } from '../grading/grader'
 import { languageAnswerGroups } from '../grading/language'
 import { isChoiceQuestion, isVisualOnlyQuestion } from '../questions/visualQuestion'
 import { hasMathAnswer, isMathImage, isMathQuestionType, mathResponse } from '../questions/mathResponse'
 import { judgeRequest } from './codeReview'
+import {
+  buildLanguageReviewCacheKey,
+  getCachedLanguageReview,
+  getInFlightLanguageReview,
+  setCachedLanguageReview,
+  trackInFlightLanguageReview,
+} from './languageReviewCache'
 
 function hasReviewableAnswer(result: GradedQuestion): boolean {
   const { question, userAnswer } = result
@@ -12,8 +19,22 @@ function hasReviewableAnswer(result: GradedQuestion): boolean {
   return Array.isArray(userAnswer) ? userAnswer.some((item) => item.trim()) : Boolean(userAnswer.trim())
 }
 
-export function needsLanguageReview(result: GradedQuestion): boolean {
+/** Whether a graded result is eligible for on-demand AI commentary/grading. */
+export function canRequestLanguageReview(result: GradedQuestion): boolean {
   return !result.languageReview && !result.codeReview && !isManualAssessment(result) && hasReviewableAnswer(result)
+}
+
+/**
+ * Whether a result needs automatic AI grading/feedback.
+ * Rule-scored objective questions (choice/true-false/exact blanks) that are already correct
+ * or already have a stored explanation grade instantaneously without blocking on an LLM call.
+ */
+export function needsLanguageReview(result: GradedQuestion): boolean {
+  if (!canRequestLanguageReview(result)) return false
+  if (usesRuleBasedScore(result) && (result.status === 'correct' || Boolean(result.question.explanation?.trim()))) {
+    return false
+  }
+  return true
 }
 
 async function questionImage(visual: QuestionVisual, assetUrl?: string): Promise<string> {
@@ -41,7 +62,12 @@ async function questionImage(visual: QuestionVisual, assetUrl?: string): Promise
   return canvas.toDataURL('image/jpeg', 0.9)
 }
 
-export async function requestLanguageReview(result: GradedQuestion, assetUrl?: string, savedScore?: number): Promise<LanguageReview> {
+export async function requestLanguageReview(
+  result: GradedQuestion,
+  assetUrl?: string,
+  savedScore?: number,
+  options?: { force?: boolean },
+): Promise<LanguageReview> {
   const { question, userAnswer } = result
   if (!hasReviewableAnswer(result)) throw new Error('本题没有可判的作答')
   const visualOnly = isVisualOnlyQuestion(question)
@@ -67,23 +93,35 @@ export async function requestLanguageReview(result: GradedQuestion, assetUrl?: s
     ? `代码运行结果：${result.codeResult.verdict}，通过 ${result.codeResult.passed}/${result.codeResult.total} 个用例。` : ''
   const rubric = [question.explanation, codeEvidence].filter(Boolean).join('\n').slice(0, 8000)
   const stem = question.cloze ? `${question.stem}\n${question.cloze.text.replace(/\[\[blank:\d+\]\]/g, '____')}` : question.stem
-  return judgeRequest('/api/language/review', {
+  const payload = {
+    type,
+    answerLanguage: type === 'writing' ? question.answerLanguage : undefined,
+    stem: stem.slice(0, 8000),
+    passage: question.passage?.slice(0, 12000),
+    answer: answer.slice(0, 12000),
+    image,
+    problemImage,
+    rubric: rubric || undefined,
+    options: isChoice ? question.options : undefined,
+    submittedBlanks,
+    expectedBlanks: expectedBlanks?.length ? expectedBlanks : undefined,
+    authoritativeScore: fixedScore !== undefined ? Math.round(fixedScore * 100) : undefined,
+    reference: question.answer.trim().slice(0, 8000),
+  }
+  const cacheKey = buildLanguageReviewCacheKey(payload)
+  if (!options?.force) {
+    const cached = getCachedLanguageReview(cacheKey)
+    if (cached) return cached
+    const pending = getInFlightLanguageReview(cacheKey)
+    if (pending) return pending
+  }
+  const promise = judgeRequest<LanguageReview>('/api/language/review', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      type,
-      answerLanguage: type === 'writing' ? question.answerLanguage : undefined,
-      stem: stem.slice(0, 8000),
-      passage: question.passage?.slice(0, 12000),
-      answer: answer.slice(0, 12000),
-      image,
-      problemImage,
-      rubric: rubric || undefined,
-      options: isChoice ? question.options : undefined,
-      submittedBlanks,
-      expectedBlanks: expectedBlanks?.length ? expectedBlanks : undefined,
-      authoritativeScore: fixedScore !== undefined ? Math.round(fixedScore * 100) : undefined,
-      reference: question.answer.trim().slice(0, 8000),
-    }),
+    body: JSON.stringify(payload),
+  }).then((review) => {
+    setCachedLanguageReview(cacheKey, review)
+    return review
   })
+  return trackInFlightLanguageReview(cacheKey, promise)
 }

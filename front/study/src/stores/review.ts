@@ -78,8 +78,13 @@ import {
 import * as reviewGetters from './reviewGetters'
 import { createReviewState, type FileBatchSettings, type SettingsTab, type Station } from './reviewState'
 import { requestCodeReview } from '../services/judge/codeReview'
-import { needsLanguageReview, requestLanguageReview } from '../services/judge/languageReview'
+import { canRequestLanguageReview, needsLanguageReview, requestLanguageReview } from '../services/judge/languageReview'
 import { writeUiPrefs, type UiPrefs } from '../services/db/uiPrefs'
+
+function answerSignature(value: string | string[] | undefined): string {
+  if (Array.isArray(value)) return JSON.stringify(value)
+  return typeof value === 'string' ? value : ''
+}
 
 const PENDING_KNOWLEDGE_SET_KEY = 'review.pending-knowledge-set'
 
@@ -1085,6 +1090,10 @@ export const useReviewStore = defineStore('review', {
       if (!quizQuestions.length) return
       this.quizQuestions = quizQuestions
       this.answers = {}
+      this.instantChecks = {}
+      this.checkingQuestions = {}
+      this.prefetchedReviews = {}
+      this.prefetchingCount = 0
       this.codeSubmissions = {}
       this.codeReviews = {}
       this.codeLanguages = {}
@@ -1101,6 +1110,9 @@ export const useReviewStore = defineStore('review', {
     setAnswer(questionId: string, value: string | string[]) {
       if (this.submitting) return
       this.answers[questionId] = value
+      delete this.instantChecks[questionId]
+      const sig = answerSignature(value)
+      if (this.prefetchedReviews[questionId]?.signature !== sig) delete this.prefetchedReviews[questionId]
       if (this.codeSubmissions[questionId]?.source !== value) delete this.codeSubmissions[questionId]
       this.persistQuizDraft()
     },
@@ -1122,14 +1134,116 @@ export const useReviewStore = defineStore('review', {
       this.persistQuizDraft()
     },
 
-    nextQuestion() {
-      this.activeQuestionIndex = Math.min(this.activeQuestionIndex + 1, this.quizQuestions.length - 1)
+    jumpToQuestion(index: number) {
+      const clamped = Math.max(0, Math.min(index, this.quizQuestions.length - 1))
+      const leaving = this.quizQuestions[this.activeQuestionIndex]
+      if (leaving && clamped !== this.activeQuestionIndex && this.uiPrefs.gradingMode === 'submit') {
+        void this.prefetchQuestionReview(leaving.id)
+      }
+      this.activeQuestionIndex = clamped
       this.persistQuizDraft()
     },
 
+    nextQuestion() {
+      this.jumpToQuestion(this.activeQuestionIndex + 1)
+    },
+
     previousQuestion() {
-      this.activeQuestionIndex = Math.max(this.activeQuestionIndex - 1, 0)
-      this.persistQuizDraft()
+      this.jumpToQuestion(this.activeQuestionIndex - 1)
+    },
+
+    async prefetchQuestionReview(questionId: string) {
+      if (this.submitting || this.uiPrefs.gradingMode !== 'submit') return
+      const questions = this.quizQuestions
+      const question = questions.find((item) => item.id === questionId)
+      if (!question) return
+      const userAnswer = this.answers[questionId]
+      if (userAnswer === undefined) return
+      const grade = gradeQuestion(question, userAnswer, this.codeSubmissions[questionId], this.codeReviews[questionId])
+      if (!needsLanguageReview(grade)) return
+      const sig = answerSignature(userAnswer)
+      if (this.prefetchedReviews[questionId]?.signature === sig) return
+      this.prefetchingCount += 1
+      try {
+        const visual = question.visual
+        const review = await requestLanguageReview(grade, visual ? this.assetUrls[visual.assetId] : undefined)
+        if (this.quizQuestions !== questions) return
+        if (answerSignature(this.answers[questionId]) !== sig) return
+        this.prefetchedReviews[questionId] = { signature: sig, review }
+      } catch {
+        // Silent background pre-grading ignores transient failures; submit will retry if still needed.
+      } finally {
+        this.prefetchingCount = Math.max(0, this.prefetchingCount - 1)
+      }
+    },
+
+    async checkQuestionNow(questionId: string, options?: { includeAiFeedback?: boolean }) {
+      if (this.submitting) return
+      const questions = this.quizQuestions
+      const question = questions.find((item) => item.id === questionId)
+      if (!question) return
+      const userAnswer = this.answers[questionId]
+      if (userAnswer === undefined) return
+      const sig = answerSignature(userAnswer)
+      const grade = gradeQuestion(question, userAnswer, this.codeSubmissions[questionId], this.codeReviews[questionId])
+      const prefetched = this.prefetchedReviews[questionId]
+      if (prefetched && prefetched.signature === sig) {
+        applyLanguageReview(grade, prefetched.review, usesRuleBasedScore(grade))
+      }
+      this.instantChecks[questionId] = { ...grade }
+      const shouldRequestAi = needsLanguageReview(grade) || (Boolean(options?.includeAiFeedback) && canRequestLanguageReview(grade))
+      if (!shouldRequestAi) return
+      if (this.checkingQuestions[questionId]) return
+      this.checkingQuestions[questionId] = true
+      try {
+        const visual = question.visual
+        const review = await requestLanguageReview(grade, visual ? this.assetUrls[visual.assetId] : undefined)
+        if (this.quizQuestions !== questions || answerSignature(this.answers[questionId]) !== sig) return
+        applyLanguageReview(grade, review, usesRuleBasedScore(grade))
+        this.prefetchedReviews[questionId] = { signature: sig, review }
+        this.instantChecks[questionId] = { ...grade }
+      } catch (error) {
+        if (this.quizQuestions !== questions || answerSignature(this.answers[questionId]) !== sig) return
+        const message = error instanceof Error ? error.message : '判题服务暂时不可用'
+        this.instantChecks[questionId] = { ...grade, detail: `AI 判题未完成：${message}` }
+      } finally {
+        delete this.checkingQuestions[questionId]
+      }
+    },
+
+    async requestReviewForResult(questionId: string) {
+      if (this.submitting || this.checkingQuestions[questionId]) return
+      const index = this.results.findIndex((item) => item.question.id === questionId)
+      if (index < 0) return
+      const target = this.results[index]
+      if (!canRequestLanguageReview(target)) return
+      const currentAttemptId = this.attemptId
+      this.checkingQuestions[questionId] = true
+      try {
+        const keepScore = usesRuleBasedScore(target) || (target.status !== 'review' && isScoreIncluded(target))
+        const savedScore = keepScore ? target.score / hintPenalty(target.hintsUsed ?? 0) : undefined
+        const visual = target.question.visual
+        const review = await requestLanguageReview(target, visual ? this.assetUrls[visual.assetId] : undefined, savedScore)
+        if (this.attemptId !== currentAttemptId) return
+        applyLanguageReview(target, review, keepScore)
+        if (!keepScore && target.hintsUsed) {
+          target.score *= hintPenalty(target.hintsUsed)
+          target.detail += ` · 使用 ${target.hintsUsed} 次提示`
+        }
+        this.results = [...this.results]
+        if (this.latestAttempt && this.latestAttempt.id === currentAttemptId) {
+          await reviseAttemptLanguageReviews({ ...this.latestAttempt, results: this.results })
+          this.latestAttempt = { ...this.latestAttempt, results: this.results }
+        }
+      } catch (error) {
+        if (this.attemptId === currentAttemptId) {
+          const message = error instanceof Error ? error.message : '判题服务暂时不可用'
+          target.detail = `AI 判题未完成：${message}`
+          this.results = [...this.results]
+        }
+      } finally {
+        delete this.checkingQuestions[questionId]
+      }
     },
 
     async submitQuiz() {
@@ -1175,6 +1289,16 @@ export const useReviewStore = defineStore('review', {
           }
         }
         const isCurrent = () => this.quizQuestions === questions && this.currentSet?.id === studySetId
+        for (const grade of results) {
+          const sig = answerSignature(grade.userAnswer)
+          const instant = this.instantChecks[grade.question.id]
+          const prefetched = this.prefetchedReviews[grade.question.id]
+          const cachedReview = (instant?.languageReview && answerSignature(instant.userAnswer) === sig ? instant.languageReview : undefined)
+            ?? (prefetched && prefetched.signature === sig ? prefetched.review : undefined)
+          if (cachedReview && !grade.languageReview) {
+            applyLanguageReview(grade, cachedReview, usesRuleBasedScore(grade))
+          }
+        }
         await this.reviewLanguageAnswers(results, isCurrent)
         if (!isCurrent()) return
         this.applyHintPenalty(results)
