@@ -44,6 +44,9 @@ if (readStamp(installStamp) !== lock) {
   npm('ci', '--no-audit', '--no-fund')
   writeFileSync(installStamp, lock)
 }
+if (process.argv.includes('--install-only')) {
+  process.exit(0)
+}
 
 const sourceHash = createHash('sha256').update(lock)
 sourceHash.update(readFileSync(join(source, '../src/lib/math.js')))

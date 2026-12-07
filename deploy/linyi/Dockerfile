@@ -18,8 +18,9 @@ FROM node:22-slim AS web
 WORKDIR /src/front
 COPY front/package.json front/package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
+COPY front/scripts/prepare-study.mjs ./scripts/
 COPY front/study/package.json front/study/package-lock.json ./study/
-RUN --mount=type=cache,target=/root/.npm npm --prefix study ci --no-audit --no-fund
+RUN --mount=type=cache,target=/root/.npm node scripts/prepare-study.mjs --install-only
 COPY front/ ./
 ARG BASE_PATH=/ZhenXun
 RUN --mount=type=cache,target=/root/.npm VITE_BASE="${BASE_PATH}/" VITE_API_BASE="${BASE_PATH}" npm run build
