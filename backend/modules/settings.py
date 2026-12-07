@@ -45,8 +45,10 @@ def read_env_file(path: Path) -> dict[str, str]:
 # The web demo sets these per request (app.py): `overlay` holds the signed-in person's own platform
 # logins and blanks out everyone else's; `vault` is where a new login of theirs is saved instead of
 # .env.accounts (modules/members.py). Unset locally.
-overlay: ContextVar[dict | None] = ContextVar("settings_overlay", default=None)
-vault: ContextVar[object | None] = ContextVar("settings_vault", default=None)
+# Preserve ContextVar identities across importlib.reload(modules.settings) so modules holding
+# direct references (e.g. modules.accounts, app) never diverge from the active request context.
+overlay: ContextVar[dict | None] = globals().get("overlay") or ContextVar("settings_overlay", default=None)
+vault: ContextVar[object | None] = globals().get("vault") or ContextVar("settings_vault", default=None)
 
 
 def cn_proxy() -> str | None:

@@ -10,25 +10,31 @@ function isWindows(platform = process.platform) {
   return platform === 'win32'
 }
 
+function pathForPlatform(platform = process.platform) {
+  return isWindows(platform) ? path.win32 : path.posix
+}
+
 function venvPythonPath(venvDir, platform = process.platform) {
+  const pathMod = pathForPlatform(platform)
   return isWindows(platform)
-    ? path.join(venvDir, 'Scripts', 'python.exe')
-    : path.join(venvDir, 'bin', 'python')
+    ? pathMod.join(venvDir, 'Scripts', 'python.exe')
+    : pathMod.join(venvDir, 'bin', 'python')
 }
 
 function buildRuntimePath(basePath = process.env.PATH || '', platform = process.platform, homeDir = os.homedir()) {
+  const pathMod = pathForPlatform(platform)
   const sep = isWindows(platform) ? ';' : ':'
   const extras = isWindows(platform)
     ? [
-        path.join(homeDir, '.local', 'bin'),
-        path.join(homeDir, '.cargo', 'bin'),
+        pathMod.join(homeDir, '.local', 'bin'),
+        pathMod.join(homeDir, '.cargo', 'bin'),
       ]
     : [
         '/opt/homebrew/bin',
         '/opt/homebrew/sbin',
         '/usr/local/bin',
-        path.join(homeDir, '.local', 'bin'),
-        path.join(homeDir, '.cargo', 'bin'),
+        pathMod.join(homeDir, '.local', 'bin'),
+        pathMod.join(homeDir, '.cargo', 'bin'),
         '/usr/bin',
         '/bin',
       ]
@@ -44,12 +50,13 @@ function buildRuntimePath(basePath = process.env.PATH || '', platform = process.
 }
 
 function findExecutable(name, pathValue, platform = process.platform, existsSync = fs.existsSync) {
+  const pathMod = pathForPlatform(platform)
   const sep = isWindows(platform) ? ';' : ':'
   const exts = isWindows(platform) ? ['.exe', '.cmd', '.bat', ''] : ['']
   for (const dir of String(pathValue || '').split(sep)) {
     if (!dir) continue
     for (const ext of exts) {
-      const candidate = path.join(dir, name.endsWith(ext) ? name : `${name}${ext}`)
+      const candidate = pathMod.join(dir, name.endsWith(ext) ? name : `${name}${ext}`)
       if (existsSync(candidate)) return candidate
     }
   }
@@ -101,10 +108,11 @@ function resolvePythonCandidate({
   platform = process.platform,
   existsSync = fs.existsSync,
 }) {
+  const pathMod = pathForPlatform(platform)
   const candidates = [
     env.FRAMESEEK_PYTHON,
     savedConfig.pythonPath,
-    venvPythonPath(path.join(paths.backendDir, '.venv'), platform),
+    venvPythonPath(pathMod.join(paths.backendDir, '.venv'), platform),
     venvPythonPath(paths.managedVenvDir, platform),
   ].filter(Boolean)
 

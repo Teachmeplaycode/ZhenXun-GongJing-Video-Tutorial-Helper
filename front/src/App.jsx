@@ -303,7 +303,7 @@ export default function App() {
           fetch(apiUrl('/api/settings'), { cache: 'no-store' })
             .then((r) => (r.ok ? r.json() : null))
             .then(async (settingsData) => {
-              if (!settingsData?.values || hasConfiguredCloudKey(settingsData.values)) return
+              if (!settingsData?.values || settingsData.readonly || hasConfiguredCloudKey(settingsData.values)) return
               const ollamaRes = await fetch(apiUrl('/api/study/recall/api/ai/ollama'), { cache: 'no-store' })
                 .then((r) => (r.ok ? r.json() : null))
                 .catch(() => null)
@@ -1773,7 +1773,7 @@ export default function App() {
         />
       </Suspense>
     ) : null}
-    {envSetupOpen ? (
+    {envSetupOpen && !publicDemo ? (
       <Suspense fallback={null}>
         <EnvironmentSetupDialog
           open={envSetupOpen}
