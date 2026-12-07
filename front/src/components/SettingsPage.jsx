@@ -17,7 +17,7 @@ const EnvironmentModelsPanel = lazy(() => import('./EnvironmentModelsPanel'))
 
 const SOURCE_LABEL = { local: '设置面板', environment: '环境变量', env: 'backend/.env', accounts: '扫码登录', overlay: '本次请求' }
 const CHECK_LABELS = { connection: '连接', stream: '流式回复', usage: '用量', vision: '看图', tools: '工具调用', reasoning: '推理字段' }
-const SEARCH_LABELS = { deepseek: 'DeepSeek', searxng: 'SearXNG', tavily: 'Tavily', ddgs: 'ddgs' }
+const SEARCH_LABELS = { deepseek: 'DeepSeek Search', qwen: '千问联网搜索', searxng: 'SearXNG', tavily: 'Tavily' }
 const VISION_MODE_LABELS = { same: '跟随主模型', separate: '独立配置', off: '已关闭（仅文字）' }
 const ASR_LABELS = {
   auto: '自动（有千问 Key 优先云端，无则本机）',
@@ -567,7 +567,7 @@ export default function SettingsPage({
         {isQwen ? (
           <div className="qwen-suite-card" role="region" aria-label="千问一站式组合">
             <p className="qwen-suite-card__desc">
-              千问平台一站式托管：只填这一个 API Key，即可同时驱动对话（Qwen / DeepSeek）、图像画面理解与千问语音转写（ASR）。
+              千问平台一站式托管：只填这一个 API Key，即可同时驱动对话（Qwen / DeepSeek）、图像画面理解、千问语音转写（ASR）与联网搜索。
             </p>
             <div className="qwen-suite-card__actions">
               <button type="button" className="settings-chip" disabled={disabled} aria-pressed={qwenUnifiedActive}
@@ -865,11 +865,15 @@ export default function SettingsPage({
                     <summary>
                       <span>搜索与代理</span>
                       <small className="study-summary-tag">
-                        {searchProviders.length ? searchProviders.map((id) => SEARCH_LABELS[id] || id).join(' → ') : '联网搜索与国内代理'}
+                        {searchProviders.length ? searchProviders.map((id) => SEARCH_LABELS[id] || id).join(' → ') : '未配置（填千问或 DeepSeek Key 自动启用）'}
                       </small>
                     </summary>
                     <div className="settings-drawer__body">
-                      {searchProviders.length ? <p className="mono-sm muted">联网搜索顺序 {searchProviders.map((id) => SEARCH_LABELS[id] || id).join(' → ')}</p> : null}
+                      <p className="mono-sm muted">
+                        {searchProviders.length
+                          ? `联网搜索顺序：${searchProviders.map((id) => SEARCH_LABELS[id] || id).join(' → ')}`
+                          : '联网搜索未配置：填写上方千问 AI 平台 Key（自动走千问联网搜索）或下方 DeepSeek Search / Tavily Key 后即刻生效。'}
+                      </p>
                       <ul className="settings-fields settings-fields--rows">{searchFields.map((f) => drawField(f))}</ul>
                     </div>
                   </details>

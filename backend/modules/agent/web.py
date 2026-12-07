@@ -1,11 +1,11 @@
 """Web access for the agent, run by this backend: search, and fetch a page as plain text.
 
-Search providers, tried in order (SEARCH_PROVIDERS): DeepSeek's search API (the DeepSeek key the chat
-model already uses), a self-hosted SearXNG (SEARXNG_URL), Tavily (TAVILY_API_KEY), then the keyless
-open-source ddgs metasearch library (Bing, Brave, Google, DuckDuckGo, Wikipedia). Providers without
+Search providers, tried in order (SEARCH_PROVIDERS): DeepSeek's search API (DEEPSEEK_SEARCH_API_KEY or
+a DeepSeek chat key), Qwen / DashScope hosted web search (automatically reuses the configured Qwen
+platform API key), a self-hosted SearXNG (SEARXNG_URL), and Tavily (TAVILY_API_KEY). Providers without
 configuration are skipped. DeepSeek's results carry the site, the date and an authority score (0–4,
 4 = government, state media, journals), which the agent and the fact check use to weigh sources.
-Bocha 博查 was dropped (2026-10-19): its Chinese results mixed in unrelated content-farm pages.
+ddgs scraping was removed (2026-12-06) in favor of reliable hosted search APIs.
 Pages are fetched with httpx and reduced to their main text with trafilatura.
 
 Fetching follows URLs a model chose, possibly from text on other pages, so every request and every
@@ -26,7 +26,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from ..llm_protocol import preset_name
+from ..llm_protocol import PRESETS, endpoint_parts, preset_name
 
 from modules.settings import settings
 
@@ -85,31 +85,6 @@ def _text(fragment: str) -> str:
     return html.unescape(re.sub(r"<[^>]+>", "", fragment or "")).strip()
 
 
-# ddgs (github.com/deedy5/ddgs) scrapes the engines like a browser would. Tried in this order until one
-# answers; Chinese engines are left out on purpose. On the test machine (2026-10-15) only Bing answered:
-# Google, Brave, DuckDuckGo and Mojeek returned nothing to scripted requests.
-DEFAULT_BACKENDS = "bing,brave,google,duckduckgo,wikipedia"
-
-
-def _ddgs(query: str, limit: int, backends: list[str], region: str, freshness: str = "") -> tuple[list[SearchResult], list[str]]:
-    from ddgs import DDGS
-    from ddgs.exceptions import DDGSException
-
-    failures = []
-    for backend in backends:
-        try:
-            rows = DDGS(timeout=10).text(query, region=region, max_results=limit, backend=backend,
-                                         timelimit=FRESHNESS[freshness][1] if freshness in FRESHNESS else None)
-        except DDGSException as exc:
-            failures.append(f"{backend}: {str(exc)[:60]}")
-            continue
-        results = [SearchResult(r.get("title", ""), r.get("href", ""), r.get("body", "")) for r in rows if r.get("href")]
-        if results:
-            return results[:limit], failures
-        failures.append(f"{backend}: 无结果")
-    return [], failures
-
-
 def setting(config: dict, *names: str) -> str:
     """First non-empty value among several spellings (the .env may use e.g. Tavily_API_KEY)."""
     return next((config[n].strip() for n in names if config.get(n, "").strip()), "")
@@ -145,10 +120,110 @@ async def _searxng(query: str, limit: int, base: str, client: httpx.AsyncClient,
             for r in response.json().get("results", [])[:limit] if r.get("url")]
 
 
-DEFAULT_PROVIDERS = "deepseek,searxng,tavily,ddgs"
+DEFAULT_PROVIDERS = "deepseek,qwen,searxng,tavily"
 DEEPSEEK_SEARCH = "https://api.deepseek.com/v1/tools/search"
 DEEPSEEK_QUERY_MAX = 128   # characters the API accepts in a query
 FRESHNESS_DAYS = {"oneDay": 1, "oneWeek": 7, "oneMonth": 31, "oneYear": 366}
+QWEN_SEARCH_HOSTS = {
+    "maas.qianwenaiapi.com": "https://maas.qianwenaiapi.com",
+    "dashscope.aliyuncs.com": "https://dashscope.aliyuncs.com",
+}
+QWEN_SEARCH_ENDPOINT = "/api/v1/services/aigc/text-generation/generation"
+QWEN_SEARCH_DEFAULT_MODEL = "qwen-plus"
+
+
+def qwen_search_config(config: dict) -> tuple[str, str, str] | None:
+    """Return (origin_url, api_key, model) for Qwen / DashScope hosted web search, reusing the Qwen API key."""
+    model = setting(config, "QWEN_SEARCH_MODEL") or QWEN_SEARCH_DEFAULT_MODEL
+
+    def from_role(prefix: str) -> tuple[str, str] | None:
+        if config.get(f"{prefix}_PROVIDER", "").strip().lower() == "ollama":
+            return None
+        preset = PRESETS.get(preset_name(config, prefix))
+        base = config.get(f"{prefix}_BASE_URL", "").strip() or (preset[1] if preset else "")
+        if not base:
+            return None
+        try:
+            endpoint, _ = endpoint_parts(base, allow_api_version=True)
+        except ValueError:
+            return None
+        host = (urlsplit(endpoint).hostname or "").lower()
+        origin = QWEN_SEARCH_HOSTS.get(host)
+        if not origin:
+            return None
+        key = setting(config, f"{prefix}_API_KEY")
+        return (origin, key) if key else None
+
+    found = from_role("LLM")
+    if not found and config.get("VISION_MODE", "").strip().lower() == "separate":
+        found = from_role("VISION")
+    if not found:
+        asr_key = setting(config, "QWEN_ASR_API_KEY")
+        if asr_key:
+            found = (QWEN_SEARCH_HOSTS["maas.qianwenaiapi.com"], asr_key)
+    if not found:
+        return None
+    return found[0], found[1], model
+
+
+async def _qwen_search(query: str, limit: int, target: tuple[str, str, str],
+                       client: httpx.AsyncClient, freshness: str = "") -> list[SearchResult]:
+    origin, key, model = target
+    search_options: dict[str, object] = {
+        "forced_search": True,
+        "enable_source": True,
+        "search_strategy": "standard",
+    }
+    if freshness in FRESHNESS_DAYS:
+        search_options["freshness"] = str(FRESHNESS_DAYS[freshness])
+    body = {
+        "model": model,
+        "input": {
+            "messages": [
+                {"role": "system", "content": "请基于联网搜索结果简短概括事实要点。"},
+                {"role": "user", "content": query[:DEEPSEEK_QUERY_MAX]},
+            ]
+        },
+        "parameters": {
+            "result_format": "message",
+            "max_tokens": 256,
+            "enable_search": True,
+            "search_options": search_options,
+        },
+    }
+    response = await client.post(
+        origin + QWEN_SEARCH_ENDPOINT,
+        headers={"Authorization": f"Bearer {key}"},
+        json=body,
+    )
+    if response.status_code in (401, 403):
+        raise WebError("千问联网搜索鉴权失败，请检查千问 API Key")
+    if response.status_code in (402, 429):
+        raise WebError("千问联网搜索额度不足或请求过多")
+    if response.status_code != 200:
+        raise WebError(f"千问联网搜索返回 HTTP {response.status_code}")
+    payload = response.json()
+    output = payload.get("output") or {}
+    rows = (output.get("search_info") or {}).get("search_results") or []
+    summary = ""
+    choices = output.get("choices") or []
+    if choices and isinstance(choices[0], dict):
+        content = (choices[0].get("message") or {}).get("content")
+        if isinstance(content, str):
+            summary = " ".join(content.split())[:320]
+    out: list[SearchResult] = []
+    for idx, r in enumerate(rows):
+        if not isinstance(r, dict) or not r.get("url"):
+            continue
+        site = r.get("site_name") or r.get("site") or ""
+        snippet = " ".join((r.get("snippet") or r.get("summary") or r.get("content") or "").split())[:500]
+        if not snippet and idx == 0 and summary:
+            snippet = summary
+        elif not snippet and site:
+            snippet = f"来源：{site}"
+        date = (r.get("date") or r.get("publish_time") or "")[:10]
+        out.append(SearchResult(r.get("title") or "", r["url"], snippet, None, site, date))
+    return out[:limit]
 
 
 def deepseek_key(config: dict) -> str:
@@ -190,37 +265,37 @@ async def _deepseek(query: str, limit: int, key: str, client: httpx.AsyncClient,
     return out
 
 
-def configured_search(config: dict) -> tuple[list[str], dict[str, str]]:
-    keyed = {
+def configured_search(config: dict) -> tuple[list[str], dict[str, object]]:
+    keyed: dict[str, object] = {
+        "deepseek": deepseek_key(config),
+        "qwen": qwen_search_config(config),
         "searxng": setting(config, "SEARXNG_URL").rstrip("/"),
         "tavily": setting(config, "TAVILY_API_KEY", "Tavily_API_KEY", "TAVILY_API"),
-        "deepseek": deepseek_key(config),
-        "ddgs": "builtin",
     }
     order = [p.strip().lower() for p in config.get("SEARCH_PROVIDERS", DEFAULT_PROVIDERS).split(",")]
     return [p for p in order if keyed.get(p)], keyed
 
 
 async def search(query: str, limit: int = 8, freshness: str = "", *, client: httpx.AsyncClient | None = None) -> list[SearchResult]:
-    """Try SEARCH_PROVIDERS in order (default deepseek, searxng, tavily, ddgs), skipping those without
+    """Try SEARCH_PROVIDERS in order (default deepseek, qwen, searxng, tavily), skipping those without
     configuration; the first one that returns results wins, a failure moves on to the next."""
     config = settings()
     providers, keyed = configured_search(config)
+    if not providers:
+        raise WebError("未配置联网搜索：请在「设置 → 云端 API」填写千问或 DeepSeek Key，或在「搜索与代理」填写 DeepSeek Search / Tavily Key")
     own = client is None
     client = client or httpx.AsyncClient(timeout=20, headers=HEADERS, trust_env=False)
     failures = []
     try:
+        fetchers = {
+            "deepseek": _deepseek,
+            "qwen": _qwen_search,
+            "tavily": _tavily,
+            "searxng": _searxng,
+        }
         for provider in providers:
             try:
-                if provider == "ddgs":
-                    backends = [b.strip() for b in config.get("SEARCH_BACKENDS", DEFAULT_BACKENDS).split(",") if b.strip()]
-                    async with DDGS_PACE:
-                        results, _ = await asyncio.to_thread(_ddgs, query, limit, backends, config.get("SEARCH_REGION", "us-en"), freshness)
-                    if not results:
-                        failures.append("ddgs 的搜索引擎都没有返回结果（可能被拦截）")
-                else:
-                    fetcher = {"deepseek": _deepseek, "tavily": _tavily, "searxng": _searxng}[provider]
-                    results = await fetcher(query, limit, keyed[provider], client, freshness)
+                results = await fetchers[provider](query, limit, keyed[provider], client, freshness)
             except WebError as exc:
                 failures.append(str(exc))
                 continue
@@ -230,7 +305,6 @@ async def search(query: str, limit: int = 8, freshness: str = "", *, client: htt
             if results:
                 return results[:limit]
         if failures:
-            # ddgs reports "no results" both for empty searches and for engines that blocked the request.
             raise WebError("搜索没有返回结果：" + "；".join(failures) + "。换个关键词或稍后再试")
         return []
     finally:

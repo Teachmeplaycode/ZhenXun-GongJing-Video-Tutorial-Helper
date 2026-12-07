@@ -93,31 +93,53 @@ def test_fetch_page_tool_reads_in_chunks(tmp_path, monkeypatch):
     assert asyncio.run(tools.run("web_search", {"query": "x"})).error
 
 
-def test_search_tries_backends_in_order(monkeypatch):
-    import ddgs
-    from ddgs.exceptions import DDGSException
+def test_configured_search_drops_ddgs_and_auto_enables_qwen_or_deepseek():
+    assert web.configured_search({})[0] == []
+    assert web.configured_search({"LLM_API_KEY": "sk-qwen"})[0] == ["qwen"]
+    assert web.configured_search({"LLM_API_KEY": "sk-qwen", "DEEPSEEK_SEARCH_API_KEY": "sk-ds"})[0] == ["deepseek", "qwen"]
+    assert web.configured_search({"DEEPSEEK_API_KEY": "sk-ds", "TAVILY_API_KEY": "sk-tv"})[0] == ["deepseek", "tavily"]
 
-    tried = []
 
-    class FakeDDGS:
-        def __init__(self, timeout=None):
-            pass
-
-        def text(self, query, region=None, max_results=None, backend=None, **kwargs):
-            tried.append(backend)
-            if backend == "bing":
-                return [{"title": "PubMed", "href": "https://pubmed.ncbi.nlm.nih.gov/1/", "body": "grapefruit"}]
-            raise DDGSException("No results found.")
-    monkeypatch.setattr(ddgs, "DDGS", FakeDDGS)
-    monkeypatch.setattr(web, "DDGS_PACE", web.Pacer(0))
-    monkeypatch.setattr(web, "settings", lambda: {"SEARCH_BACKENDS": "google, bing, brave"})
-    results = asyncio.run(web.search("q"))
-    assert [(r.title, r.url) for r in results] == [("PubMed", "https://pubmed.ncbi.nlm.nih.gov/1/")]
-    assert tried == ["google", "bing"]  # stops at the first engine that answers
-
-    monkeypatch.setattr(web, "settings", lambda: {"SEARCH_BACKENDS": "google,brave"})
-    with pytest.raises(web.WebError):
+def test_search_requires_configured_provider_without_ddgs(monkeypatch):
+    monkeypatch.setattr(web, "settings", lambda: {})
+    with pytest.raises(web.WebError, match="未配置联网搜索"):
         asyncio.run(web.search("q"))
+
+
+def test_qwen_hosted_search_reuses_qwen_key_and_parses_results(monkeypatch):
+    seen = {}
+
+    def handler(request):
+        seen["url"] = str(request.url)
+        seen["auth"] = request.headers["Authorization"]
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json={
+            "output": {
+                "choices": [{"message": {"role": "assistant", "content": "权威说明：柚子会抑制 CYP3A4 代谢。"}}],
+                "search_info": {
+                    "search_results": [
+                        {"index": 1, "title": "FDA 柚子与药物相互作用", "url": "https://www.fda.gov/grapefruit", "site_name": "FDA"},
+                        {"index": 2, "title": "临床药学指南", "url": "https://example.org/guide", "site_name": "药学网", "snippet": "避免同服他汀类药物"},
+                        {"index": 3, "title": "缺链接", "url": ""},
+                    ]
+                },
+            }
+        })
+
+    monkeypatch.setattr(web, "settings", lambda: {"LLM_API_KEY": "sk-qwen-single"})
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    results = asyncio.run(web.search("柚子 药物相互作用", 5, "oneWeek", client=client))
+    assert seen["url"] == "https://maas.qianwenaiapi.com/api/v1/services/aigc/text-generation/generation"
+    assert seen["auth"] == "Bearer sk-qwen-single"
+    assert seen["body"]["parameters"]["enable_search"] is True
+    assert seen["body"]["parameters"]["search_options"]["forced_search"] is True
+    assert seen["body"]["parameters"]["search_options"]["freshness"] == "7"
+    assert [(r.title, r.url, r.site) for r in results] == [
+        ("FDA 柚子与药物相互作用", "https://www.fda.gov/grapefruit", "FDA"),
+        ("临床药学指南", "https://example.org/guide", "药学网"),
+    ]
+    assert "CYP3A4" in results[0].snippet
+    assert results[1].snippet == "避免同服他汀类药物"
 
 
 def test_pacer_releases_lock_when_cancelled_before_provider_call():
@@ -161,9 +183,14 @@ def test_deepseek_key_is_the_chat_models(monkeypatch):
     assert web.deepseek_key({"DEEPSEEK_SEARCH_API_KEY": "s", "DEEPSEEK_API_KEY": "a"}) == "s"
     assert web.deepseek_key({"DEEPSEEK_SEARCH_API_KEY": "s", "LLM_PROVIDER": "ollama"}) == "s"
     assert web.deepseek_key({"DEEPSEEK_API_KEY": "a", "LLM_API_KEY": "b"}) == "a"
-    assert web.deepseek_key({"LLM_API_KEY": "b"}) == "b"
+    assert web.deepseek_key({"LLM_PRESET": "deepseek", "LLM_API_KEY": "b"}) == "b"
+    assert web.deepseek_key({"LLM_API_KEY": "b"}) == ""
     assert web.deepseek_key({"LLM_API_KEY": "b", "LLM_BASE_URL": "https://api.openai.com"}) == ""
     assert web.deepseek_key({"LLM_API_KEY": "b", "LLM_PROVIDER": "ollama"}) == ""
+    assert web.qwen_search_config({"LLM_API_KEY": "b"}) == ("https://maas.qianwenaiapi.com", "b", "qwen-plus")
+    assert web.qwen_search_config({"LLM_PRESET": "dashscope", "LLM_API_KEY": "b"}) == ("https://dashscope.aliyuncs.com", "b", "qwen-plus")
+    assert web.qwen_search_config({"LLM_PRESET": "openai", "LLM_API_KEY": "b"}) is None
+    assert web.qwen_search_config({"LLM_PROVIDER": "ollama", "LLM_API_KEY": "b"}) is None
 
 
 def test_deepseek_failures_move_on_to_the_next_provider(monkeypatch):
