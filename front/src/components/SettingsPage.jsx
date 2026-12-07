@@ -249,10 +249,19 @@ export default function SettingsPage({
   const quizPanelRef = useRef(null)
   const startedOnBackdrop = useRef(false)
   const closing = useRef(false)
-  const close = () => {
+  const [confirmDiscard, setConfirmDiscard] = useState(false)
+  const isDirtyRef = useRef(false)
+  const forceClose = () => {
     if (closing.current) return
     closing.current = true
     onClose()
+  }
+  const close = () => {
+    if (isDirtyRef.current && !confirmDiscard) {
+      setConfirmDiscard(true)
+      return
+    }
+    forceClose()
   }
   useLayoutEffect(() => {
     const dialog = dialogRef.current
@@ -265,6 +274,7 @@ export default function SettingsPage({
     bodyRef.current.scrollTop = 0
     setError('')
     setSaved(false)
+    setConfirmDiscard(false)
   }, [effectiveTab])
 
   const [groups, setGroups] = useState([])
@@ -743,6 +753,9 @@ export default function SettingsPage({
 
   const activeTab = TABS.find((item) => item.id === effectiveTab) || TABS[0]
   const needsSaveBar = effectiveTab === 'routing' || (!['accounts', 'env'].includes(effectiveTab) && Boolean(activeGroup))
+  const pendingEdits = edits()
+  const isDirty = !readonly && (Object.keys(pendingEdits.values).length > 0 || pendingEdits.clear.length > 0)
+  isDirtyRef.current = isDirty
 
   return (
     <dialog ref={dialogRef} className="settings-page" aria-labelledby="settings-title"
@@ -911,12 +924,23 @@ export default function SettingsPage({
             ) : null}
           </div>
 
-          {needsSaveBar ? (
+          {needsSaveBar || confirmDiscard ? (
             <div className="settings-actions">
-              <button type="button" className="btn btn--ghost settings-actions__cancel" onClick={close}>关闭</button>
-              <button type="button" className="btn btn--dark" onClick={save} disabled={effectiveTab === 'routing' ? busy : disabled}>
-                {busy ? '保存中…' : '保存'}
-              </button>
+              {confirmDiscard ? (
+                <>
+                  <span className="settings-actions__dirty" role="status">有未保存的修改，确定关闭？</span>
+                  <button type="button" className="btn btn--ghost settings-actions__cancel" onClick={() => setConfirmDiscard(false)}>继续编辑</button>
+                  <button type="button" className="btn btn--dark" onClick={forceClose}>放弃并关闭</button>
+                </>
+              ) : (
+                <>
+                  {isDirty ? <span className="settings-actions__dirty" role="status">有未保存的修改</span> : null}
+                  <button type="button" className="btn btn--ghost settings-actions__cancel" onClick={close}>关闭</button>
+                  <button type="button" className="btn btn--dark" onClick={save} disabled={effectiveTab === 'routing' ? busy : disabled}>
+                    {busy ? '保存中…' : '保存'}
+                  </button>
+                </>
+              )}
             </div>
           ) : null}
         </section>

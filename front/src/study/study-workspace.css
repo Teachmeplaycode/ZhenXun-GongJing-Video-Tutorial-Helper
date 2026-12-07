@@ -1,6 +1,6 @@
 .study-workspace {
-  --study-control-hover: #191919;
-  --study-control-hover-text: #fff;
+  --study-control-hover: var(--bg-inverse);
+  --study-control-hover-text: var(--text-inverse);
   height: 100%;
   min-width: 0;
   background: var(--bg-canvas);
@@ -71,8 +71,28 @@
   position: absolute;
   top: var(--sp-16);
   left: var(--sp-24);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-10);
   margin: 0;
   color: var(--text-secondary);
+  font-size: var(--fs-body-sm);
+}
+.study-workspace__spinner {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid var(--border-default);
+  border-top-color: var(--text-primary);
+  animation: study-turn 800ms linear infinite;
+  flex: none;
+}
+.study-workspace__retry {
+  min-height: 30px;
+  padding: 0 var(--sp-10);
+  border: var(--border-hairline);
+  border-radius: var(--radius-md);
+  font-size: var(--fs-caption);
 }
 .study-workspace__frame:modal .study-workspace__loading {
   top: 50%;

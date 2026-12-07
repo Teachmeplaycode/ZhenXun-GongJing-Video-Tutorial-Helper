@@ -74,6 +74,8 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
   const active = Boolean(LABELS[view])
   const [mounted, setMounted] = useState(active)
   const [ready, setReady] = useState(false)
+  const [frameKey, setFrameKey] = useState(0)
+  const [frameTimedOut, setFrameTimedOut] = useState(false)
   const [material, setMaterial] = useState(null)
   const [draft, setDraft] = useState('')
   const [file, setFile] = useState(null)
@@ -210,6 +212,15 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
   useEffect(() => {
     if (active && !publicDemo) setMounted(true)
   }, [active, publicDemo])
+
+  useEffect(() => {
+    if (!mounted || publicDemo || !showFrame || ready) {
+      setFrameTimedOut(false)
+      return undefined
+    }
+    const timer = setTimeout(() => setFrameTimedOut(true), 15_000)
+    return () => clearTimeout(timer)
+  }, [mounted, publicDemo, showFrame, ready, frameKey])
 
   useEffect(() => {
     const receive = (event) => {
@@ -572,8 +583,32 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
               <IconArrowLeft size={20} /> 返回练习对话
             </button>
           ) : null}
-          {(!ready || (settingsOpen && !settingsReady)) && showFrame ? <p className="study-workspace__loading" role="status">正在打开学习工作台…</p> : null}
-          <iframe ref={iframe} title="学习工作台" src={STUDY_FRAME} data-opening={settingsOpen && !settingsReady || undefined} />
+          {(!ready || (settingsOpen && !settingsReady)) && showFrame ? (
+            <div className="study-workspace__loading" role="status">
+              {frameTimedOut ? (
+                <>
+                  <span>学习工作台加载超时，请重试。</span>
+                  <button
+                    type="button"
+                    className="btn btn--ghost study-workspace__retry"
+                    onClick={() => {
+                      setReady(false)
+                      setFrameTimedOut(false)
+                      setFrameKey((k) => k + 1)
+                    }}
+                  >
+                    重新加载
+                  </button>
+                </>
+              ) : (
+                <>
+                  <span className="study-workspace__spinner" aria-hidden="true" />
+                  <span>正在打开学习工作台…</span>
+                </>
+              )}
+            </div>
+          ) : null}
+          <iframe key={frameKey} ref={iframe} title="学习工作台" src={STUDY_FRAME} data-opening={settingsOpen && !settingsReady || undefined} />
         </dialog>
       ) : null}
       {active && view === 'practice' && !practiceFrameOpen && !publicDemo ? (

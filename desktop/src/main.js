@@ -510,6 +510,13 @@ ipcMain.handle('desktop:open-logs-dir', () => {
   if (currentPaths) shell.openPath(currentPaths.logsDir)
 })
 
+ipcMain.handle('desktop:set-theme', (_event, choice) => {
+  if (['system', 'light', 'dark'].includes(choice)) {
+    nativeTheme.themeSource = choice
+    syncWindowChromeTheme()
+  }
+})
+
 const singleInstance = app.requestSingleInstanceLock()
 if (!singleInstance) {
   app.quit()

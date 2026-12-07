@@ -5,7 +5,7 @@ import BackButton from './components/BackButton'
 import ConversationSidebar from './components/ConversationSidebar'
 import WorkspaceRail from './components/WorkspaceRail'
 import { HistoryDrawer } from './components/SessionList'
-import { IconFilm, IconHistory, IconPanel, IconPlus, IconUser } from './components/Icons'
+import { IconFilm, IconHistory, IconPanel, IconPlus, IconSearch, IconUser } from './components/Icons'
 import { useTheme } from './lib/theme'
 import HeroOrnaments from './components/HeroOrnaments'
 import HomeTicker from './components/HomeTicker'
@@ -1553,9 +1553,14 @@ export default function App() {
               </button> : null}
             </>
           ) : (
-            <button type="button" className="btn btn--ghost btn--history" onClick={() => setHistoryOpen(true)} aria-haspopup="dialog">
-              <IconHistory size={14} /> 历史
-            </button>
+            <>
+              <button type="button" className="btn btn--ghost btn--search" onClick={() => setPaletteOpen(true)} aria-label="快捷搜索" title="快捷搜索 (⌘K)" aria-haspopup="dialog">
+                <IconSearch size={14} />
+              </button>
+              <button type="button" className="btn btn--ghost btn--history" onClick={() => setHistoryOpen(true)} aria-haspopup="dialog">
+                <IconHistory size={14} /> 历史
+              </button>
+            </>
           )}
           {publicDemo ? (member?.user ? (
             <button type="button" className="btn btn--ghost btn--accounts member-chip" title="我的：额度、平台账号、退出登录"
@@ -1717,10 +1722,12 @@ export default function App() {
       <HistoryDrawer
         open={historyOpen}
         sessions={sessions}
+        folders={sessionFolders}
         error={sessionsError}
         currentId={conversationId}
         onOpen={openSession}
         onDelete={removeSession}
+        onMoveSession={handleMoveSession}
         onClose={() => setHistoryOpen(false)}
       />
 

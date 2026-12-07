@@ -1384,6 +1384,12 @@
   gap: 10px;
   padding: 14px var(--settings-gutter);
 }
+.settings-actions__dirty {
+  margin-right: auto;
+  font-size: var(--fs-caption);
+  color: var(--accent-processing);
+  font-weight: 500;
+}
 .settings-actions__cancel {
   min-height: 38px;
   padding: 0 14px;
