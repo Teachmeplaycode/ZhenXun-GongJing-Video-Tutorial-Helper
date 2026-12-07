@@ -1,14 +1,19 @@
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
 import http from 'node:http'
+import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import runtime from '../src/runtime.js'
 
 const {
+  DEFAULT_DESKTOP_PORT,
   buildBackendEnv,
   buildRuntimePath,
   findExecutable,
   findFreePort,
+  findLegacyIndexedDbPort,
+  findPreferredPort,
   resolvePaths,
   resolvePythonCandidate,
   waitForBackendHealth,
@@ -116,5 +121,49 @@ test('findFreePort and waitForBackendHealth succeed against a local HTTP server'
     assert.equal(data.version, 'test')
   } finally {
     await new Promise((resolve) => server.close(resolve))
+  }
+})
+
+test('findPreferredPort reuses a stable port and falls back when occupied', async () => {
+  const first = await findFreePort('127.0.0.1')
+  const second = await findFreePort('127.0.0.1')
+  assert.equal(await findPreferredPort([first], '127.0.0.1'), first)
+
+  const blocker = http.createServer()
+  await new Promise((resolve) => blocker.listen(first, '127.0.0.1', resolve))
+  try {
+    const picked = await findPreferredPort([first, second], '127.0.0.1')
+    assert.notEqual(picked, first)
+    assert.equal(picked, second)
+  } finally {
+    await new Promise((resolve) => blocker.close(resolve))
+  }
+})
+
+test('findLegacyIndexedDbPort picks the latest legacy port with blob data until default port exists', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'frameseek-idb-'))
+  try {
+    const idbDir = path.join(tmpDir, 'IndexedDB')
+    fs.mkdirSync(idbDir, { recursive: true })
+    assert.equal(findLegacyIndexedDbPort(tmpDir), null)
+
+    const oldBlob = path.join(idbDir, 'http_127.0.0.1_52001.indexeddb.blob')
+    const oldDb = path.join(idbDir, 'http_127.0.0.1_52001.indexeddb.leveldb')
+    const newBlob = path.join(idbDir, 'http_127.0.0.1_52689.indexeddb.blob')
+    const newDb = path.join(idbDir, 'http_127.0.0.1_52689.indexeddb.leveldb')
+    for (const dir of [oldBlob, oldDb, newBlob, newDb]) fs.mkdirSync(dir)
+    const earlier = new Date(Date.now() - 60_000)
+    const later = new Date(Date.now() - 1_000)
+    fs.utimesSync(oldBlob, earlier, earlier)
+    fs.utimesSync(oldDb, earlier, earlier)
+    fs.utimesSync(newBlob, later, later)
+    fs.utimesSync(newDb, later, later)
+
+    assert.equal(findLegacyIndexedDbPort(tmpDir), 52689)
+
+    fs.mkdirSync(path.join(idbDir, `http_127.0.0.1_${DEFAULT_DESKTOP_PORT}.indexeddb.leveldb`))
+    assert.equal(findLegacyIndexedDbPort(tmpDir), null)
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
   }
 })

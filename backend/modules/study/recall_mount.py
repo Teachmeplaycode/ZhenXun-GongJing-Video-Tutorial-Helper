@@ -7,12 +7,12 @@ from pathlib import Path
 from fastapi import HTTPException, Request
 from starlette.responses import JSONResponse
 
-from .. import local_config, visitors
+from .. import local_config, settings, visitors
 
 
 def configure_runtime(data_root: Path) -> None:
     storage = (data_root / "recall").resolve()
-    if storage.drive.upper() != "C:":
+    if settings.settings().get("FRAMESEEK_DESKTOP") == "1" or storage.drive.upper() != "C:":
         os.environ.setdefault("REVIEW_RUNTIME_ROOT", str(storage))
 
 

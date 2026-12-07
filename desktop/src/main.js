@@ -5,10 +5,12 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, shell } = require('electron')
 const {
+  DEFAULT_DESKTOP_PORT,
   buildBackendEnv,
   buildRuntimePath,
   findExecutable,
-  findFreePort,
+  findLegacyIndexedDbPort,
+  findPreferredPort,
   resolvePaths,
   resolvePythonCandidate,
   venvPythonPath,
@@ -243,7 +245,19 @@ async function bootBackend({ allowAutoInstallUv = false } = {}) {
       }
     }
 
-    const port = await findFreePort('127.0.0.1')
+    const envPort = Number(process.env.FRAMESEEK_PORT)
+    const savedPort = Number(saved.preferredPort)
+    const legacyPort = !savedPort ? findLegacyIndexedDbPort(app.getPath('userData')) : null
+    const preferredCandidates = [
+      ...(Number.isInteger(envPort) && envPort >= 1024 && envPort <= 65535 ? [envPort] : []),
+      ...(Number.isInteger(savedPort) && savedPort >= 1024 && savedPort <= 65535 ? [savedPort] : []),
+      ...(legacyPort ? [legacyPort] : []),
+      DEFAULT_DESKTOP_PORT,
+    ]
+    const port = await findPreferredPort(preferredCandidates, '127.0.0.1')
+    if (!(Number.isInteger(envPort) && envPort >= 1024 && envPort <= 65535) && saved.preferredPort !== port) {
+      writeDesktopConfig({ preferredPort: port })
+    }
     backendUrl = `http://127.0.0.1:${port}`
     const env = buildBackendEnv({ paths, port })
     sendStatus({ message: '正在启动帧寻本地后端服务…', detail: '', error: false })
