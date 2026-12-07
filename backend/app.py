@@ -56,6 +56,9 @@ from modules.llm import probe as llm_probe
 from modules.screentext import DISABLED_MESSAGE, ScreenText, run_screentext
 from modules.screentext.hybrid import ClientOCRService
 from modules.factcheck.api import create_router as create_factcheck_router
+from modules.account_routes import CookieBody, create_router as create_account_router
+from modules.import_routes import ATTACH_ID, ATTACH_MAX, LinkRequest, create_router as create_import_router
+from modules.settings_routes import create_router as create_settings_router
 from modules.session_routes import create_router as create_session_router
 from modules.transcript import Transcript, run_transcript
 from modules.antifraud.router import create_router as antifraud_router
@@ -158,15 +161,6 @@ async def visitor(request: Request, call_next):
         response.set_cookie(visitors.COOKIE, visitors.sign(who, key), max_age=visitors.MAX_AGE, path=visitors.cookie_path(),
                             httponly=True, samesite="lax", secure=request.url.scheme == "https")
     return response
-
-
-class LinkRequest(BaseModel):
-    url: str
-    part: int | None = None
-    task: str = ""  # question typed on the import screen, kept with the session
-    sampling: dict | None = None  # preset and overrides chosen on the import screen (modules/frames/sampling)
-    session_id: str | None = Field(default=None, min_length=1, max_length=80)
-    source_order: int = Field(default=0, ge=0, le=1_000_000)
 
 
 class AgentRequest(BaseModel):
@@ -558,15 +552,6 @@ async def work_in_flight(request: Request):
             "background": background}
 
 
-@app.post("/api/links/resolve")
-async def resolve_link(body: LinkRequest):
-    """Identity and metadata only, e.g. to show title and parts before sampling."""
-    if visitors.enabled():
-        visitors.check_platform(registry.find(extract_url(body.url)).platform)
-    _, video = await registry.resolve(body.url, body.part)
-    return video.public()
-
-
 spend.use(lambda: DATA_ROOT / "spend.sqlite3")  # the public site's daily spend (modules/spend.py)
 member_service = members.Members(lambda: DATA_ROOT / "members.sqlite3", lambda: visitors.secret(DATA_ROOT),
                                  lambda old, new: store.reassign(old, new))
@@ -609,393 +594,6 @@ notes_service = NotesService(lambda job_id: get_job(job_id), spawn, lambda: get_
                              get_messages=lambda job_id: store.source_messages(job_id),
                              own_job=lambda job_id: own_job(job_id))
 app.include_router(notes_service.router)
-
-
-@app.post("/api/link-jobs")
-async def create_link_job(body: LinkRequest):
-    """Resolve the link and start sampling frames in the background."""
-    prune()
-    parent_id = None
-    if body.session_id:
-        own_job(body.session_id)
-        parent_id = store.conversation_id(body.session_id) or body.session_id
-        if parent_id != body.session_id:
-            own_job(parent_id)
-    timer = log.Timer()
-    try:
-        if visitors.enabled():  # refused before the link is fetched with the owner's logins
-            visitors.check_platform(registry.find(extract_url(body.url)).platform)
-            member_service.require("imports")
-        resolver, video = await registry.resolve(body.url, body.part)
-        if parent_id:  # the conversation may have been deleted during resolution
-            own_job(parent_id)
-        visitors.check_platform(getattr(resolver, "platform", video.platform))  # alcedo labels videos by site (douyin …)
-        member_service.charge("imports")  # counted once the link resolves: a typo costs nothing
-    except ResolveError as exc:
-        log.event("link.resolve", ok=False, url=body.url[:200], code=exc.code, message=exc.message, ms=timer.ms)
-        raise
-    job_id = uuid.uuid4().hex[:12]
-    log.event("link.resolve", ok=True, job_id=job_id, platform=video.platform, video_id=video.video_id,
-              duration=video.duration, ms=timer.ms)
-    if images.is_images(video):  # an image post: pictures, their text; no sampling, speech or shots
-        job = FrameJob(job_id, video, resolver, DATA_DIR / job_id, count=len(video.extra["images"]))
-        job.transcript, job.screentext = Transcript(), ScreenText()
-        jobs[job_id] = job
-        store.create(job, body.url, body.task, visitors.owner(), parent_id=parent_id, source_order=body.source_order)
-        spawn(process_images(job))
-        return {**snapshot(job), "session_id": parent_id or job_id}
-    plan = sampling.plan(body.sampling, video.duration or 0)
-    job = FrameJob(job_id, video, resolver, DATA_DIR / job_id, count=plan.frames)
-    job.transcript = Transcript()
-    owner = visitors.owner()
-    job.import_owner = owner
-    job.queued = False
-    frames_run = start_sampling(job, plan)
-    jobs[job_id] = job
-    store.create(job, body.url, body.task, owner, parent_id=parent_id, source_order=body.source_order)
-    spawn(frames_run)
-    spawn(transcribe(job))
-    if plan.ocr_fps:
-        spawn(read_screen(job))
-    spawn(find_cuts(job))
-    chapter_service.start(job)
-    warm_decider()
-    return {**snapshot(job), "session_id": parent_id or job_id}
-
-
-async def process_images(job: FrameJob) -> None:
-    """An image post's import (modules/frames/images.py), saved like a video's."""
-    timer = log.Timer()
-    try:
-        await images.process(job)
-    except Exception as exc:
-        log.error("images", exc, job_id=job.id)
-        raise
-    finally:
-        store.save_slots(job)
-        store.save_transcript(job)
-        store.save_screentext(job)
-        c = job.coverage()
-        log.event("images", job_id=job.id, ok=c["ok"], missing=c["missing"], text=len(job.screentext.segments), ms=timer.ms)
-
-
-@app.get("/api/link-jobs/{job_id}/texts")
-async def picture_texts(job_id: str):
-    """A picture set's text, picture by picture, for the picture page."""
-    job = get_job(job_id)
-    if not images.is_images(job.video):
-        raise HTTPException(404, "只有图集有逐张的文字")
-    return {"status": job.screentext.status if job.screentext else "none", "items": images.texts_by_picture(job)}
-
-
-MAX_IMAGE_BYTES = 25 << 20
-IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif")
-
-
-@app.post("/api/images")
-async def upload_images(files: list[UploadFile] = File(...), task: str = Form("")):
-    """Upload pictures (screenshots, a saved image post): they become an image job, kept on disk."""
-    visitors.check_platform(LOCAL)
-    member_service.charge("uploads")
-    prune()
-    if not files or len(files) > images.MAX_IMAGES:
-        raise HTTPException(422, f"一次上传 1 到 {images.MAX_IMAGES} 张图片")
-    job_id = uuid.uuid4().hex[:12]
-    root = DATA_DIR / job_id
-    folder = root / "uploads"
-    folder.mkdir(parents=True, exist_ok=True)
-    saved = []
-    try:
-        for i, f in enumerate(files):
-            name = Path(f.filename or "").name
-            suffix = Path(name).suffix.lower()
-            if suffix not in IMAGE_SUFFIXES and not (f.content_type or "").startswith("image/"):
-                raise HTTPException(422, f"不是图片：{name}")
-            data = await f.read(MAX_IMAGE_BYTES + 1)
-            if len(data) > MAX_IMAGE_BYTES:
-                raise HTTPException(413, f"图片超过 {MAX_IMAGE_BYTES >> 20} MB：{name}")
-            path = folder / f"{i:03d}{suffix or '.img'}"
-            path.write_bytes(data)
-            saved.append({"path": str(path), "name": name})
-    except BaseException:
-        shutil.rmtree(root, ignore_errors=True)
-        raise
-    first = saved[0]["name"] or "上传的图片"
-    title = first if len(saved) == 1 else f"{first} 等 {len(saved)} 张图片"
-    video = ResolvedVideo(LOCAL, job_id, f"local://{job_id}", title, float(len(saved)), [],
-                          notes=[f"上传的图片 {len(saved)} 张"], extra={"kind": images.KIND, "images": saved})
-    resolver = next(r for r in registry.resolvers if r.platform == LOCAL)
-    job = FrameJob(job_id, video, resolver, root, count=len(saved))
-    job.transcript, job.screentext = Transcript(), ScreenText()
-    jobs[job_id] = job
-    store.create(job, f"上传：{title}", task, visitors.owner())
-    log.event("upload.images", job_id=job_id, count=len(saved))
-    spawn(process_images(job))
-    return snapshot(job)
-
-
-@app.post("/api/videos")
-async def upload_video(file: UploadFile = File(...), task: str = Form(""), sampling_spec: str = Form("", alias="sampling")):
-    """Upload a local video: it then runs exactly like a link job (frames + transcript, then deleted)."""
-    visitors.check_platform(LOCAL)
-    member_service.charge("uploads")
-    prune()
-    name = Path(file.filename or "").name or "上传的视频"
-    job_id = uuid.uuid4().hex[:12]
-    root = DATA_DIR / job_id
-    root.mkdir(parents=True, exist_ok=True)
-    path = root / f"{SOURCE}{Path(name).suffix.lower()[:8] or '.mp4'}"
-    try:
-        size = 0
-        with path.open("wb") as out:
-            while chunk := await file.read(1 << 20):
-                size += len(chunk)
-                if size > MAX_UPLOAD:
-                    raise HTTPException(413, f"文件超过 {MAX_UPLOAD >> 30} GB 上限")
-                out.write(chunk)
-        video = await resolve_file(path, name)
-        log.event("upload", job_id=job_id, size=size, duration=video.duration)
-    except BaseException:
-        shutil.rmtree(root, ignore_errors=True)
-        raise
-    resolver = next(r for r in registry.resolvers if r.platform == LOCAL)
-    try:
-        spec = json.loads(sampling_spec) if sampling_spec else None
-    except ValueError:
-        spec = None
-    plan = sampling.plan(spec, video.duration or 0)
-    job = FrameJob(job_id, video, resolver, root, count=plan.frames)
-    job.transcript = Transcript()
-    owner = visitors.owner()
-    job.import_owner = owner
-    job.queued = False
-    frames_run = start_sampling(job, plan)
-    jobs[job_id] = job
-    store.create(job, f"上传：{name}", task, owner)
-
-    async def process() -> None:
-        try:
-            async with concurrency.account_import_slot(owner, job):
-                work = [frames_run, transcribe(job), find_cuts(job)]
-                if plan.ocr_fps:
-                    work.append(read_screen(job))
-                # Let the cut scan reserve the job before chapters check for a missing scan.
-                producers = asyncio.gather(*work)
-                chapter_service.start(job)
-                await producers
-        finally:
-            if not KEEP_UPLOADS:
-                path.unlink(missing_ok=True)
-            elif archive.root() is not None:
-                try:
-                    await asyncio.to_thread(archive.keep, path, job_id)
-                except OSError as exc:  # the bucket is unreachable: the upload stays on local disk
-                    log.event("archive", ok=False, job_id=job_id, error=str(exc)[:120])
-
-    spawn(process())
-    warm_decider()
-    return snapshot(job)
-
-
-@app.get("/api/link-jobs/{job_id}")
-async def job_snapshot(job_id: str):
-    return snapshot(get_job(job_id))
-
-
-@app.get("/api/link-jobs/{job_id}/events")
-async def job_events(job_id: str, since: int = 0):
-    """SSE stream of job events from `since`; ends once frames and transcript are both finished."""
-    job = get_job(job_id)
-
-    async def stream():
-        cursor = since
-        # Close only once everything has been sent and nothing is running: a late subscriber
-        # replaying a finished job gets every event first.
-        while busy(job) or cursor < len(job.events):
-            events = await job.wait_events(cursor)
-            for event in events:
-                cursor = event["seq"] + 1
-                yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
-            if not events:
-                yield ": keep-alive\n\n"
-
-    return StreamingResponse(stream(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
-
-
-@app.get("/api/link-jobs/{job_id}/frames/{index}.jpg")
-async def job_frame(job_id: str, index: int, detail: bool = False):
-    job = get_job(job_id)
-    path = job.frame_path(index)
-    if not (0 <= index < len(job.slots)) or job.slots[index].status != "ok" or not path.is_file():
-        raise HTTPException(404, "该帧尚未获取")
-    if detail and not images.is_images(job.video):
-        import cv2
-        from modules.frames.grabber import DETAIL_WIDTH
-
-        # Separate cache: thumbnails keep loading quickly, and retrying a slot at another
-        # timestamp cannot show the previous frame's full-size image.
-        folder = job.root / "detail"
-        folder.mkdir(exist_ok=True)
-        binding_key = ""
-        if job.video.platform == "bilibili":
-            from hashlib import sha256
-            from modules.settings import settings
-
-            # A new binding can unlock a sharper source immediately. Store only its
-            # one-way fingerprint, never the login itself, in the detail cache name.
-            binding_key = "-" + sha256(settings().get("BILIBILI_COOKIE", "").strip().encode()).hexdigest()[:16]
-        target = folder / f"{index}-{round(job.slots[index].time * 1000)}{binding_key}.jpg"
-        async with job.detail_lock:
-            cached = await asyncio.to_thread(cv_io.imread, str(target)) if target.is_file() else None
-            # A low-resolution fallback should be retried after the person logs in to the
-            # video platform; don't permanently cache that fallback as the best source.
-            fresh = cached is not None and (cached.shape[1] >= 1920 or time.time() - target.stat().st_mtime < 60)
-            if not fresh:
-                available = await AgentTools(job).sharp(job.slots[index].time, target, DETAIL_WIDTH)
-                if not available and cached is None:
-                    raise HTTPException(503, "暂时无法读取高清帧，仍可查看预览图")
-                if available:
-                    cached = await asyncio.to_thread(cv_io.imread, str(target))
-            if cached is None:
-                raise HTTPException(503, "高清帧无法读取，仍可查看预览图")
-            height, width = cached.shape[:2]
-        return FileResponse(target, media_type="image/jpeg", headers={
-            "Cache-Control": "private, no-store", "X-Frame-Width": str(width), "X-Frame-Height": str(height),
-        })
-    return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "max-age=86400"})
-
-
-@app.post("/api/link-jobs/{job_id}/retry")
-async def retry_missing(job_id: str):
-    """Retry missing frames, unfinished transcription and failed on-screen text."""
-    job = own_job(job_id)
-    if job_id in media_retrying:
-        raise HTTPException(409, "正在准备重试，请稍候")
-    media_retrying.add(job_id)
-    try:
-        return await _retry_media(job)
-    finally:
-        media_retrying.discard(job_id)
-
-
-async def _retry_media(job: FrameJob) -> dict:
-    if images.is_images(job.video):  # pictures: fetch the missing ones again, then read their text
-        if busy(job):
-            raise HTTPException(409, "仍在读取图片，请稍后再试")
-        since = len(job.events)
-        indexes = await job.retry_missing()
-
-        async def again():
-            if indexes:
-                await images.fetch(job, indexes)
-            await images.read_text(job)
-            store.save_slots(job)
-            store.save_screentext(job)
-
-        job.screentext.status = "running"
-        spawn(again())
-        return {"retrying": len(indexes), "transcript": False, "screentext": True, "since": since}
-    redo_frames = not (job.running or job.filling) and any(
-        slot.status == "missing" and slot.reason != "trial" for slot in job.slots)
-    redo_transcript = job.transcript.status in {"failed", "unavailable"}
-    redo_screen = job.screentext.status == "failed" and sampling.saved(job.video).get("ocr_fps") != 0
-    if not (redo_frames or redo_transcript or redo_screen):
-        if busy(job):
-            raise HTTPException(409, "仍在抓取中，请稍后再试")
-        return {"retrying": 0, "transcript": False, "screentext": False, "since": len(job.events)}
-    if job.video.platform == LOCAL:
-        kept = next((path for path in job.root.glob(f"{SOURCE}.*") if path.is_file()), None)
-        if kept is None:
-            raise HTTPException(409, "本地上传的视频已删除，请重新上传后再试")
-        job.video.streams = [Stream(str(kept), {}, "local-file")]
-        job.video.audio_streams = [Stream(str(kept), {}, "local-file")]
-        job.restored = False
-    if job.restored:
-        # Rebuilt after a restart without stream addresses: resolve the link again first.
-        saved_sampling = dict(sampling.saved(job.video))
-        resolver, job.video = await registry.resolve(job.video.canonical_url, job.video.part)
-        if resolver is not None:
-            job.resolver = resolver
-        if saved_sampling:
-            job.video.extra["sampling"] = saved_sampling
-        job.restored = False
-    since = len(job.events)
-    indexes = await job.retry_missing() if redo_frames else []
-    # Publish the replacement state immediately so an SSE reader does not display the old error.
-    if redo_transcript:
-        job.transcript.status, job.transcript.message = "running", "正在重试语音转写"
-        job.emit({"type": "transcript", **job.transcript.summary()})
-    if redo_screen:
-        job.screentext.status, job.screentext.message = "running", "正在重试画面文字识别"
-        job.emit({"type": "screentext", **job.screentext.summary()})
-    if indexes:
-        job.running = True
-        spawn(sample(job, indexes))
-    if redo_transcript or redo_screen:
-        chapter_service.invalidate(job)
-    if redo_transcript:
-        spawn(transcribe(job))
-    if redo_screen:
-        spawn(read_screen(job))
-    return {"retrying": len(indexes), "transcript": redo_transcript, "screentext": redo_screen, "since": since}
-
-
-REPLAY_KEY = re.compile(r"^\d{7}-\d{7}-\d{3}$")
-
-
-@app.get("/api/link-jobs/{job_id}/replay/{key}/{name}")
-async def replay_frame(job_id: str, key: str, name: str):
-    """A frame of a slow-motion replay (modules/frames/replay.py), for the chat's frame strip."""
-    get_job(job_id)  # 404 for a session that isn't the asker's (public demo)
-    if not REPLAY_KEY.match(key) or not re.fullmatch(r"\d{2}\.jpg", name):
-        raise HTTPException(404, "没有这张画面")
-    path = DATA_DIR / job_id / "replay" / key / name
-    if not path.is_file() or DATA_DIR.resolve() not in path.resolve().parents:
-        raise HTTPException(404, "没有这张画面")
-    return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "max-age=86400"})
-
-
-# Pictures a person adds to a question (a screenshot of where they're stuck in a tutorial, a photo):
-# at most ATTACH_MAX a question, each re-encoded as a JPEG no longer than ATTACH_EDGE on a side.
-ATTACH_MAX = 4
-ATTACH_BYTES = 8 << 20
-ATTACH_EDGE = 1600
-ATTACH_ID = re.compile(r"[0-9a-f]{12}")
-
-
-@app.post("/api/link-jobs/{job_id}/attachments")
-async def upload_attachment(job_id: str, file: UploadFile = File(...)):
-    import cv2
-    import numpy as np
-
-    job = get_job(job_id)
-    data = await file.read(ATTACH_BYTES + 1)
-    if len(data) > ATTACH_BYTES:
-        raise HTTPException(413, "图片不能超过 8 MB")
-    image = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
-    if image is None:
-        raise HTTPException(415, "只能附加图片（PNG、JPG、WebP）")
-    h, w = image.shape[:2]
-    if max(h, w) > ATTACH_EDGE:
-        scale = ATTACH_EDGE / max(h, w)
-        image = cv2.resize(image, (round(w * scale), round(h * scale)), interpolation=cv2.INTER_AREA)
-    folder = DATA_DIR / job.id / "attachments"
-    folder.mkdir(parents=True, exist_ok=True)
-    attachment_id = uuid.uuid4().hex[:12]
-    cv_io.imwrite(str(folder / f"{attachment_id}.jpg"), image, [cv2.IMWRITE_JPEG_QUALITY, 85])
-    return {"id": attachment_id, "url": f"/api/link-jobs/{job.id}/attachments/{attachment_id}.jpg",
-            "width": image.shape[1], "height": image.shape[0]}
-
-
-@app.get("/api/link-jobs/{job_id}/attachments/{name}")
-async def attachment(job_id: str, name: str):
-    get_job(job_id)
-    if not re.fullmatch(r"[0-9a-f]{12}\.jpg", name):
-        raise HTTPException(404, "没有这张图片")
-    path = DATA_DIR / job_id / "attachments" / name
-    if not path.is_file():
-        raise HTTPException(404, "没有这张图片")
-    return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "max-age=86400"})
 
 
 @app.get("/api/link-jobs/{job_id}/extra/{name}")
@@ -1938,33 +1536,6 @@ app.include_router(create_factcheck_router(
 ))
 
 
-# ---- platform logins ------------------------------------------------------------------------------
-LOCAL_ORIGIN = re.compile(r"^https?://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$")
-
-
-def local_only(request: Request) -> None:
-    """Login endpoints write credentials: refuse calls made by pages from other sites. In the web demo
-    they act on the signed-in person's own logins, so they need someone signed in."""
-    if visitors.enabled():
-        if members.account_of(visitors.current.get()) is None:
-            raise HTTPException(401, detail={"code": "login_required", "message": "先登录帧寻账号，再绑定平台账号"})
-        return
-    origin = request.headers.get("origin")
-    if (origin and not LOCAL_ORIGIN.match(origin)) or request.headers.get("sec-fetch-site") == "cross-site":
-        raise HTTPException(403, "只能从本机的页面调用")
-
-
-def platform_or_404(platform: str) -> str:
-    if platform not in accounts.PLATFORMS or (visitors.enabled() and platform not in members.bind_platforms()):
-        raise HTTPException(404, "没有这个平台")
-    return platform
-
-
-def login_owner() -> str:
-    """Whose QR logins these are: the signed-in person in the web demo, nobody in particular locally."""
-    return visitors.current.get() if visitors.enabled() else ""
-
-
 # Changing any of these rebuilds the cached LLM client on the next request.
 _LLM_CLIENT_FIELDS = {field["name"] for group in SETTINGS_GROUPS for field in group["fields"]
                       if field["name"].startswith(("LLM_", "VISION_", "ROUTE_", "LOCAL_LLM_"))} | {"OLLAMA_NUM_CTX"}
@@ -1977,144 +1548,64 @@ async def settings_validation_error(request: Request, exc: RequestValidationErro
     return await request_validation_exception_handler(request, exc)
 
 
-@app.get("/api/settings")
-async def get_settings(request: Request):
-    if visitors.enabled():
-        return {"groups": [], "values": {}, "public": True, "readonly": True}
-    local_config.local_only(request)
-    return {"groups": SETTINGS_GROUPS, "values": local_config.view(),
-            "public": False, "readonly": False, "search_providers": agent_web.configured_search(all_settings())[0]}
+_import_router = create_import_router(
+    get_registry=lambda: registry,
+    get_store=lambda: store,
+    get_jobs=lambda: jobs,
+    get_data_dir=lambda: DATA_DIR,
+    get_member_service=lambda: member_service,
+    get_visitors=lambda: visitors,
+    get_frame_job_cls=lambda: FrameJob,
+    get_resolve_file=lambda: resolve_file,
+    get_start_sampling=lambda: start_sampling,
+    get_sample=lambda: sample,
+    get_transcribe=lambda: transcribe,
+    get_read_screen=lambda: read_screen,
+    get_find_cuts=lambda: find_cuts,
+    get_spawn=lambda: spawn,
+    get_prune=lambda: prune,
+    get_snapshot=lambda: snapshot,
+    get_own_job=lambda: own_job,
+    get_job=lambda: get_job,
+    get_busy=lambda: busy,
+    get_chapter_service=lambda: chapter_service,
+    get_warm_decider=lambda: warm_decider,
+    get_media_retrying=lambda: media_retrying,
+    get_agent_tools_cls=lambda: AgentTools,
+    sse_fn=lambda ev: sse(ev),
+    keep_uploads_fn=lambda: KEEP_UPLOADS,
+    source_prefix=SOURCE,
+    max_upload=MAX_UPLOAD,
+    local_platform=LOCAL,
+)
+retry_missing = _import_router.retry_missing
+upload_video = _import_router.upload_video
+process_images = _import_router.process_images
+_retry_media = _import_router._retry_media
+app.include_router(_import_router)
 
+_settings_router = create_settings_router(
+    get_all_settings=lambda: all_settings(),
+    get_llm_probe=lambda: llm_probe,
+    reset_llm=lambda: reset_llm(),
+    get_visitors=lambda: visitors,
+    write_local_fn=lambda updates: write_local(updates),
+    settings_groups=SETTINGS_GROUPS,
+    llm_client_fields=_LLM_CLIENT_FIELDS,
+)
+model_settings_access = _settings_router.model_settings_access
+app.include_router(_settings_router)
 
-@app.put("/api/settings")
-async def update_settings(body: SettingsUpdate, request: Request):
-    if visitors.enabled():
-        raise HTTPException(403, "公开演示不能修改服务器配置")
-    local_config.local_only(request)
-    updates = local_config.validate(body.values, body.clear)
-    if updates:
-        before = all_settings()
-        try:
-            llm_probe.check_settings_save(local_config.preview(updates), before, updates)
-        except LLMError as exc:
-            raise HTTPException(400, exc.message) from None
-        for prefix in ("LLM", "VISION"):
-            key = f"{prefix}_CAPABILITIES"
-            fields = {f"{prefix}_{part}" for part in ("PROVIDER", "PRESET", "BASE_URL", "MODEL", "API_KEY",
-                                                     "AUTH_STYLE", "EXTRA_HEADERS", "PROXY")}
-            if key not in updates and fields.intersection(updates):
-                updates[key] = None
-        try:
-            write_local(updates)
-        except (OSError, ValueError):
-            raise HTTPException(500, "无法保存设置，请检查本地配置文件的编码和写入权限") from None
-        after = all_settings()
-        if any(before.get(name) != after.get(name) for name in _LLM_CLIENT_FIELDS):
-            reset_llm()
-    config = all_settings()
-    return {"values": local_config.view(), "vision": effective_target(config, "vision") != "off",
-            "search_providers": agent_web.configured_search(config)[0]}
-
-
-def model_settings_access(request: Request, role: str) -> str:
-    if visitors.enabled():
-        raise HTTPException(403, "公开演示不能测试服务器配置")
-    local_config.local_only(request)
-    if role not in {"text", "vision"}:
-        raise HTTPException(400, "请选择文本或视觉模型")
-    return "LLM" if role == "text" else "VISION"
-
-
-@app.get("/api/settings/llm/models")
-@app.post("/api/settings/llm/models")
-async def list_local_models(request: Request, role: str = "text", body: SettingsUpdate | None = None):
-    prefix = model_settings_access(request, role)
-    saved = all_settings()
-    updates = local_config.validate(body.values, body.clear) if body else {}
-    draft = local_config.preview(updates) if updates else saved
-    return await llm_probe.models(draft, saved, prefix, updates)
-
-
-@app.post("/api/settings/llm/test")
-async def test_local_model(body: SettingsUpdate, request: Request, role: str = "text"):
-    prefix = model_settings_access(request, role)
-    saved = all_settings()
-    updates = local_config.validate(body.values, body.clear)
-    draft = local_config.preview(updates) if updates else saved
-    checks = {"tools"} if prefix == "LLM" else set()
-    if prefix == "VISION" or draft.get("VISION_MODE", "same").strip().lower() == "same":
-        checks.add("vision")
-    try:
-        result = await llm_probe.probe(draft, saved, prefix, updates, checks=checks)
-    except LLMError as exc:
-        result = {"connection": {"ok": False, "code": exc.code, "message": exc.message}}
-    except (ValueError, httpx.HTTPError):
-        result = {"connection": {"ok": False, "code": "invalid_settings", "message": "请检查模型配置"}}
-    return {"checks": result, "capabilities": ",".join(
-        f"{name}={int(result[name]['ok'])}" for name in ("vision", "tools", "usage") if name in result)}
-
-
-class CookieBody(BaseModel):
-    cookie: str
-
-
-@app.get("/api/accounts")
-async def list_accounts(request: Request):
-    local_only(request)
-    if visitors.enabled():
-        return {"accounts": [await accounts.status(p) for p in members.bind_platforms()]}
-    return {"accounts": await accounts.all_status()}
-
-
-@app.post("/api/accounts/{platform}/login")
-async def start_login(platform: str, request: Request):
-    local_only(request)
-    try:
-        login = await accounts.start(platform_or_404(platform), owner=login_owner())
-    except accounts.AccountError as exc:
-        return JSONResponse({"code": "login_unavailable", "message": str(exc)}, status_code=502)
-    return login.public()
-
-
-@app.get("/api/accounts/login/{login_id}")
-async def poll_login(login_id: str, request: Request):
-    local_only(request)
-    try:
-        login = await accounts.poll(login_id, owner=login_owner())
-    except accounts.AccountError as exc:
-        return JSONResponse({"code": "login_gone", "message": str(exc)}, status_code=404)
-    out = login.public(qr=False)  # the image was sent when the login started
-    if login.state in ("done", "expired", "error") and not getattr(login, "logged", False):
-        login.logged = True
-        log.event("account.login", platform=login.platform, state=login.state, message=login.message)
-    if login.state == "done":
-        out["account"] = await accounts.status(login.platform)
-    return out
-
-
-@app.delete("/api/accounts/login/{login_id}")
-async def cancel_login(login_id: str, request: Request):
-    local_only(request)
-    await accounts.cancel(login_id, owner=login_owner())
-    return {"ok": True}
-
-
-@app.put("/api/accounts/{platform}")
-async def paste_cookie(platform: str, body: CookieBody, request: Request):
-    local_only(request)
-    if visitors.enabled():
-        raise HTTPException(403, "网页版请用扫码绑定")
-    try:
-        return await accounts.set_cookie(platform_or_404(platform), body.cookie)
-    except accounts.AccountError as exc:
-        return JSONResponse({"code": "bad_cookie", "message": str(exc)}, status_code=400)
-
-
-@app.delete("/api/accounts/{platform}")
-async def logout(platform: str, request: Request):
-    local_only(request)
-    accounts.logout(platform_or_404(platform))
-    return await accounts.status(platform)
+_account_router = create_account_router(
+    get_accounts=lambda: accounts,
+    get_visitors=lambda: visitors,
+    get_members=lambda: members,
+    get_log=lambda: log,
+)
+local_only = _account_router.local_only
+platform_or_404 = _account_router.platform_or_404
+login_owner = _account_router.login_owner
+app.include_router(_account_router)
 
 
 app.include_router(create_session_router(

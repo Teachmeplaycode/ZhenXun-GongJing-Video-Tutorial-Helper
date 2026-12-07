@@ -46,17 +46,23 @@ test('设置页用途分配展示 /api/health 生效路由总览与本机 Ollama
     fallback_cloud: true,
     custom: ['notes', 'quiz', 'vision'],
   }
-  await page.route('**/api/study/recall/api/ai/ollama', (route) => route.fulfill({
-    status: 200,
-    contentType: 'application/json',
-    body: JSON.stringify({ ok: true, running: true, models: [{ name: 'qwen3.5:9b' }, { name: 'qwen2.5:7b' }] }),
-  }))
+  const probedUrls = []
+  await page.route('**/api/study/recall/api/ai/ollama*', (route) => {
+    const u = new URL(route.request().url()).searchParams.get('url')
+    if (u) probedUrls.push(u)
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ ok: true, running: true, models: [{ name: 'qwen3.5:9b' }, { name: 'qwen2.5:7b' }] }),
+    })
+  })
   await mock.install()
   await page.goto('/#/settings/routing')
 
   const overview = page.getByRole('region', { name: '当前生效路由总览' })
   await expect(overview).toBeVisible()
   await expect(overview).toContainText('本机 Ollama：已连接（2 个模型）')
+  expect(probedUrls).toContain('http://127.0.0.1:11434')
   await expect(overview).toContainText('自动回退云端：已开启')
   await expect(overview.locator('[data-task="chat"]')).toContainText('对话：云端')
   await expect(overview.locator('[data-task="notes"]')).toContainText('笔记：本地')

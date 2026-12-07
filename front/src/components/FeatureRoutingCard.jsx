@@ -80,10 +80,19 @@ export default function FeatureRoutingCard({
   const [ollamaState, setOllamaState] = useState({ checked: false, ok: false, models: [] })
   const [healthRouting, setHealthRouting] = useState(null)
 
+  const savedOllamaUrl = useMemo(() => {
+    const configured = (values?.LOCAL_LLM_URL?.value || '').trim()
+    if (configured) return configured.replace(/\/+$/, '')
+    const baseIsLocal = (values?.LLM_PROVIDER?.value || 'deepseek').trim().toLowerCase() === 'ollama'
+    const inherited = baseIsLocal ? (values?.LLM_BASE_URL?.value || '').trim() : ''
+    return (inherited || 'http://127.0.0.1:11434').replace(/\/+$/, '')
+  }, [values])
+
   useEffect(() => {
     if (publicDemo) return undefined
     const abort = new AbortController()
-    fetch(apiUrl('/api/study/recall/api/ai/ollama'), { signal: abort.signal })
+    const probePath = `/api/study/recall/api/ai/ollama?url=${encodeURIComponent(savedOllamaUrl)}`
+    fetch(apiUrl(probePath), { signal: abort.signal })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (!data || abort.signal.aborted) return
@@ -96,7 +105,7 @@ export default function FeatureRoutingCard({
         if (!abort.signal.aborted) setOllamaState({ checked: true, ok: false, models: [] })
       })
     return () => abort.abort()
-  }, [publicDemo])
+  }, [publicDemo, savedOllamaUrl])
 
   useEffect(() => {
     if (publicDemo) {
