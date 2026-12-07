@@ -1906,3 +1906,30 @@ textarea.code-answer { min-height: 260px; white-space: pre-wrap; }
     padding: 20px;
   }
 }
+
+.source-origin-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 0.76rem;
+  font-weight: 600;
+  line-height: 1.4;
+  background: rgba(24, 24, 27, 0.08);
+  color: var(--ink, #27272a);
+}
+
+.source-origin-pill--authoritative {
+  background: rgba(37, 99, 235, 0.13);
+  color: #1d4ed8;
+}
+
+.source-origin-pill--source_variant {
+  background: rgba(124, 58, 237, 0.13);
+  color: #6d28d9;
+}
+
+.source-origin-pill--ai_generated {
+  background: rgba(113, 113, 122, 0.12);
+  color: #52525b;
+}

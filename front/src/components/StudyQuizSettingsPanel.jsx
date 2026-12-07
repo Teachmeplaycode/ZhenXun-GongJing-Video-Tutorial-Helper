@@ -9,6 +9,7 @@ import {
   QUESTION_TYPE_GROUPS,
   saveStudyPrefs,
   STUDY_MODEL_CHOICES,
+  STUDY_SOURCE_MODE_CHOICES,
 } from '../lib/studyPrefs'
 
 const REASONING_EFFORTS = [
@@ -40,6 +41,7 @@ const StudyQuizSettingsPanel = forwardRef(function StudyQuizSettingsPanel({ publ
   const initial = useMemo(() => loadStudyPrefs(), [])
   const [types, setTypes] = useState(initial.types)
   const [model, setModel] = useState(initial.model)
+  const [sourceMode, setSourceMode] = useState(initial.sourceMode)
   const [count, setCount] = useState(initial.count)
   const [models, setModels] = useState([])
   const [recallSaved, setRecallSaved] = useState(null)
@@ -105,7 +107,7 @@ const StudyQuizSettingsPanel = forwardRef(function StudyQuizSettingsPanel({ publ
       if (!Number.isInteger(parsed) || parsed < MIN_QUIZ_COUNT || parsed > MAX_QUIZ_COUNT) {
         throw new Error(`默认题目数量请填写 ${MIN_QUIZ_COUNT} 到 ${MAX_QUIZ_COUNT} 之间的整数。`)
       }
-      saveStudyPrefs({ types, model, count: String(parsed) })
+      saveStudyPrefs({ types, model, count: String(parsed), sourceMode })
 
       const recallDirty = Boolean(
         !publicDemo
@@ -210,6 +212,36 @@ const StudyQuizSettingsPanel = forwardRef(function StudyQuizSettingsPanel({ publ
                   <span className="study-pref-note">每轮 {MIN_QUIZ_COUNT}–{MAX_QUIZ_COUNT} 题</span>
                 </div>
                 {!validCount ? <p className="field-error">请输入 {MIN_QUIZ_COUNT} 到 {MAX_QUIZ_COUNT} 之间的整数</p> : null}
+              </div>
+            </li>
+
+            <li className="settings-field settings-field--compact">
+              <div className="settings-field__head">
+                <span className="settings-field__label">出题来源模式</span>
+              </div>
+              <div className="settings-field__value">
+                <div className="study-pref-models" role="radiogroup" aria-label="出题来源模式">
+                  {STUDY_SOURCE_MODE_CHOICES.map((choice) => {
+                    const selected = sourceMode === choice.id
+                    return (
+                      <label key={choice.id} className={`study-pref-model${selected ? ' is-selected' : ''}`}>
+                        <input
+                          type="radio"
+                          name="study-default-source-mode"
+                          value={choice.id}
+                          checked={selected}
+                          disabled={disabled}
+                          onChange={() => setSourceMode(choice.id)}
+                        />
+                        <span className="study-pref-model__title">
+                          <strong>{choice.label}</strong>
+                          {selected ? <IconCheck size={14} /> : null}
+                        </span>
+                        <small title={choice.hint}>{choice.hint}</small>
+                      </label>
+                    )
+                  })}
+                </div>
               </div>
             </li>
 

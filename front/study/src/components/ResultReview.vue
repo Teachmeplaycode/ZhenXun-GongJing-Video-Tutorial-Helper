@@ -30,6 +30,14 @@ const emit = defineEmits<{
 
 const canSelfAssess = computed(() => canSelfAssessResult(props.result))
 const type = computed(() => props.result.question.type)
+const sourceOriginLabel = computed(() => {
+  const q = props.result.question
+  if (q.sourceTag) return q.sourceTag
+  if (q.originKind === 'authoritative') return '权威题源'
+  if (q.originKind === 'source_variant') return '真题变式'
+  if (q.originKind === 'ai_generated') return 'AI 生成'
+  return ''
+})
 const mathType = computed(() => isMathQuestionType(type.value) ? type.value : null)
 const visualOnly = computed(() => isVisualOnlyQuestion(props.result.question))
 const languageReview = computed(() => props.result.languageReview)
@@ -131,6 +139,12 @@ function isExpectedOption(label: string): boolean {
       <span v-else-if="languageReview">{{ ruleBasedScore ? '规则计分 · AI 点评' : 'AI 评分' }} · {{ Math.round(props.result.score * 100) }} 分</span>
       <span v-else-if="canSelfAssess && !isScoreIncluded(props.result)">自评</span>
       <span v-else>{{ Math.round(props.result.score * 100) }} 分</span>
+      <span
+        v-if="sourceOriginLabel"
+        class="source-origin-pill"
+        :class="props.result.question.originKind ? `source-origin-pill--${props.result.question.originKind}` : ''"
+        :title="props.result.question.sourceLicense ? `许可协议：${props.result.question.sourceLicense}` : sourceOriginLabel"
+      >{{ sourceOriginLabel }}</span>
     </header>
 
     <ReadingPassage v-if="type === 'reading' && props.result.question.passage?.trim()" :passage="props.result.question.passage" />

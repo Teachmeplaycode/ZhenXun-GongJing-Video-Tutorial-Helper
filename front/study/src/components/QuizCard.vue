@@ -52,6 +52,13 @@ const selectedText = computed(() => (Array.isArray(props.value) ? props.value.jo
 const mathType = computed(() => isMathQuestionType(props.question.type) ? props.question.type : null)
 const visualOnly = computed(() => isVisualOnlyQuestion(props.question))
 const typeLabel = computed(() => visualQuestionTypeLabel(props.question))
+const sourceOriginLabel = computed(() => {
+  if (props.question.sourceTag) return props.question.sourceTag
+  if (props.question.originKind === 'authoritative') return '权威题源'
+  if (props.question.originKind === 'source_variant') return '真题变式'
+  if (props.question.originKind === 'ai_generated') return 'AI 生成'
+  return ''
+})
 const choice = computed(() => isChoiceQuestion(props.question))
 const assistEligible = computed(() => store.assist.enabled && !visualOnly.value && !choice.value
   && ['blank', 'short', 'cloze', 'translation', 'writing', 'reading'].includes(props.question.type))
@@ -118,6 +125,12 @@ function blankIndex(part: string): number {
   <article class="quiz-card" :class="{ 'visual-only': visualOnly }" data-allow-scroll="true">
     <header>
       <span class="type-pill">{{ typeLabel }}</span>
+      <span
+        v-if="sourceOriginLabel"
+        class="source-origin-pill"
+        :class="question.originKind ? `source-origin-pill--${question.originKind}` : ''"
+        :title="question.sourceLicense ? `许可协议：${question.sourceLicense}` : sourceOriginLabel"
+      >{{ sourceOriginLabel }}</span>
       <span v-if="knowledgeTitles.length" class="quiz-card__tags">
         <span v-for="title in knowledgeTitles" :key="title" class="chip chip--static">{{ title }}</span>
       </span>

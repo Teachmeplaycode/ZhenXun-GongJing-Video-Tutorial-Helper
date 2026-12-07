@@ -82,6 +82,8 @@ export type QuestionVisual = {
 
 export type QuestionReference = { title: string; url: string }
 
+export type QuestionOriginKind = 'authoritative' | 'source_variant' | 'ai_generated'
+
 export type QuestionVerificationStatus = 'verified' | 'auto_fixed' | 'needs_review'
 
 export type QuestionVerification = {
@@ -128,6 +130,9 @@ export type ParsedQuestion = {
   suggestedOptions?: QuestionOption[]
   answerRepairNote?: string
   sourceLabel?: string
+  originKind?: QuestionOriginKind
+  sourceTag?: string
+  sourceLicense?: string
   sourceSection?: string
   blankAnswers?: string[][]
   programming?: ProgrammingQuestion

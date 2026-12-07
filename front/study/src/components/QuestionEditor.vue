@@ -39,6 +39,14 @@ const emit = defineEmits<{
 }>()
 
 const verificationStatus = computed(() => props.question.verification?.status)
+const originKind = computed(() => props.question.originKind || (props.question.sourceTag ? 'authoritative' : undefined))
+const sourceOriginLabel = computed(() => {
+  if (props.question.sourceTag) return props.question.sourceTag
+  if (props.question.originKind === 'authoritative') return '权威题源'
+  if (props.question.originKind === 'source_variant') return '真题变式'
+  if (props.question.originKind === 'ai_generated') return 'AI 生成'
+  return ''
+})
 const verificationBadgeLabel = computed(() => {
   if (verificationStatus.value === 'verified') return '已验证'
   if (verificationStatus.value === 'auto_fixed') return '已自动修正'
@@ -119,6 +127,12 @@ function patchOption(optionIndex: number, field: keyof QuestionOption, event: Ev
         <span v-if="question.visual" class="page-meta">第 {{ question.visual.pageNumber }} 页</span>
         <span v-if="question.visual?.engine" class="engine-meta">{{ question.visual.engine }}</span>
         <span class="confidence">{{ Math.round(question.confidence * 100) }}%</span>
+        <span
+          v-if="sourceOriginLabel"
+          class="source-origin-badge"
+          :class="originKind ? `source-origin-badge--${originKind}` : ''"
+          :title="question.sourceLicense ? `许可协议：${question.sourceLicense}` : sourceOriginLabel"
+        >{{ sourceOriginLabel }}</span>
         <span
           v-if="verificationBadgeLabel"
           class="verification-badge"
@@ -402,6 +416,33 @@ function patchOption(optionIndex: number, field: keyof QuestionOption, event: Ev
 .verification-badge--needs_review {
   background: rgba(245, 158, 11, 0.18);
   color: #b45309;
+}
+
+.source-origin-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  line-height: 1.4;
+  background: rgba(24, 24, 27, 0.08);
+  color: var(--ink, #27272a);
+}
+
+.source-origin-badge--authoritative {
+  background: rgba(37, 99, 235, 0.13);
+  color: #1d4ed8;
+}
+
+.source-origin-badge--source_variant {
+  background: rgba(124, 58, 237, 0.13);
+  color: #6d28d9;
+}
+
+.source-origin-badge--ai_generated {
+  background: rgba(113, 113, 122, 0.12);
+  color: #52525b;
 }
 
 .verification-callout {

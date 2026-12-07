@@ -82,6 +82,7 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
   const [sourceIds, setSourceIds] = useState([])
   const [questionTypes, setQuestionTypes] = useState(() => loadStudyPrefs().types)
   const [modelSource, setModelSource] = useState(() => loadStudyPrefs().model)
+  const [sourceMode, setSourceMode] = useState(() => loadStudyPrefs().sourceMode)
   const [models, setModels] = useState([])
   const [modelRefresh, setModelRefresh] = useState(0)
   const [count, setCount] = useState(() => loadStudyPrefs().count)
@@ -128,7 +129,7 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
   ], [videos, bankTitle])
   const openSettings = () => {
     setSettingsReady(false)
-    setSettings({ preferences: { sources: sourceIds, types: questionTypes, model: modelSource, count }, sourceOptions, models })
+    setSettings({ preferences: { sources: sourceIds, types: questionTypes, model: modelSource, count, sourceMode }, sourceOptions, models })
   }
   const countNumber = Number(count)
   const validCount = Number.isInteger(countNumber) && countNumber >= 1 && countNumber <= 30
@@ -242,7 +243,13 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
           setQuestionTypes(preferences.types)
           setModelSource(preferences.model)
           setCount(preferences.count)
-          saveStudyPrefs({ types: preferences.types, model: preferences.model, count: preferences.count })
+          if (preferences.sourceMode) setSourceMode(preferences.sourceMode)
+          saveStudyPrefs({
+            types: preferences.types,
+            model: preferences.model,
+            count: preferences.count,
+            ...(preferences.sourceMode ? { sourceMode: preferences.sourceMode } : {}),
+          })
         }
         setSettings(null)
       }
@@ -304,6 +311,7 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
       setQuestionTypes(prefs.types)
       setModelSource(prefs.model)
       setCount(prefs.count)
+      setSourceMode(prefs.sourceMode)
     })
     const unsubModels = subscribeStudyModelsUpdated(() => setModelRefresh((value) => value + 1))
     return () => {
@@ -543,6 +551,7 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
         ...(useWeb ? { topic: next.topic, web: true } : {}),
         instruction: instruction.slice(0, 3000),
         verify: true,
+        ...(sourceMode !== 'material_only' ? { source_mode: sourceMode } : {}),
         ...(previousBank ? { previous_bank: previousBank, history: inherited.history } : {}),
       }, onStep, signal, onObservation)
       if (!imported) setCount(String(quiz.questions.length))
