@@ -272,7 +272,7 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
         setPracticeFrameOpen(false)
         latest.current.onOpenPractice?.()
         if (targetSetId) {
-          setContext((prev) => ({ ...prev, bankId: targetSetId }))
+          setContext((prev) => prev.bankId === targetSetId ? prev : { ...EMPTY_CONTEXT, bankId: targetSetId })
         }
         if (targetCount) {
           setCount(targetCount)

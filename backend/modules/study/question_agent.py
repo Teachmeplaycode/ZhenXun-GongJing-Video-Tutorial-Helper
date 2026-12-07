@@ -253,21 +253,29 @@ def retained_points(previous, rows):
     return [point for ref, point in available.items() if ref in needed]
 
 
-def merge_knowledge(points, batch_points, batch_questions):
+def merge_knowledge(points, batch_points, batch_questions, *, overwrite=False):
     # Each model batch has fresh IDs. Reuse one graph node for the same chapter and concept.
     def name(point):
         return str(point.get("chapter", "")).strip(), str(point.get("title", "")).strip()
 
     known = {name(point): point["id"] for point in points}
+    by_id = {point["id"]: point for point in points}
     refs = {point["id"]: known.setdefault(name(point), point["id"]) for point in batch_points}
     for row in batch_questions:
         row["knowledgeIds"] = list(dict.fromkeys(refs[key] for key in row["knowledgeIds"]))
     for point in batch_points:
-        if refs[point["id"]] != point["id"]:
+        target_id = refs[point["id"]]
+        if target_id != point["id"]:
+            if overwrite and target_id in by_id:
+                existing = by_id[target_id]
+                for field in ("summary", "keyPoints", "terms", "importance"):
+                    if point.get(field):
+                        existing[field] = point[field]
             continue
         for field in ("related", "prerequisites"):
             point[field] = list(dict.fromkeys(refs[key] for key in point[field] if refs[key] != point["id"]))
         points.append(point)
+        by_id[point["id"]] = point
 
 
 async def run(request, client, read_sources, draft, check, finish, verify=None):
@@ -435,7 +443,7 @@ async def run(request, client, read_sources, draft, check, finish, verify=None):
                 check, raw_repair, sources.refs, len(failed_items), set(request.question_types),
                 repair_positions, stems - {question_key(q) for _, q, _ in failed_items},
             )
-            merge_knowledge(points, repaired_links, repaired_qs)
+            merge_knowledge(points, repaired_links, repaired_qs, overwrite=True)
             assets.extend(repaired_files)
             stems.update(question_key(row) for row in repaired_qs)
             return {idx: new_q for (idx, _, _), new_q in zip(failed_items, repaired_qs)}

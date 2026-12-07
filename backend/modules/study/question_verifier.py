@@ -9,6 +9,7 @@ Layers:
 """
 from __future__ import annotations
 
+import ast
 import asyncio
 import json
 import math
@@ -31,6 +32,7 @@ try:  # SymPy is bundled in Linux/Windows CI & study venvs; degrade gracefully i
         implicit_multiplication_application,
         parse_expr,
         standard_transformations,
+        stringify_expr,
     )
     HAS_SYMPY = True
 except Exception:  # pragma: no cover
@@ -346,13 +348,42 @@ def _latex_to_sympy_source(raw: str) -> str | None:
     text = re.sub(r"\b(sin|cos|tan|sec|csc|cot)\^\{?(\d+)\}?\s*\(?([a-zA-Z0-9_]+)\)?", r"(\1(\3))**\2", text)
     # Replace remaining LaTeX braces with parentheses for powers like e^{2x} or x^{3}
     text = text.replace("{", "(").replace("}", ")")
-    # Reject unknown LaTeX commands to avoid bogus parses
-    if "\\" in text:
+    # Reject unknown LaTeX commands, underscores (dunder/attribute tricks), and non-decimal dots
+    if "\\" in text or "_" in text:
+        return None
+    if re.search(r"(?<!\d)\.(?!\d)|(?<=[a-zA-Z])\.", text):
         return None
     # Restrict character set strictly for safety
-    if not re.fullmatch(r"[0-9a-zA-Z_+\-*/^().\s]+", text):
+    if not re.fullmatch(r"[0-9a-zA-Z+\-*/^().\s]+", text):
         return None
     return text.strip()
+
+
+_ALLOWED_MATH_AST_NODES = (
+    ast.Expression, ast.BinOp, ast.UnaryOp, ast.Call, ast.Name, ast.Constant,
+    ast.Add, ast.Sub, ast.Mult, ast.Div, ast.Pow, ast.UAdd, ast.USub, ast.Load,
+)
+
+
+def _is_safe_sympy_python_code(code: str, allowed_names: set[str], allowed_calls: set[str]) -> bool:
+    """Strictly validate transformed SymPy expression AST before evaluation (no attributes/subscripts/builtins)."""
+    try:
+        tree = ast.parse(code, mode="eval")
+    except SyntaxError:
+        return False
+    for node in ast.walk(tree):
+        if not isinstance(node, _ALLOWED_MATH_AST_NODES):
+            return False
+        if isinstance(node, ast.Name):
+            if node.id.startswith("_") or node.id not in allowed_names:
+                return False
+        elif isinstance(node, ast.Call):
+            if node.keywords or not isinstance(node.func, ast.Name) or node.func.id not in allowed_calls:
+                return False
+        elif isinstance(node, ast.Constant):
+            if not isinstance(node.value, (int, float, str)):
+                return False
+    return True
 
 
 def parse_math_expr(raw: str):
@@ -380,8 +411,18 @@ def parse_math_expr(raw: str):
         "Symbol": sp.Symbol,
         "Function": sp.Function,
     }
+    allowed_calls = {
+        "Integer", "Float", "Rational", "Symbol", "Function",
+        "sin", "cos", "tan", "sec", "csc", "cot",
+        "arcsin", "arccos", "arctan", "asin", "acos", "atan",
+        "sinh", "cosh", "tanh", "exp", "ln", "log", "sqrt", "abs",
+    }
+    allowed_names = set(locals_map) | allowed_calls
     transforms = standard_transformations + (implicit_multiplication_application, convert_xor)
     try:
+        code = stringify_expr(source, locals_map, safe_globals, transforms)
+        if not _is_safe_sympy_python_code(code, allowed_names, allowed_calls):
+            return None
         expr = parse_expr(source, local_dict=locals_map, global_dict=safe_globals, transformations=transforms, evaluate=True)
     except Exception:
         return None
@@ -523,30 +564,39 @@ def verify_math_question(question: dict[str, Any]) -> tuple[bool, bool | None, l
         if not eq:
             issues.append(f"SymPy 导数验算不一致：{name}'(x) 声称为 {claimed_raw}，但实际求导为 {sp.simplify(expected)}")
 
-    # 1b. Stem asks for derivative of a defined function and answer directly gives the expression
+    # 1b. Stem asks for derivative of an unambiguously identified function and answer directly gives the expression
     if not issues and func_defs and re.search(r"(?:求导|导数|求\s*\$?[fFgGyh]'(?:\(x\))?\$?)", stem):
         # Skip if stem asks for derivative at a specific point like f'(1) or second derivative f''
         if not re.search(r"[fFgGyh]''|二阶导|高阶导|[fFgGyh]'\s*\(\s*-?\d", stem):
-            primary_name = next(iter(func_defs))
-            ans_segs = _extract_math_segments(target_answer) or [target_answer]
-            for cand in ans_segs:
-                cand_rhs = re.sub(r"^\s*[fFgGyh]'(?:\(x\))?\s*=\s*", "", cand.strip())
-                claimed = parse_math_expr(cand_rhs)
-                if claimed is None:
-                    continue
-                expected = sp.diff(func_defs[primary_name], x)
-                checked = True
-                eq = (sp.simplify(expected - claimed) == 0) or (_numeric_equal(expected, claimed) is True)
-                if not eq:
-                    issues.append(f"SymPy 求导验算不一致：参考答案 {cand_rhs} 与实际导数 {sp.simplify(expected)} 不符")
-                break
+            explicit_targets = [m.group(1) for m in re.finditer(r"([fFgGyh])\s*'", stem) if m.group(1) in func_defs]
+            primary_name = None
+            if len(set(explicit_targets)) == 1:
+                primary_name = explicit_targets[0]
+            elif len(func_defs) == 1:
+                primary_name = next(iter(func_defs))
+            if primary_name is not None:
+                ans_segs = _extract_math_segments(target_answer) or [target_answer]
+                for cand in ans_segs:
+                    cand_rhs = re.sub(r"^\s*[fFgGyh]'(?:\(x\))?\s*=\s*", "", cand.strip())
+                    claimed = parse_math_expr(cand_rhs)
+                    if claimed is None:
+                        continue
+                    expected = sp.diff(func_defs[primary_name], x)
+                    checked = True
+                    eq = (sp.simplify(expected - claimed) == 0) or (_numeric_equal(expected, claimed) is True)
+                    if not eq:
+                        issues.append(f"SymPy 求导验算不一致：参考答案 {cand_rhs} 与实际导数 {sp.simplify(expected)} 不符")
+                    break
 
-    # 2. Definite integral checks: \int_{a}^{b} expr dx in stem matched against numeric/symbolic answer
+    # 2. Standalone definite integral checks: \int_{a}^{b} expr dx (skip compound expressions like 2\int... or \int + \int)
     def_int_re = re.compile(
-        r"\\int\s*_\{?([^}\^]+)\}?\s*\^\{?([^\s}]+)\}?\s*(.+?)\s*(?:\\,|\s)*d([xt])"
+        r"^(?:[A-Za-z]\s*=\s*)?\\int\s*_\{?([^}\^]+)\}?\s*\^\{?([^\s}]+)\}?\s*(.+?)\s*(?:\\,|\s)*d([xt])\s*$"
     )
     for seg in _extract_math_segments(stem):
-        m = def_int_re.search(seg)
+        clean_seg = seg.strip()
+        if clean_seg.count("\\int") != 1:
+            continue
+        m = def_int_re.fullmatch(clean_seg)
         if not m:
             continue
         low_raw, high_raw, integrand_raw, var_name = m.group(1), m.group(2), m.group(3), m.group(4)
@@ -577,10 +627,13 @@ def verify_math_question(question: dict[str, Any]) -> tuple[bool, bool | None, l
                 issues.append(f"SymPy 定积分验算不一致：参考答案 {cand_rhs}，但精确积分值为 {sp.simplify(expected)}")
             break
 
-    # 3. Indefinite integral checks: \int expr dx in stem matched against antiderivative in answer
-    indef_int_re = re.compile(r"\\int(?![_^])\s*(.+?)\s*(?:\\,|\s)*d([xt])")
+    # 3. Standalone indefinite integral checks: \int expr dx in stem matched against antiderivative in answer
+    indef_int_re = re.compile(r"^(?:[A-Za-z]\s*=\s*)?\\int(?![_^])\s*(.+?)\s*(?:\\,|\s)*d([xt])\s*$")
     for seg in _extract_math_segments(stem):
-        m = indef_int_re.search(seg)
+        clean_seg = seg.strip()
+        if clean_seg.count("\\int") != 1:
+            continue
+        m = indef_int_re.fullmatch(clean_seg)
         if not m:
             continue
         integrand_raw, var_name = m.group(1), m.group(2)
@@ -693,17 +746,31 @@ def answers_agree(question: dict[str, Any], blind_answer: str) -> bool:
         return _normalize_tf_answer(draft) == _normalize_tf_answer(blind)
 
     if kind in {"blank", "vocabulary"}:
-        candidates = [draft]
-        for group in question.get("blankAnswers") or []:
-            if isinstance(group, list):
-                candidates.extend(str(item) for item in group if item)
-        norm_blind = _normalize_plain_text(blind)
-        for cand in candidates:
-            if _normalize_plain_text(cand) == norm_blind:
+        groups = [
+            [str(item) for item in group if item]
+            for group in (question.get("blankAnswers") or [])
+            if isinstance(group, list) and any(group)
+        ]
+
+        def _entry_matches(value: str, accepted: list[str]) -> bool:
+            norm_val = _normalize_plain_text(value)
+            for cand in accepted:
+                if _normalize_plain_text(cand) == norm_val:
+                    return True
+                if expressions_equivalent(cand, value) is True:
+                    return True
+            return False
+
+        if len(groups) > 1:
+            parts = [p.strip() for p in re.split(r"[;；\n|]+", blind) if p.strip()]
+            if len(parts) != len(groups):
+                parts = [p.strip() for p in re.split(r"[,，、]+", blind) if p.strip()]
+            if len(parts) == len(groups) and all(_entry_matches(part, grp) for part, grp in zip(parts, groups)):
                 return True
-            if expressions_equivalent(cand, blind) is True:
-                return True
-        return False
+            return _normalize_plain_text(draft) == _normalize_plain_text(blind)
+
+        candidates = [draft, *(groups[0] if groups else [])]
+        return _entry_matches(blind, candidates)
 
     if kind == "calculation":
         if _normalize_plain_text(draft) == _normalize_plain_text(blind):

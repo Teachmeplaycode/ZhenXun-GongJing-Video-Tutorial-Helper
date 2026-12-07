@@ -675,7 +675,7 @@ def create_router(*, get_job: Callable, conversation_id: Callable, children: Cal
                             used_stems=stems - {question_agent.question_key(q) for _, q, _ in failed_items},
                             evidence_refs_out=evidence_refs,
                         )
-                        question_agent.merge_knowledge(points, repaired_links, repaired_qs)
+                        question_agent.merge_knowledge(points, repaired_links, repaired_qs, overwrite=True)
                         assets.extend(repaired_files)
                         return {
                             idx: (new_q, evidence_refs.get(new_q["id"], ""))

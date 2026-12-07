@@ -506,3 +506,39 @@ def test_partial_batch_with_verify_does_not_raise_key_error(tmp_path, monkeypatc
     assert kind == "result"
     assert len(bank["questions"]) == 1
     assert bank["verificationSummary"] == {"verified": 1, "autoFixed": 0, "needsReview": 0}
+
+
+def test_p1_ast_guard_multi_function_compound_integral_and_multi_blank():
+    if qv.HAS_SYMPY:
+        # P1 security: attribute access / dunder payloads are rejected before eval
+        assert qv.parse_math_expr("Integer.__new__.__globals__.clear()") is None
+        assert qv.parse_math_expr("x.__class__.__mro__") is None
+        assert qv.parse_math_expr("x^2 + 3x + 1") is not None
+
+        # Compound integral expression is skipped rather than falsely compared to isolated integral
+        q_compound = {
+            "type": "calculation",
+            "stem": "计算 $2\\int_0^1 x\\,dx$。",
+            "answer": "$1$",
+            "explanation": "",
+        }
+        assert qv.verify_math_question(q_compound) == (False, None, [])
+
+        # Multi-function stem differentiates the explicitly requested function g'(x), not f(x)
+        q_multi_fn = {
+            "type": "calculation",
+            "stem": "已知 $f(x)=x^2$，$g(x)=x^3$，求 $g'(x)$。",
+            "answer": "$g'(x)=3x^2$",
+            "explanation": "",
+        }
+        assert qv.verify_math_question(q_multi_fn) == (True, True, [])
+
+    # Multi-blank preserves per-blank alias groups
+    q_blanks = {
+        "type": "blank",
+        "stem": "主色是 ______，辅色是 ______。",
+        "answer": "red; blue",
+        "blankAnswers": [["red", "crimson"], ["blue", "azure"]],
+    }
+    assert qv.answers_agree(q_blanks, "crimson; azure") is True
+    assert qv.answers_agree(q_blanks, "crimson; crimson") is False

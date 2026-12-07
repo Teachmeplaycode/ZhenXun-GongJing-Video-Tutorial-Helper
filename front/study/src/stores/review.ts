@@ -637,9 +637,20 @@ export const useReviewStore = defineStore('review', {
     updateQuestion(id: string, patch: Partial<ParsedQuestion>) {
       const question = this.currentSet?.questions.find((item) => item.id === id)
       if (!question) return
+      const substantiveEdit = (
+        patch.stem !== undefined
+        || patch.answer !== undefined
+        || patch.options !== undefined
+        || patch.passage !== undefined
+        || patch.blankAnswers !== undefined
+        || patch.type !== undefined
+      )
       if (patch.answer !== undefined && !patch.blankAnswers) question.blankAnswers = undefined
       if (patch.type !== undefined) question.suggestedType = undefined
       Object.assign(question, patch)
+      if (substantiveEdit && patch.verification === undefined && question.verification) {
+        delete question.verification
+      }
       if (patch.enabled !== undefined && patch.enabled) {
         question.ignored = false
         question.ocrReviewState = question.ocrReviewState === 'ignored' ? 'needs_review' : question.ocrReviewState
@@ -766,6 +777,7 @@ export const useReviewStore = defineStore('review', {
       const option = question?.options[optionIndex]
       if (!option) return
       Object.assign(option, patch)
+      if (question.verification) delete question.verification
       this.touchCurrentSet()
     },
 
