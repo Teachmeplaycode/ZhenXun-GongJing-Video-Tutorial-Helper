@@ -437,3 +437,15 @@ test('本机 Ollama 可以清除之前保存的云端密钥', async ({ page }) =
   expect(save.body.values).toEqual({ LLM_PROVIDER: 'ollama', LLM_BASE_URL: 'http://localhost:11434', LLM_MODEL: 'qwen3.5:9b' })
   expect(save.body.clear).toEqual(['LLM_API_KEY'])
 })
+
+test('功能分流中的去一键安装本地模型按钮切换到环境与模型页签', async ({ page }) => {
+  await start(page)
+  await openMore(page)
+  await page.locator(SETTINGS_BTN).click()
+  const dialog = page.getByRole('dialog', { name: '设置', exact: true })
+  await dialog.getByRole('navigation', { name: '模型配置' }).getByRole('button', { name: '功能分流' }).click()
+  const routing = dialog.getByRole('region', { name: '功能分流' })
+  await routing.getByRole('button', { name: /去一键安装\/下载本地模型/ }).click()
+  await expect(dialog.getByRole('tab', { name: '环境与模型' })).toHaveAttribute('aria-selected', 'true')
+  await expect(page).toHaveURL(/#\/settings\/env$/)
+})

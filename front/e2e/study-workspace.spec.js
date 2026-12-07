@@ -1706,3 +1706,40 @@ for (const [layout, width] of [['desktop', 1440], ['mobile', 390]]) {
     await review.screenshot({ path: test.info().outputPath(`math-${layout}-review.png`), animations: 'disabled' })
   })
 }
+
+test('switching away from an active practice page and returning keeps the user on that page', async ({ page }) => {
+  const mock = new MockApi(page)
+  await mock.install()
+  await captureQuestions(page)
+  await page.goto('/')
+  const { rail, study, embed } = await openPractice(page)
+
+  // Generate a quiz and open its active review/check page inside the study iframe
+  await study.getByLabel('练习要求').fill('出两道操作系统分页题')
+  await study.getByRole('button', { name: '发送' }).click()
+  await expect(study.getByText('已生成 2 道题')).toBeVisible()
+  await study.getByRole('button', { name: '打开题库' }).last().click()
+  await expect(embed.getByRole('textbox', { name: '题干' }).first()).toHaveValue(/先做什么/)
+  await expect(study.getByRole('button', { name: '返回练习对话' })).toBeVisible()
+
+  // Switch to 对话 and back -> still on the active practice page, not reset to 今天练什么？
+  await rail.getByRole('button', { name: '对话' }).click()
+  await expect(page.locator('#import-question')).toBeVisible()
+  await rail.getByRole('button', { name: '学习练习' }).click()
+  await expect(study.getByRole('button', { name: '返回练习对话' })).toBeVisible()
+  await expect(embed.getByRole('textbox', { name: '题干' }).first()).toHaveValue(/先做什么/)
+
+  // Switch to 个人知识库 -> 错题本 -> back to 学习练习 -> restores the exact active practice page
+  await rail.getByRole('button', { name: '个人知识库' }).click()
+  await expect(embed.getByRole('button', { name: '知识图谱', exact: true })).toBeVisible()
+  await rail.getByRole('button', { name: '错题本' }).click()
+  await expect(embed.getByRole('heading', { name: '错题本' })).toBeVisible()
+  await rail.getByRole('button', { name: '学习练习' }).click()
+  await expect(study.getByRole('button', { name: '返回练习对话' })).toBeVisible()
+  await expect(embed.getByRole('textbox', { name: '题干' }).first()).toHaveValue(/先做什么/)
+
+  // Explicitly clicking 返回练习对话 still exits back to the conversation list
+  await study.getByRole('button', { name: '返回练习对话' }).click()
+  await expect(study.getByText('已生成 2 道题')).toBeVisible()
+  await expect(study.getByRole('button', { name: '返回练习对话' })).toHaveCount(0)
+})

@@ -207,3 +207,45 @@ it('returns no modified preferences when either window closes the quiz settings'
     { channel, type: 'quiz-settings-result' },
   ])
 })
+
+it('preserves active practice slide and station across external knowledge/mistakes navigation', async () => {
+  const { send, store } = await setupBridge()
+  const activeSet: StudySet = {
+    id: 'set-active',
+    title: '操作系统题库',
+    sourceFile: 'os.docx',
+    questions: [{ id: 'q1', type: 'short', stem: '什么是分页？', answer: '分页', explanation: '', options: [], knowledgeIds: [], raw: '', confidence: 0.9, warnings: [], enabled: true }],
+    knowledge: [{ id: 'k1', title: '分页', chapter: '内存', summary: '', keyPoints: [], terms: [], importance: 1, prerequisites: [], related: [] }],
+    createdAt: 1,
+    updatedAt: 1,
+  }
+  store.recentSets = [activeSet]
+  store.currentSet = activeSet
+  store.unlockTo(2)
+  expect(store.station).toBeNull()
+  expect(store.slideIndex).toBe(2)
+
+  // Leave practice to knowledge -> mistakes -> back to practice
+  send({ type: 'navigate', view: 'knowledge' })
+  await vi.waitFor(() => expect(store.station).toBe('graph'))
+  send({ type: 'navigate', view: 'mistakes' })
+  await vi.waitFor(() => expect(store.station).toBe('mistakes'))
+  send({ type: 'navigate', view: 'practice' })
+  await vi.waitFor(() => {
+    expect(store.station).toBeNull()
+    expect(store.slideIndex).toBe(2)
+  })
+
+  // Stay on import station when returning from a non-study tab (not inExternalView)
+  store.openStation('import')
+  expect(store.station).toBe('import')
+  send({ type: 'navigate', view: 'practice' })
+  await flushPromises()
+  expect(store.station).toBe('import')
+
+  // Preserve import station across knowledge -> practice
+  send({ type: 'navigate', view: 'knowledge' })
+  await vi.waitFor(() => expect(store.station).toBe('graph'))
+  send({ type: 'navigate', view: 'practice' })
+  await vi.waitFor(() => expect(store.station).toBe('import'))
+})

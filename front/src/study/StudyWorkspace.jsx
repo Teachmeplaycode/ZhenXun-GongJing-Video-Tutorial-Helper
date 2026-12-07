@@ -316,17 +316,18 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
   }, [settingsOpen, modelRefresh])
 
   useEffect(() => {
-    if (ready && active && (view === 'knowledge' || view === 'mistakes')) {
-      post({ type: 'navigate', view })
-    }
-    if (view !== 'practice') {
-      setPracticeFrameOpen(false)
-      if (settings) {
-        post({ type: 'close-quiz-settings' })
-        setSettings(null)
+    if (ready && active) {
+      if (view === 'knowledge' || view === 'mistakes') {
+        post({ type: 'navigate', view })
+      } else if (view === 'practice' && practiceFrameOpen) {
+        post({ type: 'navigate', view: 'practice' })
       }
     }
-  }, [ready, active, view, post, settings])
+    if (view !== 'practice' && settings) {
+      post({ type: 'close-quiz-settings' })
+      setSettings(null)
+    }
+  }, [ready, active, view, practiceFrameOpen, post, settings])
 
   useLayoutEffect(() => {
     if (!turns.length) followEnd.current = true

@@ -19,6 +19,12 @@ const QUESTION_SECTION = /^(?:#{1,6}\s*)?(?:(?:[一二三四五六七八九十]+
 const QUESTION_PROMPT = /[?？]|_{2,}|[（(]\s*[)）]|^(?:请(?:问|回答|说明|写出)|简述|阐述|解释|举例|列举|分析|比较|选择|判断|填入|写出|指出|翻译|试论|论述|根据.*回答|(?:what|which|who|why|when|where|how|describe|explain|identify|compare|list|calculate|prove|solve)\b)/i
 type ReviewStore = ReturnType<typeof useReviewStore>
 type StudyView = (typeof STUDY_VIEWS)[number]
+type PracticeSnapshot = {
+  station: ReviewStore['station']
+  focusKnowledgeId: string | null
+  slideIndex: number
+  setId: string | null
+}
 
 export type QuizPreferences = { sources: string[]; types: string[]; model: string; count: string }
 
@@ -127,6 +133,8 @@ export function useFrameSeekBridge(store: ReviewStore) {
   let ready = false
   let disposed = false
   let queue = Promise.resolve()
+  let savedPractice: PracticeSnapshot | null = null
+  let inExternalView = false
   const controller = new AbortController()
   const quizSettings = shallowRef<QuizSettings | null>(null)
 
@@ -206,6 +214,37 @@ export function useFrameSeekBridge(store: ReviewStore) {
     queue = queue.then(async () => {
       if (disposed) return
       if (message.type === 'navigate' && STUDY_VIEWS.includes(message.view)) {
+        if (message.view === 'practice') {
+          if (inExternalView) {
+            const snapshot = savedPractice
+            savedPractice = null
+            inExternalView = false
+            if (snapshot) {
+              if (snapshot.setId && store.currentSet?.id !== snapshot.setId && !store.importing && !store.submitting) {
+                const target = store.recentSets.find((item) => item.id === snapshot.setId)
+                  ?? await getStoredStudySet(snapshot.setId)
+                if (target) await store.loadStudySet(target)
+              }
+              if (snapshot.station) {
+                store.openStation(snapshot.station, snapshot.focusKnowledgeId)
+              } else {
+                store.goTo(snapshot.slideIndex)
+              }
+            } else {
+              store.goTo(store.slideIndex)
+            }
+          }
+          return
+        }
+        if (!inExternalView) {
+          savedPractice = {
+            station: store.station,
+            focusKnowledgeId: store.focusKnowledgeId ?? null,
+            slideIndex: store.slideIndex,
+            setId: store.currentSet?.id ?? null,
+          }
+          inExternalView = true
+        }
         await navigate(store, message.view)
         return
       }
@@ -222,6 +261,8 @@ export function useFrameSeekBridge(store: ReviewStore) {
         return
       }
       if (message.type === 'open-import') {
+        savedPractice = null
+        inExternalView = false
         store.openStation('import')
         send({ type: 'open-result', requestId, ok: true })
         return
@@ -237,6 +278,8 @@ export function useFrameSeekBridge(store: ReviewStore) {
           if (!set) throw new Error('找不到这套题库。')
           if (store.importing || store.submitting) throw new Error('请等待当前学习任务结束，再打开题库。')
           if (store.currentSet?.id !== set.id) await store.loadStudySet(set)
+          savedPractice = null
+          inExternalView = false
           store.goTo(1)
           send({ type: 'open-result', requestId, ok: true })
         } catch (error) {
@@ -249,6 +292,8 @@ export function useFrameSeekBridge(store: ReviewStore) {
           if (!(message.file instanceof File) || !UUID.test(message.persistId)) throw new Error('未收到题库源文件')
           const set = await store.intakeQuestionBank(message.file, controller.signal, `video_${message.persistId}`)
           await store.loadStudySet(set)
+          savedPractice = null
+          inExternalView = false
           send({ type: 'import-result', requestId, ok: true, setId: set.id, title: set.title })
         } catch (error) {
           send({ type: 'import-result', requestId, ok: false, error: error instanceof Error ? error.message : '无法保存题库源文件' })
@@ -267,6 +312,8 @@ export function useFrameSeekBridge(store: ReviewStore) {
           { ...message.payload, text: message.payload.text || '' }, `video_${persistId}`, source, message.previousSetId,
         )
         await store.loadStudySet(set)
+        savedPractice = null
+        inExternalView = false
         store.goTo(1)
         void store.loadSetSummaries()
         const picturedCount = set.questions.filter((question) => question.figureAssetIds?.length).length

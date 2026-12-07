@@ -547,7 +547,7 @@ export default function SettingsPage({
                 publicDemo={publicDemo}
                 onField={onField}
                 onBatchFields={onBatchFields}
-                onOpenEnv={() => setTab('env')}
+                onOpenEnv={() => onTabChange('env')}
               />
               {searchFields.length ? (
                 <details className="settings-advanced">
