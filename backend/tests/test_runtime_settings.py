@@ -186,6 +186,7 @@ PROCESS_ONLY = {
     "ARCHIVE_DIR": "Operator-selected archive mount and readiness path.",
     "BIND_PLATFORMS": "Member binding policy.",
     "BLENDER_BRIDGE_PORT": "Port must agree with the local Blender bridge.",
+    "GONGJING_CONFIG_DIR": "Config directory resolved at startup (e.g. packaged desktop app userData).",
     "GONGJING_DATA_DIR": "Storage path resolved at startup.",
     "KEEP_UPLOADS": "Upload retention policy resolved at startup.",
     "LOCALAPPDATA": "Operating-system location for local application caches (Playwright / Ollama).",

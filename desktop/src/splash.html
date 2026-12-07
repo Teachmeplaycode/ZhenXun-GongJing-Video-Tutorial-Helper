@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>帧寻 FrameSeek</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #F5F3EF;
+      --surface: #FFFFFF;
+      --ink: #1A1A1A;
+      --ink-2: #6B6B6B;
+      --line: #E0DDD8;
+      --accent: #C8F04A;
+      --accent-ink: #141413;
+      --err: #D9383D;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #141413;
+        --surface: #1C1C1B;
+        --ink: #F2F0EC;
+        --ink-2: #9C9992;
+        --line: #2E2D2A;
+      }
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      height: 100%;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+      display: grid;
+      place-items: center;
+      user-select: none;
+    }
+    .card {
+      width: min(460px, calc(100vw - 40px));
+      padding: 28px 28px 24px;
+      border-radius: 18px;
+      border: 1px solid var(--line);
+      background: var(--surface);
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      box-shadow: 0 18px 48px rgba(0, 0, 0, 0.08);
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .brand svg {
+      width: 40px;
+      height: 40px;
+      flex: none;
+    }
+    .title {
+      font-size: 18px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+    }
+    .subtitle {
+      font-size: 12.5px;
+      color: var(--ink-2);
+      margin-top: 2px;
+    }
+    .status {
+      font-size: 13.5px;
+      color: var(--ink-2);
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      line-height: 1.5;
+    }
+    .spinner {
+      width: 15px;
+      height: 15px;
+      border-radius: 50%;
+      border: 2px solid var(--line);
+      border-top-color: var(--ink);
+      animation: spin 0.8s linear infinite;
+      flex: none;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .detail {
+      margin: 0;
+      padding: 10px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--line);
+      background: var(--bg);
+      color: var(--ink-2);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11.5px;
+      line-height: 1.5;
+      max-height: 140px;
+      overflow: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+      user-select: text;
+      display: none;
+    }
+    .detail[data-show="true"] { display: block; }
+    .status[data-error="true"] { color: var(--err); }
+    .status[data-error="true"] .spinner { display: none; }
+    .actions {
+      display: none;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .actions[data-show="true"] { display: flex; }
+    button {
+      height: 34px;
+      padding: 0 14px;
+      border-radius: 9px;
+      border: 1px solid var(--line);
+      background: transparent;
+      color: var(--ink);
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    button:hover { background: color-mix(in srgb, var(--ink) 6%, transparent); }
+    button.primary {
+      background: var(--accent);
+      border-color: transparent;
+      color: var(--accent-ink);
+    }
+    button.primary:hover { filter: brightness(0.95); }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <div class="brand">
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" aria-hidden="true">
+        <defs>
+          <linearGradient id="fs-mobius-grad" x1="12%" y1="78%" x2="88%" y2="22%">
+            <stop offset="0%" stop-color="#191919" />
+            <stop offset="46%" stop-color="#486F20" />
+            <stop offset="100%" stop-color="#AFE842" />
+          </linearGradient>
+        </defs>
+        <rect x="0.5" y="0.5" width="63" height="63" rx="15" fill="#FFFFFF" stroke="#E4E0D8" />
+        <g transform="translate(5 12.6) scale(0.84375)" fill="url(#fs-mobius-grad)">
+          <path d="M19.64 33.17C19.18 32.96 17.96 32.11 17.05 31.02C16.14 29.94 15.54 28.81 15.22 27.79C14.91 26.77 14.79 25.64 14.94 24.27C15.09 22.89 15.61 21.36 16.02 20.67C16.44 19.98 15.99 20.1 16.58 20.06C17.16 20.02 19.42 20.69 22.4 22.65L28.42 13.62C26.93 12.61 25.43 11.7 23.9 10.94C22.37 10.18 20.81 9.58 19.16 9.24C17.51 8.9 15.77 8.83 14.08 9.15C12.39 9.48 10.8 10.21 9.51 11.15C8.22 12.09 7.2 13.22 6.4 14.37C5.6 15.53 5 16.72 4.53 17.91C2.9 22.21 15.24 31.84 19.64 33.17Z" />
+          <path d="M44.36 12.83C44.82 13.04 46.04 13.89 46.95 14.98C47.86 16.06 48.46 17.19 48.78 18.21C49.09 19.23 49.21 20.36 49.06 21.73C48.91 23.11 48.39 24.64 47.98 25.33C47.56 26.02 48.01 25.9 47.42 25.94C46.84 25.98 44.58 25.31 41.6 23.35L35.58 32.38C37.07 33.39 38.57 34.3 40.1 35.06C41.63 35.82 43.19 36.42 44.84 36.76C46.49 37.1 48.23 37.17 49.92 36.85C51.61 36.52 53.2 35.79 54.49 34.85C55.78 33.91 56.8 32.78 57.6 31.63C58.4 30.47 59 29.28 59.47 28.09C61.1 23.79 48.76 14.16 44.36 12.83Z" />
+          <path d="M3.96 19.53C3.24 21.89 2.94 24.24 3.04 26.6C3.14 28.95 3.7 31.29 4.67 33.44C5.64 35.58 6.99 37.53 8.69 39.28C10.38 41.02 12.41 42.63 15.08 43.67C17.75 44.72 21.36 44.95 24.45 43.53C27.55 42.12 29.78 39.53 31.57 36.63C33.36 33.73 34.81 30.34 36.21 26.97C37.6 23.6 38.93 20.27 40.23 17.72C41.52 15.18 42.81 13.53 43.52 12.98C44.23 12.43 44.02 12.69 44.17 12.76C48.74 13.33 61.31 22.05 60.04 26.47C60.76 24.11 61.06 21.76 60.96 19.4C60.86 17.05 60.3 14.71 59.33 12.56C58.36 10.42 57.01 8.47 55.31 6.72C53.62 4.98 51.59 3.37 48.92 2.33C46.25 1.28 42.64 1.05 39.55 2.47C36.45 3.88 34.22 6.47 32.43 9.37C30.64 12.27 29.19 15.66 27.79 19.03C26.4 22.4 25.07 25.73 23.77 28.28C22.48 30.82 21.19 32.47 20.48 33.02C19.77 33.57 19.98 33.31 19.83 33.24C15.26 32.67 2.69 23.95 3.96 19.53Z" />
+        </g>
+      </svg>
+      <div>
+        <div class="title">帧寻 FrameSeek</div>
+        <div class="subtitle">桌面工作台</div>
+      </div>
+    </div>
+    <div id="status" class="status">
+      <span class="spinner" aria-hidden="true"></span>
+      <span id="status-text">正在启动本地分析引擎…</span>
+    </div>
+    <pre id="detail" class="detail"></pre>
+    <div id="actions" class="actions">
+      <button id="retry-btn" class="primary" type="button">重试启动</button>
+      <button id="pick-python-btn" type="button">选择 Python 环境</button>
+      <button id="logs-btn" type="button">打开日志目录</button>
+    </div>
+  </main>
+  <script>
+    const statusEl = document.getElementById('status')
+    const statusText = document.getElementById('status-text')
+    const detailEl = document.getElementById('detail')
+    const actionsEl = document.getElementById('actions')
+
+    window.frameSeekDesktop?.onStatus(({ message, detail, error }) => {
+      statusText.textContent = message || '正在启动…'
+      statusEl.dataset.error = error ? 'true' : 'false'
+      detailEl.textContent = detail || ''
+      detailEl.dataset.show = detail ? 'true' : 'false'
+      actionsEl.dataset.show = error ? 'true' : 'false'
+    })
+
+    document.getElementById('retry-btn').addEventListener('click', () => {
+      actionsEl.dataset.show = 'false'
+      statusEl.dataset.error = 'false'
+      statusText.textContent = '正在重新启动…'
+      window.frameSeekDesktop?.retryBoot()
+    })
+    document.getElementById('pick-python-btn').addEventListener('click', () => {
+      window.frameSeekDesktop?.pickPython()
+    })
+    document.getElementById('logs-btn').addEventListener('click', () => {
+      window.frameSeekDesktop?.openLogsDir()
+    })
+  </script>
+</body>
+</html>

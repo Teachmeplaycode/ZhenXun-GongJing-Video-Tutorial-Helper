@@ -22,5 +22,10 @@ front/dist/
 front/test-results/
 front/playwright-report/
 
+# Desktop app
+desktop/node_modules/
+desktop/dist/
+desktop/out/
+
 # Downloaded papers: large, and not all licenses allow redistribution; essay/README_先看我.md links each one
 essay/*.pdf

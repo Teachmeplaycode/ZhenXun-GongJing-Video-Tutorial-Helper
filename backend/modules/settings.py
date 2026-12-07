@@ -9,7 +9,12 @@ from pathlib import Path
 
 from .llm_protocol import PRESETS
 
-ENV_FILE = Path(__file__).resolve().parents[1] / ".env"
+_CONFIG_DIR = (
+    Path(os.environ["GONGJING_CONFIG_DIR"])
+    if os.environ.get("GONGJING_CONFIG_DIR")
+    else Path(__file__).resolve().parents[1]
+)
+ENV_FILE = _CONFIG_DIR / ".env"
 # Logins saved from the UI (modules/accounts). A separate file, because dev.sh restarts the backend
 # whenever .env changes, which would cut off answers in progress.
 ACCOUNTS_FILE = ENV_FILE.with_name(".env.accounts")

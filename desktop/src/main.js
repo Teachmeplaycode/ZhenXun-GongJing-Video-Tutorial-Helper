@@ -1,0 +1,449 @@
+'use strict'
+
+const { spawn } = require('node:child_process')
+const fs = require('node:fs')
+const path = require('node:path')
+const { app, BrowserWindow, dialog, ipcMain, Menu, shell } = require('electron')
+const {
+  buildBackendEnv,
+  buildRuntimePath,
+  findExecutable,
+  findFreePort,
+  resolvePaths,
+  resolvePythonCandidate,
+  venvPythonPath,
+  waitForBackendHealth,
+} = require('./runtime')
+
+const REPO_ROOT = path.resolve(__dirname, '..', '..')
+let mainWindow = null
+let backendProc = null
+let backendUrl = null
+let backendExited = false
+let booting = false
+let quitting = false
+let logStream = null
+let currentPaths = null
+
+function configFilePath() {
+  return path.join(app.getPath('userData'), 'desktop-config.json')
+}
+
+function readDesktopConfig() {
+  try {
+    return JSON.parse(fs.readFileSync(configFilePath(), 'utf8'))
+  } catch {
+    return {}
+  }
+}
+
+function writeDesktopConfig(patch) {
+  const next = { ...readDesktopConfig(), ...patch }
+  fs.mkdirSync(app.getPath('userData'), { recursive: true })
+  fs.writeFileSync(configFilePath(), `${JSON.stringify(next, null, 2)}\n`, 'utf8')
+  return next
+}
+
+function readWindowBounds() {
+  const saved = readDesktopConfig().windowBounds
+  if (!saved || typeof saved !== 'object') {
+    return { width: 1360, height: 860, maximized: false }
+  }
+  return {
+    width: Math.max(960, Number(saved.width) || 1360),
+    height: Math.max(660, Number(saved.height) || 860),
+    maximized: Boolean(saved.maximized),
+  }
+}
+
+function sendStatus(payload) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('desktop:status', payload)
+  }
+}
+
+function appendLog(line) {
+  if (!logStream) return
+  try {
+    logStream.write(line)
+  } catch {
+    // Ignore late log writes during shutdown.
+  }
+}
+
+function stopBackend() {
+  return new Promise((resolve) => {
+    const proc = backendProc
+    backendProc = null
+    if (!proc || proc.exitCode !== null || proc.killed) {
+      resolve()
+      return
+    }
+    let finished = false
+    const done = () => {
+      if (finished) return
+      finished = true
+      resolve()
+    }
+    const timer = setTimeout(() => {
+      try {
+        proc.kill('SIGKILL')
+      } catch {
+        // Process already exited.
+      }
+      done()
+    }, 4000)
+    proc.once('exit', () => {
+      clearTimeout(timer)
+      done()
+    })
+    try {
+      proc.kill('SIGTERM')
+    } catch {
+      clearTimeout(timer)
+      done()
+    }
+  })
+}
+
+function runBootstrapVenv(uvBin, paths) {
+  return new Promise((resolve, reject) => {
+    const env = {
+      ...process.env,
+      PATH: buildRuntimePath(process.env.PATH || ''),
+      UV_PROJECT_ENVIRONMENT: paths.managedVenvDir,
+    }
+    sendStatus({
+      message: '首次启动：正在使用 uv 准备本地 Python 后端环境（仅需一次）…',
+      detail: `环境目录：${paths.managedVenvDir}`,
+      error: false,
+    })
+    const args = ['sync', '--project', paths.backendDir, '--frozen', '--no-dev']
+    const child = spawn(uvBin, args, { cwd: paths.backendDir, env, stdio: ['ignore', 'pipe', 'pipe'] })
+    const tail = []
+    const onData = (chunk) => {
+      const text = chunk.toString('utf8')
+      appendLog(text)
+      for (const line of text.split(/\r?\n/)) {
+        const clean = line.trim()
+        if (!clean) continue
+        tail.push(clean)
+        if (tail.length > 8) tail.shift()
+      }
+      sendStatus({
+        message: '首次启动：正在安装后端依赖（仅需一次）…',
+        detail: tail.join('\n'),
+        error: false,
+      })
+    }
+    child.stdout.on('data', onData)
+    child.stderr.on('data', onData)
+    child.on('error', (err) => reject(err))
+    child.on('exit', (code) => {
+      if (code === 0) resolve()
+      else reject(new Error(`uv sync 退出码 ${code}。\n${tail.join('\n')}`))
+    })
+  })
+}
+
+async function bootBackend() {
+  if (booting) return
+  booting = true
+  try {
+    await stopBackend()
+
+    const paths = resolvePaths({
+      isPackaged: app.isPackaged,
+      resourcesPath: process.resourcesPath,
+      repoRoot: REPO_ROOT,
+      userDataDir: app.getPath('userData'),
+    })
+    currentPaths = paths
+    fs.mkdirSync(paths.dataDir, { recursive: true })
+    fs.mkdirSync(paths.configDir, { recursive: true })
+    fs.mkdirSync(paths.logsDir, { recursive: true })
+
+    if (logStream) logStream.end()
+    const logPath = path.join(paths.logsDir, 'backend.log')
+    logStream = fs.createWriteStream(logPath, { flags: 'a' })
+    appendLog(`\n--- FrameSeek Desktop boot ${new Date().toISOString()} ---\n`)
+
+    if (!fs.existsSync(path.join(paths.frontDistDir, 'index.html'))) {
+      throw new Error(`未找到前端构建产物：${paths.frontDistDir}\n请先运行 npm --prefix front run build。`)
+    }
+
+    const saved = readDesktopConfig()
+    let { python, needsBootstrap } = resolvePythonCandidate({ paths, savedConfig: saved })
+    if (needsBootstrap) {
+      const runtimePath = buildRuntimePath(process.env.PATH || '')
+      const uvBin = findExecutable('uv', runtimePath)
+      if (!uvBin) {
+        throw new Error(
+          '未检测到本地 Python 后端虚拟环境，也未找到 uv。\n'
+          + '你可以点击下方「选择 Python 环境」指向已有 backend/.venv 里的 python，\n'
+          + '或安装 uv（macOS: brew install uv / Windows: pip install uv）后点击重试。',
+        )
+      }
+      await runBootstrapVenv(uvBin, paths)
+      python = venvPythonPath(paths.managedVenvDir)
+      if (!fs.existsSync(python)) {
+        throw new Error(`依赖同步完成但未找到解释器：${python}`)
+      }
+    }
+
+    const port = await findFreePort('127.0.0.1')
+    backendUrl = `http://127.0.0.1:${port}`
+    const env = buildBackendEnv({ paths, port })
+    sendStatus({ message: '正在启动帧寻本地后端服务…', detail: '', error: false })
+
+    backendExited = false
+    const stderrTail = []
+    const args = ['-m', 'uvicorn', 'cloud_app:app', '--app-dir', paths.backendDir, '--host', '127.0.0.1', '--port', String(port)]
+    const proc = spawn(python, args, { cwd: paths.backendDir, env, stdio: ['ignore', 'pipe', 'pipe'] })
+    backendProc = proc
+
+    const capture = (chunk) => {
+      const text = chunk.toString('utf8')
+      appendLog(text)
+      for (const line of text.split(/\r?\n/)) {
+        const clean = line.trim()
+        if (!clean) continue
+        stderrTail.push(clean)
+        if (stderrTail.length > 10) stderrTail.shift()
+      }
+    }
+    proc.stdout.on('data', capture)
+    proc.stderr.on('data', capture)
+    proc.on('exit', (code, signal) => {
+      backendExited = true
+      appendLog(`[backend exit] code=${code} signal=${signal}\n`)
+    })
+
+    await waitForBackendHealth(`${backendUrl}/api/health`, {
+      timeoutMs: 45000,
+      intervalMs: 250,
+      isExited: () => backendExited,
+    })
+
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      await mainWindow.loadURL(backendUrl)
+    }
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err)
+    appendLog(`[boot error] ${detail}\n`)
+    sendStatus({
+      message: '启动本地后端失败',
+      detail,
+      error: true,
+    })
+  } finally {
+    booting = false
+  }
+}
+
+function buildMenu() {
+  const isMac = process.platform === 'darwin'
+  const template = [
+    ...(isMac
+      ? [{
+          label: app.name,
+          submenu: [
+            { role: 'about', label: '关于 帧寻 FrameSeek' },
+            { type: 'separator' },
+            {
+              label: '打开数据目录',
+              click: () => currentPaths && shell.openPath(currentPaths.dataDir),
+            },
+            {
+              label: '打开配置目录',
+              click: () => currentPaths && shell.openPath(currentPaths.configDir),
+            },
+            {
+              label: '打开日志目录',
+              click: () => currentPaths && shell.openPath(currentPaths.logsDir),
+            },
+            { type: 'separator' },
+            { role: 'services' },
+            { type: 'separator' },
+            { role: 'hide', label: '隐藏 帧寻' },
+            { role: 'hideOthers', label: '隐藏其他' },
+            { role: 'unhide', label: '显示全部' },
+            { type: 'separator' },
+            { role: 'quit', label: '退出 帧寻 FrameSeek' },
+          ],
+        }]
+      : []),
+    {
+      label: '文件',
+      submenu: [
+        {
+          label: '重新加载工作台',
+          accelerator: 'CmdOrCtrl+R',
+          click: () => {
+            if (mainWindow && backendUrl) mainWindow.loadURL(backendUrl)
+          },
+        },
+        {
+          label: '打开数据目录',
+          click: () => currentPaths && shell.openPath(currentPaths.dataDir),
+        },
+        {
+          label: '打开日志目录',
+          click: () => currentPaths && shell.openPath(currentPaths.logsDir),
+        },
+        { type: 'separator' },
+        isMac ? { role: 'close', label: '关闭窗口' } : { role: 'quit', label: '退出' },
+      ],
+    },
+    {
+      label: '编辑',
+      submenu: [
+        { role: 'undo', label: '撤销' },
+        { role: 'redo', label: '重做' },
+        { type: 'separator' },
+        { role: 'cut', label: '剪切' },
+        { role: 'copy', label: '复制' },
+        { role: 'paste', label: '粘贴' },
+        { role: 'selectAll', label: '全选' },
+      ],
+    },
+    {
+      label: '视图',
+      submenu: [
+        { role: 'resetZoom', label: '实际大小' },
+        { role: 'zoomIn', label: '放大' },
+        { role: 'zoomOut', label: '缩小' },
+        { type: 'separator' },
+        { role: 'togglefullscreen', label: '进入/退出全屏' },
+        { role: 'toggleDevTools', label: '开发者工具' },
+      ],
+    },
+    {
+      label: '窗口',
+      submenu: [
+        { role: 'minimize', label: '最小化' },
+        { role: 'zoom', label: '缩放' },
+        ...(isMac ? [{ type: 'separator' }, { role: 'front', label: '前置全部窗口' }] : []),
+      ],
+    },
+  ]
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template))
+}
+
+function createWindow() {
+  const bounds = readWindowBounds()
+  const iconPath = path.join(__dirname, '..', 'build', 'icon.png')
+  mainWindow = new BrowserWindow({
+    width: bounds.width,
+    height: bounds.height,
+    minWidth: 960,
+    minHeight: 640,
+    title: '帧寻 FrameSeek',
+    backgroundColor: '#F5F3EF',
+    icon: fs.existsSync(iconPath) ? iconPath : undefined,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  })
+
+  if (bounds.maximized) mainWindow.maximize()
+
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (backendUrl && url.startsWith(backendUrl)) {
+      return {
+        action: 'allow',
+        overrideBrowserWindowOptions: {
+          width: 1200,
+          height: 820,
+          webPreferences: {
+            contextIsolation: true,
+            nodeIntegration: false,
+            sandbox: true,
+          },
+        },
+      }
+    }
+    if (/^https?:\/\//i.test(url)) {
+      shell.openExternal(url)
+    }
+    return { action: 'deny' }
+  })
+
+  mainWindow.on('close', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return
+    const [width, height] = mainWindow.getSize()
+    writeDesktopConfig({ windowBounds: { width, height, maximized: mainWindow.isMaximized() } })
+  })
+
+  mainWindow.on('closed', () => {
+    mainWindow = null
+  })
+
+  mainWindow.loadFile(path.join(__dirname, 'splash.html'))
+}
+
+ipcMain.handle('desktop:retry-boot', async () => {
+  await bootBackend()
+})
+
+ipcMain.handle('desktop:pick-python', async () => {
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: '选择 Python 解释器（例如 backend/.venv/bin/python）',
+    properties: ['openFile', 'showHiddenFiles'],
+  })
+  if (result.canceled || !result.filePaths.length) return false
+  writeDesktopConfig({ pythonPath: result.filePaths[0] })
+  await bootBackend()
+  return true
+})
+
+ipcMain.handle('desktop:open-data-dir', () => {
+  if (currentPaths) shell.openPath(currentPaths.dataDir)
+})
+
+ipcMain.handle('desktop:open-logs-dir', () => {
+  if (currentPaths) shell.openPath(currentPaths.logsDir)
+})
+
+const singleInstance = app.requestSingleInstanceLock()
+if (!singleInstance) {
+  app.quit()
+} else {
+  app.on('second-instance', () => {
+    if (!mainWindow) return
+    if (mainWindow.isMinimized()) mainWindow.restore()
+    mainWindow.focus()
+  })
+
+  app.whenReady().then(async () => {
+    app.setName('帧寻 FrameSeek')
+    buildMenu()
+    createWindow()
+    await bootBackend()
+  })
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) {
+      createWindow()
+      if (backendUrl && !backendExited) mainWindow.loadURL(backendUrl)
+      else bootBackend()
+    }
+  })
+
+  app.on('before-quit', (event) => {
+    if (quitting) return
+    quitting = true
+    event.preventDefault()
+    stopBackend().finally(() => {
+      if (logStream) logStream.end()
+      app.exit(0)
+    })
+  })
+
+  app.on('window-all-closed', () => {
+    if (process.platform !== 'darwin') app.quit()
+  })
+}
