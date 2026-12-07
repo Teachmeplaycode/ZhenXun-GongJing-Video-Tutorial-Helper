@@ -7,6 +7,7 @@ import { AccountsList } from './AccountsDrawer'
 import SettingsAsciiBackground from './SettingsAsciiBackground'
 import SettingsProvider, { modelService, OLLAMA_PROFILE } from './SettingsProvider'
 import FeatureRoutingCard from './FeatureRoutingCard'
+import '../styles/settings.css'
 import {
   IconBook, IconCheck, IconClose, IconCloud, IconCpu,
   IconKey, IconListChecks, IconRefresh, IconTerminal, IconTheme, IconUser,

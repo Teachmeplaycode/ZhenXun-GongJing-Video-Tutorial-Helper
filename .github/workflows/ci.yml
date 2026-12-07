@@ -70,6 +70,8 @@ jobs:
         run: npm ci
       - name: Build
         run: npm run build
+      - name: Check bundle budget
+        run: npm run check:budget
       - name: Install Chromium
         run: npx playwright install --with-deps chromium
       - name: Run Playwright tests

@@ -5,6 +5,7 @@ import { IconChevron, IconClose } from './Icons'
 import { prefersReducedMotion } from '../lib/motion'
 import { animateWindowFrom } from '../lib/window-motion'
 import { useEscape } from '../lib/useEscape'
+import '../styles/frame-lightbox.css'
 
 const fine = (t) => `${String(Math.floor(t / 60)).padStart(2, '0')}:${(t % 60).toFixed(2).padStart(5, '0')}`
 

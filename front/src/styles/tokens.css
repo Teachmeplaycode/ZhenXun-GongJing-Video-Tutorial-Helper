@@ -1,18 +1,4 @@
-@font-face {
-  font-family: 'FrameSeek Rounded SC';
-  src: url('../assets/fonts/frameseek-rounded-sc-regular.woff2') format('woff2');
-  font-weight: 400;
-  font-display: swap;
-  unicode-range: U+2000-206F, U+3000-303F, U+3400-9FFF, U+FF00-FFEF, U+20000-2FA1F;
-}
-
-@font-face {
-  font-family: 'FrameSeek Rounded SC';
-  src: url('../assets/fonts/frameseek-rounded-sc-medium.woff2') format('woff2');
-  font-weight: 500 700;
-  font-display: swap;
-  unicode-range: U+2000-206F, U+3000-303F, U+3400-9FFF, U+FF00-FFEF, U+20000-2FA1F;
-}
+@import './fonts-rounded-sc.css';
 
 /* Design tokens — single source of truth (design_2.md §1–§3, §12).
    Components must reference these variables, never raw hex / px values. */

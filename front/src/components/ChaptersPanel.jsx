@@ -1,6 +1,7 @@
 import React, { useState } from 'react'
 import { fmtClock } from '../lib/format'
 import Working from './Working'
+import '../styles/timeline-dock.css'
 
 // The video's table of contents (backend modules/chapters): titles with time ranges and a one-line
 // summary each. data is the polled /chapters answer; onSeek(start) points the timeline at a chapter.

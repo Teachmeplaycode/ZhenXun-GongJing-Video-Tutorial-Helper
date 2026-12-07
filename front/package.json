@@ -6,13 +6,14 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "check:budget": "node scripts/check-bundle-budget.mjs",
     "preview": "vite preview",
     "test:e2e": "playwright test",
     "predev": "node scripts/prepare-ocr-assets.mjs && npm run prepare:study",
     "prebuild": "node scripts/prepare-ocr-assets.mjs && npm run prepare:study",
     "prepare:study": "node scripts/prepare-study.mjs",
     "test:ocr": "node --test test/clientOcr.test.mjs",
-    "test:notes": "node --test test/conversationTurns.test.mjs test/noteRevisionLayout.test.mjs test/math.test.mjs test/activeSteps.test.mjs test/sessionFolders.test.mjs test/studyPrefs.test.mjs test/studyVideo.test.mjs test/commandPalette.test.mjs test/envCheck.test.mjs",
+    "test:notes": "node --test test/conversationTurns.test.mjs test/noteRevisionLayout.test.mjs test/math.test.mjs test/activeSteps.test.mjs test/sessionFolders.test.mjs test/studyPrefs.test.mjs test/studyVideo.test.mjs test/commandPalette.test.mjs test/envCheck.test.mjs test/bundleBudget.test.mjs",
     "test:study": "npm --prefix study run test"
   },
   "dependencies": {
