@@ -6,6 +6,9 @@ on:
     tags:
       - 'v*.*.*'
 
+permissions:
+  contents: write
+
 jobs:
   build-desktop:
     strategy:
@@ -60,3 +63,17 @@ jobs:
             desktop/dist/*.exe
             desktop/dist/*.blockmap
           if-no-files-found: error
+
+      - name: Attach installers to GitHub Release (on version tag)
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          shopt -s nullglob
+          files=(desktop/dist/*.dmg desktop/dist/*.zip desktop/dist/*.exe desktop/dist/*.blockmap)
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "No installer files found to attach."
+            exit 0
+          fi
+          gh release upload "${GITHUB_REF_NAME}" "${files[@]}" --clobber || true
