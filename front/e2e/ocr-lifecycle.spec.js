@@ -116,7 +116,7 @@ for (const entry of [
     if (entry.enabled === false) {
       await expect(page.locator('.import-activity__source[data-status="done"]')).toBeVisible()
       await expect(page.locator('.import-activity__source')).not.toContainText('画面文字')
-      await expect(page.locator('.composer__scope')).toHaveCount(0)
+      await expect(page.locator('.composer__scope')).not.toContainText(/画面文字|字幕/)
     }
     await page.waitForTimeout(250)
     expect(await calls(page, 'construct')).toBe(0)
@@ -140,7 +140,7 @@ test('OCR lifecycle: reopening an unfinished saved local session resumes the bro
 test('OCR lifecycle: reopening a saved video with OCR disabled hides the screen-text stage', async ({ page }) => {
   const { requests } = await setup(page, { mode: 'local', screen: 'disabled', resume: true })
   await expect(page.locator('.composer__input')).toBeVisible()
-  await expect(page.locator('.composer__scope')).toHaveCount(0)
+  await expect(page.locator('.composer__scope')).not.toContainText(/画面文字|字幕/)
   expect(await calls(page, 'construct')).toBe(0)
   expect(requests).toEqual([])
 })

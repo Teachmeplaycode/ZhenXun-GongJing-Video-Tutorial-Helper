@@ -35,7 +35,8 @@ import { clipIntent } from './lib/clipIntent'
 import './styles/desktop-workspace.css'
 
 const SculptureCanvas = lazy(() => import('./components/SculptureCanvas'))
-const ChatStage = lazy(() => import('./stages/ChatStage'))
+const loadChatStage = () => import('./stages/ChatStage')
+const ChatStage = lazy(loadChatStage)
 const TimelineSculpture = lazy(() => import('./components/TimelineSculpture'))
 const StudyWorkspace = lazy(() => import('./study/StudyWorkspace'))
 const SettingsPage = lazy(() => import('./components/SettingsPage'))
@@ -1018,6 +1019,7 @@ export default function App() {
   // peak, then the cells release diagonally like extracted video frames. The snake mark either flies
   // to `snakeTo` (an {x, y} offset from the centre) or fades where it is.
   const wipeThrough = (apply, snakeTo = null) => {
+    loadChatStage().catch(() => {})
     navigationRef.current?.kill()
     const wipe = wipeRef.current
     if (prefersReducedMotion() || !wipe) {
