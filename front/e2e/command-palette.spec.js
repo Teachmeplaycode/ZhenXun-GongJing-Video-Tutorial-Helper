@@ -16,6 +16,8 @@ test('Cmd/Ctrl+K opens global command palette and jumps across sessions and view
 
   const input = dialog.getByRole('combobox')
   await expect(input).toBeFocused()
+  const listBox = await dialog.getByRole('listbox').boundingBox()
+  expect(listBox.height).toBeGreaterThan(180)
 
   // Search for a historical session and open it with Enter
   await input.fill('几何节点')

@@ -1,14 +1,21 @@
 .command-palette {
+  position: fixed;
+  inset: min(12vh, 96px) 0 auto;
+  margin: 0 auto;
   width: min(620px, calc(100vw - 32px));
-  max-height: min(74vh, 560px);
-  margin: min(12vh, 96px) auto auto;
+  max-width: none;
+  max-height: min(76vh, 560px);
+  height: auto;
   padding: 0;
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--border-default);
   border-radius: 16px;
   background: var(--bg-surface);
   color: var(--text-primary);
-  box-shadow: 0 24px 64px color-mix(in srgb, #000 22%, transparent);
+  box-shadow: 0 24px 64px color-mix(in srgb, #000 20%, transparent);
   overflow: hidden;
+}
+
+.command-palette[open] {
   display: flex;
   flex-direction: column;
 }
@@ -23,6 +30,7 @@
 }
 
 .command-palette__header {
+  flex: none;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -87,8 +95,11 @@
 }
 
 .command-palette__list {
-  flex: 1;
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: min(56vh, 430px);
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 8px;
 }
 
@@ -167,6 +178,7 @@
 }
 
 .command-palette__footer {
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;

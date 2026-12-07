@@ -17,6 +17,7 @@ export default function CommandPalette({
 }) {
   const dialogRef = useRef(null)
   const inputRef = useRef(null)
+  const listRef = useRef(null)
   const itemRefs = useRef(new Map())
   const [query, setQuery] = useState('')
   const [activeIndex, setActiveIndex] = useState(0)
@@ -60,6 +61,10 @@ export default function CommandPalette({
     const clamped = Math.min(activeIndex, filtered.length - 1)
     if (clamped !== activeIndex) {
       setActiveIndex(clamped)
+      return
+    }
+    if (clamped === 0 && listRef.current) {
+      listRef.current.scrollTop = 0
       return
     }
     const activeItem = filtered[clamped]
@@ -135,7 +140,7 @@ export default function CommandPalette({
         <kbd className="command-palette__kbd">Esc</kbd>
       </div>
 
-      <div id="command-palette-listbox" role="listbox" className="command-palette__list">
+      <div ref={listRef} id="command-palette-listbox" role="listbox" className="command-palette__list">
         {groups.length ? (
           groups.map((group) => (
             <div key={group.id} className="command-palette__group">
