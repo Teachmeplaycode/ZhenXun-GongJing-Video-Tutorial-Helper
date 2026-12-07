@@ -97,6 +97,7 @@ export type QuestionVerification = {
   groundingChecked?: boolean
   groundingOk?: boolean
   repaired?: boolean
+  manuallyConfirmed?: boolean
   issues?: string[]
   initialIssues?: string[]
 }

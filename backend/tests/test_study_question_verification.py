@@ -436,3 +436,73 @@ def test_60_question_cross_disciplinary_eval_benchmark():
     assert report["specificity"] >= 0.95
     assert report["precision"] >= 0.95
     assert report["failures"] == []
+
+
+def test_review_edge_cases_math_grouping_real_probes_grounding_and_incomplete_llm():
+    # 1. Mathematical grouping preserved in option duplicate check
+    q_math_opts = {
+        "type": "choice",
+        "stem": "当 $x=1$ 时，下列哪个表达式等于 $\\frac{1}{2}$？",
+        "options": [{"label": "A", "text": "$1/(x+1)$"}, {"label": "B", "text": "$1/x+1$"}],
+        "answer": "A",
+    }
+    assert qv.analyze_question_heuristics(q_math_opts) == ([], [])
+
+    # 2. Negative + positive probes reject abs(x) == x on real x
+    if qv.HAS_SYMPY:
+        assert qv.expressions_equivalent("abs(x)", "x") is False
+
+    # 3. Grounding explicitly rejected with empty reason still forces needs_review
+    q = {"id": "q1", "type": "short", "stem": "简述快排思想。", "answer": "分治分区。", "options": [], "warnings": [], "confidence": 1}
+    ev = Evidence("讲义", "快速排序采用分治策略。", "")
+    model_bad_ground = SequencedModel([
+        {"solvedAnswer": "分治", "selfSufficient": True, "missingConditions": [], "ambiguousOptions": False, "distractorIssue": "", "reasoningSummary": "ok"},
+        {"grounded": False, "symbolOrNumberMismatch": "", "figureRelevant": True, "issues": []},
+    ])
+    res_g, summary_g = asyncio.run(qv.verify_questions_batch(model_bad_ground, [dict(q)], refs={"E1": ev}, evidence_ids=["E1"]))
+    assert summary_g == {"verified": 0, "autoFixed": 0, "needsReview": 1}
+    assert res_g[0]["verification"]["status"] == "needs_review"
+    assert res_g[0]["verification"]["groundingOk"] is False
+
+    # 4. Unparseable/unavailable blind-solve LLM never falsely marks verified
+    model_broken = SequencedModel(["not-valid-json", "not-valid-json"])
+    res_inc, summary_inc = asyncio.run(qv.verify_questions_batch(model_broken, [dict(q)], refs={"E1": ev}, evidence_ids=["E1"]))
+    assert summary_inc == {"verified": 0, "autoFixed": 0, "needsReview": 1}
+    assert res_inc[0]["verification"]["status"] == "needs_review"
+    assert any("未完成" in w for w in res_inc[0]["warnings"])
+
+
+def test_partial_batch_with_verify_does_not_raise_key_error(tmp_path, monkeypatch):
+    monkeypatch.setattr(router.visitors, "enabled", lambda: False)
+    video = ResolvedVideo("bilibili", "test-p", "https://www.bilibili.com/video/test", "线性方程", 60, [])
+    job = FrameJob("session-p", video, None, tmp_path / "session-p", count=1)
+    job.transcript = Transcript("done", segments=[Segment(0, 20, "先消元再回代。")])
+
+    one_q = {
+        "knowledge": [{"id": "k1", "title": "消元", "summary": "消去未知数后回代"}],
+        "questions": [{
+            "slot": 1, "type": "choice", "stem": "解方程组第一步通常是？",
+            "options": [{"label": "A", "text": "消元"}, {"label": "B", "text": "直接猜测"}],
+            "answer": "A", "explanation": "先消元再回代。", "evidenceId": "E1", "knowledgeIds": ["k1"],
+        }],
+    }
+    model = SequencedModel([
+        {"tool": "write_questions", "focus": "消元"},
+        one_q,
+        {"solvedAnswer": "A", "selfSufficient": True, "missingConditions": [], "ambiguousOptions": False, "distractorIssue": "", "reasoningSummary": "先消元"},
+        {"grounded": True, "symbolOrNumberMismatch": "", "figureRelevant": True, "issues": []},
+    ])
+    api = FastAPI()
+    api.include_router(router.create_router(
+        get_job=lambda sid: job, conversation_id=lambda _: job.id, children=lambda _: (),
+        messages=lambda _: [], get_client=lambda: model, vision_enabled=lambda: False,
+    ))
+    client = TestClient(api)
+    # Request 2 questions, model returns only 1 -> must NOT KeyError in verification!
+    events = _stream_events(client.post("/api/study/questions/stream", json={
+        "session_id": "session-p", "question_count": 2, "verify": True,
+    }))
+    kind, bank = events[-1]
+    assert kind == "result"
+    assert len(bank["questions"]) == 1
+    assert bank["verificationSummary"] == {"verified": 1, "autoFixed": 0, "needsReview": 0}

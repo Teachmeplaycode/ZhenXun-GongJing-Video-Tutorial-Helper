@@ -407,7 +407,7 @@ async def run(request, client, read_sources, draft, check, finish, verify=None):
             if new:
                 yield "observation", {"id": check_id, "text": f"第 {positions[0]} 题已通过校验 · {new[0]['stem'][:180]}"}
             break
-    changed_positions = [i for i, _ in changed]
+    changed_positions = [i for i, _ in changed if i in result_rows]
     if verify is not None and changed_positions:
         yield step("verify", "verify_questions", "running",
                    f"正在对 {len(changed_positions)} 道新题进行盲解复核、公式验算与素材溯源")

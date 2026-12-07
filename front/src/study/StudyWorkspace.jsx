@@ -266,14 +266,20 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
       if (message.type === 'request-practice' && typeof message.instruction === 'string' && message.instruction.trim()) {
         const nextInstruction = message.instruction.trim().slice(0, 3000)
         const targetSetId = typeof message.setId === 'string' ? message.setId.trim() : ''
+        const targetCount = Number.isInteger(message.questionCount) && message.questionCount >= 1 && message.questionCount <= 30
+          ? String(message.questionCount)
+          : ''
         setPracticeFrameOpen(false)
         latest.current.onOpenPractice?.()
         if (targetSetId) {
           setContext((prev) => ({ ...prev, bankId: targetSetId }))
         }
+        if (targetCount) {
+          setCount(targetCount)
+        }
         setDraft(nextInstruction)
         if (message.autoSubmit) {
-          setPendingPracticeRequest({ instruction: nextInstruction, setId: targetSetId })
+          setPendingPracticeRequest({ instruction: nextInstruction, setId: targetSetId, count: targetCount })
         } else {
           requestAnimationFrame(() => input.current?.focus({ preventScroll: true }))
         }
@@ -559,13 +565,14 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
     if (!pendingPracticeRequest) return
     if (draft.trim() !== pendingPracticeRequest.instruction) return
     if (pendingPracticeRequest.setId && context.bankId !== pendingPracticeRequest.setId) return
+    if (pendingPracticeRequest.count && count !== pendingPracticeRequest.count) return
     setPendingPracticeRequest(null)
     if (!busy && ready && !unsaved) {
       submitLatest.current?.({ preventDefault() {}, nativeEvent: {} })
     } else {
       requestAnimationFrame(() => input.current?.focus({ preventScroll: true }))
     }
-  }, [pendingPracticeRequest, draft, context.bankId, busy, ready, unsaved])
+  }, [pendingPracticeRequest, draft, context.bankId, count, busy, ready, unsaved])
 
   const openPracticeView = (type, data, status) => {
     void execute(async (signal) => {

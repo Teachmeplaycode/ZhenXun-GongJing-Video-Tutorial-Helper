@@ -67,6 +67,7 @@ function requestRegenerate(question: ParsedQuestion, autoSubmit = false) {
       type: 'request-practice',
       instruction,
       setId: store.currentSet?.id || '',
+      questionCount: questions.value.length,
       autoSubmit,
     }, window.location.origin)
     aiActionNote.value = autoSubmit

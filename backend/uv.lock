@@ -918,6 +918,7 @@ dependencies = [
     { name = "pyobjc-framework-vision", marker = "sys_platform == 'darwin' or (extra == 'extra-16-gongjing-backend-qwen-local-mlx' and extra == 'extra-16-gongjing-backend-qwen-local-torch')" },
     { name = "python-multipart" },
     { name = "segno" },
+    { name = "sympy" },
     { name = "trafilatura" },
     { name = "uvicorn", extra = ["standard"] },
 ]
@@ -969,6 +970,7 @@ requires-dist = [
     { name = "qwen-asr", marker = "extra == 'qwen-local-torch'", specifier = "==0.0.6" },
     { name = "rapidocr-onnxruntime", marker = "extra == 'cloud'", specifier = ">=1.4,<2" },
     { name = "segno", specifier = ">=1.6.6" },
+    { name = "sympy", specifier = ">=1.13" },
     { name = "torch", marker = "(sys_platform == 'linux' and extra == 'qwen-local-torch') or (sys_platform == 'win32' and extra == 'qwen-local-torch')", specifier = ">=2.4", index = "https://download.pytorch.org/whl/cpu" },
     { name = "torch", marker = "sys_platform != 'linux' and sys_platform != 'win32' and extra == 'qwen-local-torch'", specifier = ">=2.4" },
     { name = "trafilatura", specifier = ">=2.0" },
@@ -4258,7 +4260,7 @@ name = "sympy"
 version = "1.14.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "mpmath", marker = "sys_platform == 'darwin' or extra == 'extra-16-gongjing-backend-qwen-local-torch'" },
+    { name = "mpmath" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/83/d3/803453b36afefb7c2bb238361cd4ae6125a569b4db67cd9e79846ba2d68c/sympy-1.14.0.tar.gz", hash = "sha256:d3d3fe8df1e5a0b42f0e7bdf50541697dbe7d23746e894990c030e2b05e72517", size = 7793921, upload-time = "2025-04-27T18:05:01.611Z" }
 wheels = [

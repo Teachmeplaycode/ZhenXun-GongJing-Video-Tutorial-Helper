@@ -94,6 +94,7 @@ class VerificationRecord:
     code_ok: bool | None = None
     grounding_checked: bool = False
     grounding_ok: bool | None = None
+    verification_incomplete: bool = False
     repaired: bool = False
     hard_issues: list[str] = field(default_factory=list)
     soft_warnings: list[str] = field(default_factory=list)
@@ -145,7 +146,8 @@ def _parse_json_object(text: str) -> dict[str, Any] | None:
 
 
 def _normalize_option_text(text: str) -> str:
-    return re.sub(r"[\s，。、；：！？,.;:!?'\"`（）()\[\]{}]+", "", str(text or "")).casefold()
+    # Preserve mathematical grouping brackets ()[]{} so expressions like 1/(x+1) and 1/x+1 never collide.
+    return re.sub(r"[\s，。、；：！？,.;:!?'\"`]+", "", str(text or "")).casefold()
 
 
 def _normalize_choice_answer(answer: str) -> str:
@@ -402,20 +404,34 @@ def _numeric_equal(expr1, expr2, var=None) -> bool | None:
             return None
     if len(free) > 2:
         return None
-    samples = [0.37, 0.83, 1.41, 2.13]
+    # Sample both negative and positive real points so e.g. abs(x) vs x is rejected on real x.
+    samples = [-2.13, -0.83, -0.37, 0.37, 0.83, 1.41, 2.13]
     tested = 0
-    for idx, val in enumerate(samples):
-        subs = {sym: val + 0.19 * i for i, sym in enumerate(free)}
+    tested_neg = 0
+    tested_pos = 0
+    for val in samples:
+        subs = {sym: val + (0.19 if val >= 0 else -0.19) * i for i, sym in enumerate(free)}
         try:
-            res = complex(diff_expr.subs(subs).evalf())
-            if math.isnan(res.real) or math.isnan(res.imag) or math.isinf(res.real) or math.isinf(res.imag):
+            v1 = complex(expr1.subs(subs).evalf())
+            v2 = complex(expr2.subs(subs).evalf())
+            res = v1 - v2
+            if any(math.isnan(z.real) or math.isnan(z.imag) or math.isinf(z.real) or math.isinf(z.imag) for z in (v1, v2, res)):
+                continue
+            # Skip branch-cut complex values for real-domain probes when evaluating log/sqrt on negative inputs
+            if abs(v1.imag) > 1e-6 or abs(v2.imag) > 1e-6:
                 continue
             tested += 1
-            if abs(res) > 1e-5 * max(1.0, abs(complex(expr1.subs(subs).evalf()))):
+            if val < 0:
+                tested_neg += 1
+            else:
+                tested_pos += 1
+            if abs(res) > 1e-5 * max(1.0, abs(v1), abs(v2)):
                 return False
         except Exception:
             continue
-    return True if tested >= 2 else None
+    if tested >= 3 and tested_pos >= 2 and (tested_neg >= 1 or tested >= 4):
+        return True
+    return None
 
 
 def expressions_equivalent(raw1: str, raw2: str) -> bool | None:
@@ -868,6 +884,8 @@ async def verify_single_question(
                     if summary:
                         reason += f"（{summary[:100]}）"
                     record.hard_issues.append(reason)
+        else:
+            record.verification_incomplete = True
 
         if isinstance(grounding, dict):
             record.grounding_checked = True
@@ -877,13 +895,21 @@ async def verify_single_question(
             g_issues = [str(item).strip() for item in (grounding.get("issues") or []) if str(item).strip()]
             record.grounding_ok = grounded and fig_ok and not mismatch and not g_issues
             if not record.grounding_ok:
+                added_grounding_issue = False
                 if mismatch:
                     record.hard_issues.append(f"与原素材公式/数值不一致：{mismatch}")
+                    added_grounding_issue = True
                 if not fig_ok:
                     record.hard_issues.append("所配题图与题目内容或解题依据不匹配")
+                    added_grounding_issue = True
                 for item in g_issues[:2]:
                     if item not in mismatch:
                         record.hard_issues.append(f"素材溯源核对异常：{item}")
+                        added_grounding_issue = True
+                if not added_grounding_issue:
+                    record.hard_issues.append("素材溯源核对未通过，题目结论或条件与原素材不一致")
+        elif enable_grounding and evidence is not None:
+            record.verification_incomplete = True
 
     record.hard_issues = list(dict.fromkeys(record.hard_issues))
     record.soft_warnings = list(dict.fromkeys(record.soft_warnings))
@@ -903,6 +929,12 @@ def apply_verification(question: dict[str, Any], record: VerificationRecord, *, 
         question["confidence"] = 0.55
         question["answerNeedsReview"] = True
         question["warnings"] = list(dict.fromkeys([*record.hard_issues, *record.soft_warnings, *existing_warnings]))
+    elif record.verification_incomplete:
+        record.status = "needs_review"
+        question["confidence"] = 0.65
+        question["answerNeedsReview"] = True
+        incomplete_note = "独立盲解或素材溯源复核未完成，请人工核对答案与条件"
+        question["warnings"] = list(dict.fromkeys([incomplete_note, *record.soft_warnings, *existing_warnings]))
     elif repaired:
         record.status = "auto_fixed"
         question["confidence"] = 0.88 if not record.soft_warnings else 0.82
@@ -984,6 +1016,11 @@ async def verify_questions_batch(
         except Exception:
             replacements = {}
         if replacements:
+            # Refresh figure lookup in case automatic repair registered new frame assets.
+            assets_by_id.update({
+                asset["id"]: asset for asset in (figure_assets or [])
+                if isinstance(asset, dict) and asset.get("id")
+            })
             recheck_indices = [idx for idx in replacements if 0 <= idx < len(questions)]
             for idx in recheck_indices:
                 new_q, new_ev_ref = replacements[idx]
