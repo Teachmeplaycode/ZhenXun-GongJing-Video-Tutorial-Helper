@@ -48,6 +48,11 @@
   box-sizing: border-box;
 }
 
+html,
+body {
+  overflow-x: clip;
+}
+
 body {
   min-width: 320px;
   margin: 0;

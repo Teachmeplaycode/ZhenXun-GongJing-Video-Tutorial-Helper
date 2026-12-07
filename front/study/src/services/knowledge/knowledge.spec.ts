@@ -3,7 +3,16 @@ import type { KnowledgePoint, ParsedQuestion, QuestionReviewStat } from '../../t
 import { ForceSimulation } from './forceLayout'
 import { computeMastery, graphMetrics, recitationQueue } from './mastery'
 import { previewIntervals, retrievability, scheduleRecall } from './recall'
-import { maskKnowledgeText } from './recitation'
+import {
+  advanceSpiralDeck,
+  buildSpiralClozeBlock,
+  checkSpiralBlank,
+  createSpiralDeck,
+  currentSpiralItem,
+  maskKnowledgeText,
+  spiralBlankHint,
+  spiralCounts,
+} from './recitation'
 
 const DAY = 86_400_000
 const base = { id: 's::k1', studySetId: 's', knowledgeId: 'k1' }
@@ -102,5 +111,53 @@ describe('force layout', () => {
     expect(first.node('a')?.x).toBeCloseTo(second.node('a')!.x)
     const [a, b] = [first.node('a')!, first.node('b')!]
     expect(Math.hypot(a.x - b.x, a.y - b.y)).toBeGreaterThan(40)
+  })
+})
+
+describe('Eudic-style spiral flashcard-to-cloze deck', () => {
+  it('loops a recognized flashcard back as a fill-in-the-blank card after 2-3 intervening cards', () => {
+    let deck = createSpiralDeck(['c1', 'c2', 'c3', 'c4', 'c5'])
+    expect(currentSpiralItem(deck)).toEqual({ id: 'c1', stage: 'learn', attempts: 0 })
+
+    // Recognize c1 -> scheduled 3 cards later as 'cloze' (after c2, c3, c4)
+    deck = advanceSpiralDeck(deck, 'recognized', 3)
+    expect(currentSpiralItem(deck)?.id).toBe('c2')
+    expect(spiralCounts(deck)).toEqual({ total: 5, mastered: 0, pendingCloze: 1, pendingLearn: 4 })
+
+    deck = advanceSpiralDeck(deck, 'recognized', 3) // c2 -> after 3 cards
+    expect(currentSpiralItem(deck)?.id).toBe('c3')
+    deck = advanceSpiralDeck(deck, 'recognized', 3) // c3 -> after 3 cards
+    expect(currentSpiralItem(deck)?.id).toBe('c4')
+    deck = advanceSpiralDeck(deck, 'recognized', 3) // c4 -> after 3 cards
+
+    // Now c1 reappears in 'cloze' stage!
+    expect(currentSpiralItem(deck)).toEqual({ id: 'c1', stage: 'cloze', attempts: 1 })
+
+    // Missing c1 re-queues it 2 cards later still in 'cloze' stage
+    deck = advanceSpiralDeck(deck, 'cloze_failed')
+    expect(deck.masteredIds).toEqual([])
+
+    // Passing a cloze card marks it mastered
+    while (currentSpiralItem(deck) && currentSpiralItem(deck)!.stage !== 'cloze') {
+      deck = advanceSpiralDeck(deck, 'master_now')
+    }
+    const targetId = currentSpiralItem(deck)!.id
+    deck = advanceSpiralDeck(deck, 'cloze_passed')
+    expect(deck.masteredIds).toContain(targetId)
+  })
+
+  it('builds structured cloze blanks even when explicit terms are sparse and checks answers tolerantly', () => {
+    const block = buildSpiralClozeBlock(point('k_ai', {
+      title: '人工智能的恰当使用',
+      chapter: '四级写作',
+      summary: '要求写一篇短文表达观点。',
+      keyPoints: ['范文立场：we should welcome benefits while staying aware of potential problems'],
+      terms: [],
+    }))
+    expect(block.answers.length).toBeGreaterThan(0)
+    expect(block.answers.length).toBeLessThanOrEqual(3)
+    expect(checkSpiralBlank('Potential   Problems!', 'potential problems')).toBe(true)
+    expect(checkSpiralBlank('wrong phrase', 'potential problems')).toBe(false)
+    expect(spiralBlankHint('potential problems')).toMatch(/^p·+\s+p·+$/)
   })
 })
