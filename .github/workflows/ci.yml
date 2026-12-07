@@ -20,8 +20,70 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    name: Detect changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      backend: ${{ steps.filter.outputs.backend }}
+      frontend: ${{ steps.filter.outputs.frontend }}
+      windows: ${{ steps.filter.outputs.windows }}
+      docker: ${{ steps.filter.outputs.docker }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - name: Classify changed paths
+        id: filter
+        shell: bash
+        run: |
+          emit_all_true() {
+            {
+              echo "backend=true"
+              echo "frontend=true"
+              echo "windows=true"
+              echo "docker=true"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          }
+
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            emit_all_true
+          elif [ "${{ github.event_name }}" = "pull_request" ]; then
+            BASE="${{ github.event.pull_request.base.sha }}"
+            HEAD="HEAD"
+          else
+            BASE="${{ github.event.before }}"
+            HEAD="${{ github.sha }}"
+          fi
+
+          if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
+            emit_all_true
+          fi
+
+          FILES="$(git diff --name-only "$BASE" "$HEAD")"
+          if [ -z "$FILES" ]; then
+            emit_all_true
+          fi
+
+          check() {
+            local key="$1" pattern="$2"
+            if printf '%s\n' "$FILES" | grep -Eq "$pattern"; then
+              echo "$key=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "$key=false" >> "$GITHUB_OUTPUT"
+            fi
+          }
+
+          check backend '^(backend/|deploy/|scripts/|\.dockerignore|\.github/workflows/|desktop/package\.json|front/package\.json)'
+          check frontend '^(front/|desktop/|\.github/workflows/ci\.yml)'
+          check windows '^(backend/|front/|desktop/|scripts/|start\.py|start\.cmd|\.github/workflows/ci\.yml)'
+          check docker '^(backend/|front/|deploy/linyi/|deploy/huawei/smoke\.py|\.dockerignore|\.github/workflows/ci\.yml)'
+
   backend:
     name: Backend (pytest)
+    needs: [changes]
+    if: needs.changes.outputs.backend == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     defaults:
@@ -29,7 +91,14 @@ jobs:
         working-directory: backend
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - name: Install ffmpeg
+      - name: Cache ffmpeg binary
+        id: ffmpeg-cache
+        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: /tmp/ffmpeg-bin
+          key: linux-ffmpeg-67929be39bbb696f41d3295686597a439aeac902f61d82be660ccc1453c1fdfb
+      - name: Download ffmpeg
+        if: steps.ffmpeg-cache.outputs.cache-hit != 'true'
         # A retained monthly BtbN release. The checksum covers the exact binary archive used for tests.
         timeout-minutes: 4
         run: |
@@ -38,22 +107,28 @@ jobs:
           curl -fsSL --retry 4 --retry-delay 5 -o /tmp/ffmpeg.tar.xz "$url"
           echo '67929be39bbb696f41d3295686597a439aeac902f61d82be660ccc1453c1fdfb  /tmp/ffmpeg.tar.xz' | sha256sum -c -
           tar -xf /tmp/ffmpeg.tar.xz -C /tmp
-          sudo install "/tmp/$archive/bin/"{ffmpeg,ffprobe} /usr/local/bin/
+          mkdir -p /tmp/ffmpeg-bin
+          install -m 0755 "/tmp/$archive/bin/ffmpeg" "/tmp/$archive/bin/ffprobe" /tmp/ffmpeg-bin/
+      - name: Install ffmpeg
+        run: |
+          sudo install -m 0755 /tmp/ffmpeg-bin/ffmpeg /tmp/ffmpeg-bin/ffprobe /usr/local/bin/
           ffmpeg -version | head -1
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
         with:
           version: '0.12.9'
           enable-cache: true
           cache-dependency-glob: backend/uv.lock
-      - name: Install locked Linux ASR and OCR dependencies
-        run: uv sync --frozen --python 3.12 --extra cloud
+      - name: Install locked Linux ASR, OCR, and study dependencies
+        run: uv sync --frozen --python 3.12 --extra cloud --extra study
       - name: Verify native imports
-        run: .venv/bin/python -c "import faster_whisper, rapidocr_onnxruntime, cv2"
+        run: .venv/bin/python -c "import faster_whisper, rapidocr_onnxruntime, cv2, fitz, PIL"
       - name: Run tests
-        run: .venv/bin/python -m pytest -q
+        run: .venv/bin/python -m pytest -q -ra
 
   frontend:
     name: Frontend (build + Playwright)
+    needs: [changes]
+    if: needs.changes.outputs.frontend == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     defaults:
@@ -65,30 +140,53 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: front/package-lock.json
+          cache-dependency-path: |
+            front/package-lock.json
+            front/study/package-lock.json
       - name: Install dependencies
-        run: npm ci
+        run: |
+          npm ci --no-audit --no-fund
+          node scripts/prepare-study.mjs --install-only
+      - name: Run frontend and desktop unit tests
+        run: |
+          npm run test:unit
+          npm run test:study
+          npm --prefix ../desktop test
       - name: Build
         run: npm run build
       - name: Check bundle budget
         run: npm run check:budget
-      - name: Install Chromium
+      - name: Read Playwright version
+        id: pw-ver
+        run: echo "version=$(node -p "require('./node_modules/@playwright/test/package.json').version")" >> "$GITHUB_OUTPUT"
+      - name: Cache Playwright Chromium
+        id: pw-cache
+        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.pw-ver.outputs.version }}
+      - name: Install Chromium (with system deps)
+        if: steps.pw-cache.outputs.cache-hit != 'true'
         run: npx playwright install --with-deps chromium
+      - name: Install Chromium system deps
+        if: steps.pw-cache.outputs.cache-hit == 'true'
+        run: npx playwright install-deps chromium
       - name: Run Playwright tests
-        run: |
-          npm run test:notes
-          npm run test:study
-          npx playwright test --workers=2
-      - name: Keep traces of failed tests
+        run: npx playwright test --workers=2
+      - name: Keep traces and reports of failed tests
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: playwright-results
-          path: front/test-results/
+          path: |
+            front/test-results/
+            front/playwright-report/
           retention-days: 7
 
   windows-local:
     name: Windows (local launcher + Unicode paths)
+    needs: [changes]
+    if: needs.changes.outputs.windows == 'true'
     runs-on: windows-latest
     timeout-minutes: 25
     defaults:
@@ -105,9 +203,26 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            **/front/package-lock.json
+            **/front/study/package-lock.json
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          version: '0.12.9'
+          enable-cache: true
+          cache-dependency-glob: '**/backend/uv.lock'
       - name: Install ffmpeg
-        run: choco install ffmpeg --no-progress -y
+        run: |
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            choco install ffmpeg --no-progress -y
+            if ($LASTEXITCODE -eq 0) { exit 0 }
+            if ($attempt -lt 3) {
+              Write-Warning "choco install ffmpeg failed (attempt $attempt/3), retrying in 10s..."
+              Start-Sleep -Seconds 10
+            }
+          }
+          exit $LASTEXITCODE
       - name: Install locked dependencies including Windows ASR and OCR
         run: |
           Push-Location backend
@@ -115,16 +230,20 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Pop-Location
           Push-Location front
-          npm ci
+          npm ci --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/prepare-study.mjs --install-only
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm run build
           exit $LASTEXITCODE
-      - name: Verify native imports and targeted backend behavior
+      - name: Verify native imports and targeted backend/desktop behavior
         run: |
+          npm --prefix desktop test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Push-Location backend
           .venv/Scripts/python.exe -c "import faster_whisper, rapidocr_onnxruntime, cv2; print('Windows ASR/OCR/native imports OK')"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          .venv/Scripts/python.exe -m pytest -q tests/test_settings_api.py tests/test_settings_acceptance.py tests/test_accounts.py tests/test_launcher.py tests/test_transcript.py tests/test_zoom_attachment_order.py tests/test_prelook_attachment_edges.py
+          .venv/Scripts/python.exe -m pytest -q -ra tests/test_settings_api.py tests/test_settings_acceptance.py tests/test_accounts.py tests/test_launcher.py tests/test_transcript.py tests/test_zoom_attachment_order.py tests/test_prelook_attachment_edges.py
           exit $LASTEXITCODE
       - name: Start real local services and upload a Unicode-path video
         run: |
@@ -133,6 +252,8 @@ jobs:
 
   docker-smoke:
     name: Production image (build + smoke)
+    needs: [changes]
+    if: needs.changes.outputs.docker == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -155,8 +276,20 @@ jobs:
 
   deploy:
     name: Deploy (linyi.work/ZhenXun)
-    needs: [backend, frontend, docker-smoke]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # windows-local is intentionally excluded so Windows runner delays do not block Linux web deploys;
+    # enforce windows-local on PRs via branch protection.
+    needs: [changes, backend, frontend, docker-smoke]
+    if: >-
+      always()
+      && github.event_name == 'push'
+      && github.ref == 'refs/heads/main'
+      && needs.changes.outputs.docker == 'true'
+      && (needs.backend.result == 'success' || needs.backend.result == 'skipped')
+      && (needs.frontend.result == 'success' || needs.frontend.result == 'skipped')
+      && needs.docker-smoke.result == 'success'
+    environment:
+      name: production
+      url: https://linyi.work/ZhenXun
     runs-on: ubuntu-latest
     timeout-minutes: 20
     concurrency:
@@ -165,19 +298,31 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Send the code to the server
+        id: send
         env:
           KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_TARGET: ${{ vars.DEPLOY_SSH_TARGET || 'ubuntu@43.160.195.13' }}
         run: |
-          if [ -z "$KEY" ]; then echo "No DEPLOY_SSH_KEY yet (deploy/linyi/setup-auto-deploy.sh): skipped"; exit 0; fi
+          if [ -z "$KEY" ]; then
+            echo "No DEPLOY_SSH_KEY yet (deploy/linyi/setup-auto-deploy.sh): skipped"
+            echo "deployed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ -z "$KNOWN_HOSTS" ]; then
+            echo "DEPLOY_KNOWN_HOSTS secret is required when DEPLOY_SSH_KEY is set" >&2
+            exit 1
+          fi
           install -m 700 -d ~/.ssh
           printf '%s\n' "$KEY" > ~/.ssh/deploy && chmod 600 ~/.ssh/deploy
           printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
           # The key's forced command on the server is receive.sh: it reads this archive and nothing else.
           # REVISION carries the commit: the image is tagged with it and /api/health reports it.
           git archive --format=tar.gz --add-virtual-file="REVISION:$GITHUB_SHA" HEAD backend front deploy \
-            | ssh -i ~/.ssh/deploy ubuntu@43.160.195.13
+            | ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15 -o ServerAliveInterval=30 -o ServerAliveCountMax=6 -i ~/.ssh/deploy "$DEPLOY_TARGET"
+          echo "deployed=true" >> "$GITHUB_OUTPUT"
       - name: Check the public address answers with this commit
+        if: steps.send.outputs.deployed == 'true'
         run: |
           curl -fsS --retry 5 --retry-delay 5 https://linyi.work/ZhenXun/api/health \
             | jq -e --arg v "$GITHUB_SHA" '.version == $v'
