@@ -2,6 +2,18 @@
 
 const { contextBridge, ipcRenderer } = require('electron')
 
+function markDesktopPlatform() {
+  if (document.documentElement) {
+    document.documentElement.dataset.desktop = process.platform
+  }
+}
+
+if (document.readyState === 'loading') {
+  window.addEventListener('DOMContentLoaded', markDesktopPlatform, { once: true })
+} else {
+  markDesktopPlatform()
+}
+
 contextBridge.exposeInMainWorld('frameSeekDesktop', {
   platform: process.platform,
   onStatus: (callback) => {

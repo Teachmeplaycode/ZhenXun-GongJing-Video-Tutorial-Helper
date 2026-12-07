@@ -3,7 +3,7 @@
 const { spawn } = require('node:child_process')
 const fs = require('node:fs')
 const path = require('node:path')
-const { app, BrowserWindow, dialog, ipcMain, Menu, shell } = require('electron')
+const { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, shell } = require('electron')
 const {
   buildBackendEnv,
   buildRuntimePath,
@@ -219,16 +219,29 @@ async function bootBackend() {
       appendLog(`[backend exit] code=${code} signal=${signal}\n`)
     })
 
-    await waitForBackendHealth(`${backendUrl}/api/health`, {
-      timeoutMs: 45000,
-      intervalMs: 250,
-      isExited: () => backendExited,
-    })
+    const slowHintTimer = setTimeout(() => {
+      sendStatus({
+        message: '首次启动正在初始化 Python 与 AI 扩展，请稍候…',
+        detail: '首次冷启动约需 30–60 秒，之后启动仅需 1–2 秒。',
+        error: false,
+      })
+    }, 6000)
+
+    try {
+      await waitForBackendHealth(`${backendUrl}/api/health`, {
+        timeoutMs: needsBootstrap ? 150000 : 90000,
+        intervalMs: 250,
+        isExited: () => backendExited,
+      })
+    } finally {
+      clearTimeout(slowHintTimer)
+    }
 
     if (mainWindow && !mainWindow.isDestroyed()) {
       await mainWindow.loadURL(backendUrl)
     }
   } catch (err) {
+    await stopBackend()
     const detail = err instanceof Error ? err.message : String(err)
     appendLog(`[boot error] ${detail}\n`)
     sendStatus({
@@ -330,17 +343,50 @@ function buildMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template))
 }
 
+function windowBackgroundColor() {
+  return nativeTheme.shouldUseDarkColors ? '#141413' : '#F5F3EF'
+}
+
+function syncWindowChromeTheme() {
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  mainWindow.setBackgroundColor(windowBackgroundColor())
+  if (process.platform === 'win32' && typeof mainWindow.setTitleBarOverlay === 'function') {
+    mainWindow.setTitleBarOverlay({
+      color: '#00000000',
+      symbolColor: nativeTheme.shouldUseDarkColors ? '#F2F0EC' : '#1A1A1A',
+      height: 36,
+    })
+  }
+}
+
 function createWindow() {
   const bounds = readWindowBounds()
   const iconPath = path.join(__dirname, '..', 'build', 'icon.png')
+  const isMac = process.platform === 'darwin'
+  const isWin = process.platform === 'win32'
   mainWindow = new BrowserWindow({
     width: bounds.width,
     height: bounds.height,
     minWidth: 960,
     minHeight: 640,
     title: '帧寻 FrameSeek',
-    backgroundColor: '#F5F3EF',
+    backgroundColor: windowBackgroundColor(),
     icon: fs.existsSync(iconPath) ? iconPath : undefined,
+    ...(isMac
+      ? {
+          titleBarStyle: 'hiddenInset',
+          trafficLightPosition: { x: 14, y: 15 },
+        }
+      : isWin
+        ? {
+            titleBarStyle: 'hidden',
+            titleBarOverlay: {
+              color: '#00000000',
+              symbolColor: nativeTheme.shouldUseDarkColors ? '#F2F0EC' : '#1A1A1A',
+              height: 36,
+            },
+          }
+        : {}),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -420,6 +466,7 @@ if (!singleInstance) {
 
   app.whenReady().then(async () => {
     app.setName('帧寻 FrameSeek')
+    nativeTheme.on('updated', syncWindowChromeTheme)
     buildMenu()
     createWindow()
     await bootBackend()

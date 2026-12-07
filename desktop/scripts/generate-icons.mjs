@@ -47,18 +47,26 @@ function resizePngMac(src, dest, size) {
 function renderSvgToPngMac(svgPath, outPng) {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'frameseek-icon-'))
   try {
-    // Wrap the 64x64 squircle with standard macOS Dock safe padding (~9.5% inset) on a transparent canvas.
-    const inner = fs.readFileSync(svgPath, 'utf8')
-      .replace(/^[\s\S]*?<svg[^>]*>/i, '')
-      .replace(/<\/svg>\s*$/i, '')
-    const paddedSvg = path.join(tmpDir, 'frameseek-app-icon.svg')
+    // Extract the Möbius ribbon paths only (drop any inner card border or gradient) and render a
+    // crisp pure-black mark on a clean full-bleed white squircle with zero inner frame.
+    const raw = fs.readFileSync(svgPath, 'utf8')
+    const paths = [...raw.matchAll(/<path\b[^>]*\/>/g)].map((m) => m[0]).join('\n      ')
+    if (!paths) {
+      throw new Error(`No <path> elements found in ${svgPath}`)
+    }
+    const cleanSvg = path.join(tmpDir, 'frameseek-app-icon.svg')
     fs.writeFileSync(
-      paddedSvg,
-      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><g transform="translate(5.5 5.5) scale(0.828125)">${inner}</g></svg>`,
+      cleanSvg,
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <rect width="64" height="64" rx="14.4" fill="#FFFFFF" />
+  <g transform="translate(8.8 15.4) scale(0.725)" fill="#141413">
+      ${paths}
+  </g>
+</svg>`,
       'utf8',
     )
-    execFileSync('qlmanage', ['-t', '-s', '1024', '-o', tmpDir, paddedSvg], { stdio: 'ignore' })
-    const rendered = path.join(tmpDir, `${path.basename(paddedSvg)}.png`)
+    execFileSync('qlmanage', ['-t', '-s', '1024', '-o', tmpDir, cleanSvg], { stdio: 'ignore' })
+    const rendered = path.join(tmpDir, `${path.basename(cleanSvg)}.png`)
     if (!fs.existsSync(rendered)) {
       throw new Error(`qlmanage did not produce ${rendered}`)
     }

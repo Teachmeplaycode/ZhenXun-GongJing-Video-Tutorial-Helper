@@ -224,3 +224,22 @@
   .workspace-rail__blob { transition: none !important; }
   .workspace-rail__liquid { filter: none; }
 }
+
+/* Seamless custom titlebar adjustments when running inside Electron desktop app */
+html[data-desktop='darwin'] .workspace-rail {
+  padding-top: 48px;
+}
+
+html[data-desktop] .workspace-rail,
+html[data-desktop] .topbar {
+  -webkit-app-region: drag;
+}
+
+html[data-desktop] .workspace-rail :is(button, a, input, [role='button']),
+html[data-desktop] .topbar :is(button, a, input, textarea, select, [role='button'], [role='tab']) {
+  -webkit-app-region: no-drag;
+}
+
+html[data-desktop='win32'] .topbar {
+  padding-inline-end: 144px;
+}
