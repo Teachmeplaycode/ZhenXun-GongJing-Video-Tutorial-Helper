@@ -399,4 +399,49 @@ C. 等待时间   D触发时间
     expect(decimals.stem.match(/_{2,}/g)).toHaveLength(2)
     expect(decimals.blankAnswers).toEqual([['1.5'], ['2.5']])
   })
+
+  it('reconstructs legacy flattened numeric tables in stems/answers and wraps multi-line pseudocode blocks', async () => {
+    const { repairQuestionStructure } = await import('../questions/questionTypes')
+
+    const tableQ = repairQuestionStructure({
+      id: 'q-os-table',
+      type: 'short',
+      stem: '假定在单CPU条件下有下列要执行的作业：\n作业\n运行时间\n优先级\n1\n10\n2\n2\n4\n3\n3\n3\n0\n作业到来的时间是按作业编号顺序进行的。',
+      options: [],
+      answer: '(1)非抢占式优先级算法作业的执行情况如下：\n\n作业\n\n到达时间\n\n运行时间\n\n完成时间\n\n周转时间\n\n带权周转时间\n\n1\n\n0\n\n10\n\n10\n\n10\n\n1.0\n\n2\n\n1\n\n4\n\n17\n\n16\n\n4.0',
+      raw: '',
+      confidence: 0.9,
+      warnings: [],
+      enabled: true,
+    })
+    expect(tableQ.stem).toContain('| 作业 | 运行时间 | 优先级 |')
+    expect(tableQ.stem).toContain('| 3 | 3 | 0 |')
+    expect(tableQ.answer).toContain('| 作业 | 到达时间 | 运行时间 | 完成时间 | 周转时间 | 带权周转时间 |')
+    expect(tableQ.answer).toContain('| 1 | 0 | 10 | 10 | 10 | 1.0 |')
+
+    const pvQ = repairQuestionStructure({
+      id: 'q-os-pv',
+      type: 'short',
+      stem: [
+        '用PV操作解决读者写者问题的正确程序如下：',
+        'begin S, Sr: Semaphore; rc: integer;',
+        'S:=1; Sr:=1; rc:=0;',
+        'cobegin PROCESS Reader i ( i=1,2...)',
+        'begin P(Sr)',
+        'rc:=rc+1;',
+        'if rc=1 then P(S);',
+        'V(Sr);',
+        'read file;',
+        'end ;',
+      ].join('\n'),
+      options: [],
+      answer: '答略',
+      raw: '',
+      confidence: 0.9,
+      warnings: [],
+      enabled: true,
+    })
+    expect(pvQ.stem).toContain('```text\nbegin S, Sr: Semaphore; rc: integer;')
+    expect(pvQ.stem.endsWith('end ;\n```')).toBe(true)
+  })
 })

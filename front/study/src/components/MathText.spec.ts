@@ -47,4 +47,24 @@ describe('study math rendering', () => {
     expect(render('```js\nx=2\n``` 与 https://example.org/x=2').find('math').exists()).toBe(false)
     expect(render(text + ' 公式 $a=1$', false, false).findAll('math')).toHaveLength(1)
   })
+
+  it('renders GFM Markdown tables and fenced code blocks cleanly alongside prose and math', () => {
+    const tableText = [
+      '假定在单 CPU 条件下有下列要执行的作业：',
+      '| 作业 | 运行时间 | 优先级 |',
+      '| --- | --- | --- |',
+      '| 1 | 10 | 2 |',
+      '| 2 | 4 | 3 |',
+      '| 3 | 3 | 0 |',
+    ].join('\n')
+    const tableWrapper = render(tableText, true, true)
+    expect(tableWrapper.find('table.study-rich-table').exists()).toBe(true)
+    expect(tableWrapper.findAll('table.study-rich-table thead th').map((el) => el.text())).toEqual(['作业', '运行时间', '优先级'])
+    expect(tableWrapper.findAll('table.study-rich-table tbody tr')).toHaveLength(3)
+    expect(tableWrapper.find('table.study-rich-table .katex-display').exists()).toBe(false)
+
+    const codeWrapper = render('用 PV 操作解决读者写者问题：\n```text\nbegin S, Sr: Semaphore;\nP(Sr);\nV(Sr);\n```', false, false)
+    expect(codeWrapper.find('pre.study-rich-code code').exists()).toBe(true)
+    expect(codeWrapper.find('pre.study-rich-code code').text()).toContain('begin S, Sr: Semaphore;')
+  })
 })
