@@ -61,8 +61,61 @@ def _document(archive):
     return ElementTree.fromstring(archive.read(info))
 
 
+def _run_is_underlined(run) -> bool:
+    rpr = run.find(f"{{{WORD_NS}}}rPr")
+    if rpr is None:
+        return False
+    u = rpr.find(f"{{{WORD_NS}}}u")
+    if u is None:
+        return False
+    val = u.get(f"{{{WORD_NS}}}val")
+    return val is None or val.lower() != "none"
+
+
+def _iter_paragraph_tokens(paragraph):
+    """Yield ('text', str) and ('image', rel_id) tokens, turning underlined whitespace runs into ______ blanks."""
+    prev_was_blank = False
+
+    def walk(node):
+        nonlocal prev_was_blank
+        if node.tag.endswith("}r"):
+            underlined = _run_is_underlined(node)
+            run_text_parts = []
+            images = []
+            for child in node.iter():
+                if child.tag.endswith("}t"):
+                    run_text_parts.append(child.text or "")
+                elif child.tag.endswith("}tab"):
+                    run_text_parts.append("\t")
+                elif child.tag.endswith("}blip"):
+                    rel = child.get(f"{{{REL_NS}}}embed") or child.get(f"{{{REL_NS}}}link")
+                    if rel:
+                        images.append(rel)
+                elif child.tag.endswith("}imagedata"):
+                    rel = child.get(f"{{{REL_NS}}}id")
+                    if rel:
+                        images.append(rel)
+            run_text = "".join(run_text_parts)
+            if run_text:
+                if underlined and not run_text.strip():
+                    if not prev_was_blank:
+                        yield ("text", "______")
+                        prev_was_blank = True
+                else:
+                    prev_was_blank = False
+                    yield ("text", run_text)
+            for rel in images:
+                prev_was_blank = False
+                yield ("image", rel)
+            return
+        for child in node:
+            yield from walk(child)
+
+    yield from walk(paragraph)
+
+
 def _paragraph_text(paragraph):
-    return "".join(node.text or "" for node in paragraph.iter() if node.tag.endswith("}t"))
+    return "".join(value for kind, value in _iter_paragraph_tokens(paragraph) if kind == "text")
 
 
 def extract_docx_text(content):
@@ -148,17 +201,12 @@ def extract_docx_figures(content):
                 reference = REFERENCE_START.search(text)
                 fragments = []
                 offset = 0
-                for node in paragraph.iter():
-                    if node.tag.endswith("}t"):
-                        fragments.append(node.text or "")
-                        offset += len(node.text or "")
+                for kind, value in _iter_paragraph_tokens(paragraph):
+                    if kind == "text":
+                        fragments.append(value)
+                        offset += len(value)
                         continue
-                    if node.tag.endswith("}blip"):
-                        rel = node.get(f"{{{REL_NS}}}embed") or node.get(f"{{{REL_NS}}}link")
-                    elif node.tag.endswith("}imagedata"):
-                        rel = node.get(f"{{{REL_NS}}}id")
-                    else:
-                        continue
+                    rel = value
                     path = relationships.get(rel)
                     if path not in assets_by_path:
                         asset, size = _read_asset(archive, path, MAX_TOTAL_IMAGE_BYTES - total_bytes)

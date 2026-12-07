@@ -1,4 +1,5 @@
 import type { ParsedQuestion, QuestionOption, QuestionType } from '../../types'
+import { normalizeBlankStem, splitGluedChoiceOptions } from '../questions/questionTypes'
 import { annotatedAnswerMarker, hasAnnotatedSections, parseAnnotatedQuestions, specializedPromptType } from './annotatedQuestions'
 
 type Block = {
@@ -102,7 +103,7 @@ function parseBlock(block: Block, index: number): ParsedQuestion {
   return {
     id: createId(index),
     type,
-    stem: specialty ? [block.title, ...contentBeforeAnswer].join('\n') : cleanQuestionStem(block.title),
+    stem: specialty ? [block.title, ...contentBeforeAnswer].join('\n') : cleanQuestionStem(block.title, type),
     options,
     answer: specialty ? inferredAnswer : cleanAnswer(inferredAnswer),
     raw: block.raw.trim(),
@@ -164,7 +165,7 @@ function makeQuestion(
   return {
     id: createId(index),
     type,
-    stem: cleanQuestionStem(stem),
+    stem: cleanQuestionStem(stem, type),
     options,
     answer: cleanAnswer(answer),
     raw: raw.join('\n').trim(),
@@ -181,21 +182,21 @@ function parseOptions(lines: string[]): QuestionOption[] {
   )
 
   if (compactMatches.length >= 2) {
-    return compactMatches
+    return splitGluedChoiceOptions(compactMatches
       .map((match) => ({
         label: match[1].toUpperCase(),
         text: cleanMarkdown(match[2]).trim(),
       }))
-      .filter((option) => option.text.length > 0)
+      .filter((option) => option.text.length > 0))
   }
 
-  return lines
+  return splitGluedChoiceOptions(lines
     .map((line) => line.match(OPTION_PREFIX_PATTERN))
     .filter((match): match is RegExpMatchArray => Boolean(match))
     .map((match) => ({
       label: match[1].toUpperCase(),
       text: cleanMarkdown(match[2]).trim(),
-    }))
+    })))
 }
 
 function stripOptionLines(lines: string[]): string[] {
@@ -243,8 +244,13 @@ function isLikelyPrompt(line: string): boolean {
   return QUESTION_HINTS.some((hint) => line.includes(hint)) && /[。:：]?$/.test(line)
 }
 
-function cleanQuestionStem(text: string): string {
-  return cleanMarkdown(text).replace(/\s+/g, ' ').trim()
+function cleanQuestionStem(text: string, type?: QuestionType): string {
+  const cleaned = cleanMarkdown(text)
+  if (type === 'blank') {
+    const normalized = normalizeBlankStem(cleaned)
+    return normalized.replace(/[ \t]+/g, ' ').trim()
+  }
+  return cleaned.replace(/\s+/g, ' ').trim()
 }
 
 function cleanAnswer(text: string): string {

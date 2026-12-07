@@ -294,4 +294,29 @@ B．乙
     expect(questions).toHaveLength(4)
     expect(questions.map((question) => question.stem)).toEqual(['第一题', '第二题', '第三题', '第四题'])
   })
+
+  it('splits glued choice options missing punctuation and preserves multi-blank space gaps', () => {
+    const questions = parseQuestions(`
+一、选择题
+1. 作业从进入后备队列到被调度程序选中的时间间隔称为 。
+A. 周转时间   B. 响应时间
+C. 等待时间   D触发时间
+答案：C
+
+二、填空题
+1. OS称为    系统，它通常采用    策略为用户服务；集中处理的OS称为
+    系统，主要指标是系统的    ；在    系统控制下及时响应，设计时首先考虑系统的    。
+答案：分时、时间片轮转、批处理、吞吐量、实时、可靠性
+`)
+    expect(questions).toHaveLength(2)
+    expect(questions[0].options).toEqual([
+      { label: 'A', text: '周转时间' },
+      { label: 'B', text: '响应时间' },
+      { label: 'C', text: '等待时间' },
+      { label: 'D', text: '触发时间' },
+    ])
+    expect(questions[1].type).toBe('blank')
+    expect(questions[1].stem.match(/_{2,}/g)).toHaveLength(6)
+    expect(questions[1].blankAnswers).toEqual([['分时'], ['时间片轮转'], ['批处理'], ['吞吐量'], ['实时'], ['可靠性']])
+  })
 })

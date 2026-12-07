@@ -5,6 +5,7 @@ import type { QuizQuestion } from '../types'
 import { languageAnswerGroups } from '../services/grading/language'
 import { splitExpectedAnswer } from '../services/grading/normalize'
 import { isChoiceQuestion, isVisualOnlyQuestion, visualQuestionTypeLabel } from '../services/questions/visualQuestion'
+import { countBlankSlots } from '../services/questions/questionTypes'
 import { isMathQuestionType } from '../services/questions/mathResponse'
 import QuestionVisualImage from './QuestionVisualImage.vue'
 import QuestionFigures from './QuestionFigures.vue'
@@ -69,7 +70,7 @@ const blankCount = computed(() => {
     return Math.max(1, passageBlankCount.value, languageAnswerGroups(props.question).length)
   }
   if (props.question.type === 'cloze') return props.question.cloze?.blanks.length ?? 0
-  const stemSlots = props.question.stem.match(/_{2,}/g)?.length ?? 0
+  const stemSlots = countBlankSlots(props.question.stem)
   const keySlots = props.question.blankAnswers?.length || splitExpectedAnswer(props.question.answer).length
   return Math.max(1, stemSlots, keySlots)
 })

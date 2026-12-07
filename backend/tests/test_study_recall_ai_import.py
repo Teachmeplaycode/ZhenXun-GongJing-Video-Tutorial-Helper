@@ -473,3 +473,61 @@ def test_native_layout_includes_exact_key_repairs_even_when_planner_omits_them(t
     from modules.study.recall.bank_intake import SourceInspection
     original = "\n".join(source)
     assert SourceInspection(original).apply(["organize_questions"]) == (original, [], [])
+
+
+def test_ai_import_splits_glued_options_and_normalizes_multi_blank_stems_and_docx_underlines():
+    from modules.study.recall.ai_import import normalize_question_row
+    from modules.study.recall.docx_import import extract_docx_text
+
+    # 1. Glued option D inside option C ("等待时间   D触发时间") is deterministically split
+    choice_row = normalize_question_row({
+        "type": "choice",
+        "stem": "作业从进入后备队列到被调度程序选中的时间间隔称为 。",
+        "options": [
+            {"label": "A", "text": "周转时间"},
+            {"label": "B", "text": "响应时间"},
+            {"label": "C", "text": "等待时间   D触发时间"},
+        ],
+        "answer": "C",
+        "answerSource": "source",
+    }, 0, generated=False, allow_figures=False)
+    assert [(o["label"], o["text"]) for o in choice_row["options"]] == [
+        ("A", "周转时间"),
+        ("B", "响应时间"),
+        ("C", "等待时间"),
+        ("D", "触发时间"),
+    ]
+    assert choice_row["answer"] == "C"
+
+    # 2. Multi-blank stem with space gaps normalizes to 6 ______ slots & splits 6-part answer
+    blank_row = normalize_question_row({
+        "type": "blank",
+        "stem": (
+            "根据服务对象不同，常用的单处理机OS可以分为如下三种类型："
+            "允许多个用户在其终端上同时交互地使用计算机的OS称为    系统，它通常采用    策略为用户服务；"
+            "允许用户把若干个作业提交计算机系统集中处理的OS称为    系统，衡量这种系统性能的一个主要指标是系统的    ；"
+            "在    系统控制下，计算机系统能及时处理由过程控制反馈的数据并做出响应。设计这种系统时应首先考虑系统的    。"
+        ),
+        "answer": "分时、时间片轮转、批处理、吞吐量、实时、可靠性",
+        "answerSource": "source",
+    }, 1, generated=False, allow_figures=False)
+    assert blank_row["stem"].count("______") == 6
+    assert blank_row["blankAnswers"] == [["分时"], ["时间片轮转"], ["批处理"], ["吞吐量"], ["实时"], ["可靠性"]]
+
+    # 3. DOCX underlined whitespace runs extract directly as ______ blanks
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as archive:
+        archive.writestr("word/document.xml", (
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>'
+            '<w:p>'
+            '<w:r><w:t>OS称为</w:t></w:r>'
+            '<w:r><w:rPr><w:u w:val="single"/></w:rPr><w:t xml:space="preserve">    </w:t></w:r>'
+            '<w:r><w:t>系统，它采用</w:t></w:r>'
+            '<w:r><w:rPr><w:u w:val="single"/></w:rPr><w:t xml:space="preserve">  </w:t></w:r>'
+            '<w:r><w:rPr><w:u w:val="single"/></w:rPr><w:t xml:space="preserve">  </w:t></w:r>'
+            '<w:r><w:t>策略。</w:t></w:r>'
+            '</w:p>'
+            '</w:body></w:document>'
+        ))
+    extracted = extract_docx_text(buf.getvalue())
+    assert extracted == "OS称为______系统，它采用______策略。"
