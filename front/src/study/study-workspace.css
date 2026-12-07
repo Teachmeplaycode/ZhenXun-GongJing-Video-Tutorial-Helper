@@ -1,6 +1,6 @@
 .study-workspace {
-  --study-control-hover: var(--bg-inverse);
-  --study-control-hover-text: var(--text-inverse);
+  --study-control-hover: #191919;
+  --study-control-hover-text: #fff;
   height: 100%;
   min-width: 0;
   background: var(--bg-canvas);

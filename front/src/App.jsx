@@ -12,7 +12,6 @@ import HomeTicker from './components/HomeTicker'
 import Wordmark from './components/Wordmark'
 import SnakeMark from './components/SnakeMark'
 import useMobileViewport from './lib/useMobileViewport'
-import ClickSpark from './components/ClickSpark'
 import DockNav from './components/DockNav'
 import ImportPanel, { loadSampling } from './stages/ImportPanel'
 import { apiUrl, createLinkJob, deleteSource, downloadClip, fetchChapters, fetchCuts, fetchSource, getHealth, getLinkJob, getSession, signOut, linkFrameUrl, retryLinkJob, streamLinkJob, uploadImages, uploadVideo } from './api/client'
@@ -1730,8 +1729,6 @@ export default function App() {
         onMoveSession={handleMoveSession}
         onClose={() => setHistoryOpen(false)}
       />
-
-      <ClickSpark />
     </div>
     {studyMounted ? (
       <Suspense fallback={null}>
