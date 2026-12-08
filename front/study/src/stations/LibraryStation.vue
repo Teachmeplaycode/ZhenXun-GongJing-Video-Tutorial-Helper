@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import { ArrowDownWideNarrow, BookOpen, BrainCircuit, ChartNoAxesCombined, ListFilter, List, Network, Search, SquarePen, Swords, Trash2, Upload, X } from 'lucide-vue-next'
+import { ArrowDownWideNarrow, BookOpen, BrainCircuit, ChartNoAxesCombined, Download, FileJson, ListFilter, List, Network, Search, SquarePen, Swords, Trash2, Upload, X } from 'lucide-vue-next'
 import ImportNotices from '../components/ImportNotices.vue'
 import ImportOrganizationStatus from '../components/ImportOrganizationStatus.vue'
 import { isPracticeQuestion } from '../services/questions/questionTypes'
@@ -25,6 +25,8 @@ const action = ref<{ mode: EditAction; set: StudySet } | null>(null)
 const title = ref('')
 const saving = ref(false)
 const dialogError = ref('')
+const archiveInput = ref<HTMLInputElement | null>(null)
+const archiveNotice = ref('')
 let opener: HTMLElement | null = null
 
 const locked = computed(() => store.importing || store.submitting || opening.value || saving.value)
@@ -97,6 +99,40 @@ function openImport() {
   else store.goTo(0)
 }
 
+function triggerArchiveImport() {
+  if (locked.value) return
+  openError.value = ''
+  archiveNotice.value = ''
+  archiveInput.value?.click()
+}
+
+async function onArchiveFileChange(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file || locked.value) return
+  openError.value = ''
+  archiveNotice.value = ''
+  try {
+    const imported = await store.importBankArchiveFile(file)
+    archiveNotice.value = `已导入题库「${imported.title}」（${imported.questions.length} 题）`
+  } catch (error) {
+    openError.value = error instanceof Error ? error.message : '导入题库包失败，请重试'
+  }
+}
+
+async function exportBank(set: StudySet) {
+  if (locked.value) return
+  openError.value = ''
+  archiveNotice.value = ''
+  try {
+    const fileName = await store.exportStudySet(set.id)
+    archiveNotice.value = `已导出题库包：${fileName}`
+  } catch (error) {
+    openError.value = error instanceof Error ? error.message : '导出题库失败，请重试'
+  }
+}
+
 async function openEdit(mode: EditAction, set: StudySet, event: MouseEvent) {
   if (locked.value || dialog.value?.open) return
   opener = event.currentTarget as HTMLElement
@@ -148,11 +184,14 @@ async function submitEdit() {
         <p class="muted">{{ banks.length }} 个题库 · {{ totalQuestions }} 道题</p>
       </div>
       <div class="page-head__actions">
+        <input ref="archiveInput" type="file" accept=".json,application/json" hidden @change="onArchiveFileChange" />
+        <button class="btn-outline" type="button" :disabled="locked" @click="triggerArchiveImport"><FileJson :size="16" aria-hidden="true" /> 导入题库包</button>
         <button class="btn-dark" type="button" @click="openImport"><Upload :size="16" aria-hidden="true" /> {{ requestPractice ? '导入资料' : '导入文件' }}</button>
       </div>
     </header>
 
     <p v-if="openError" class="banner banner--error" role="alert">{{ openError }}</p>
+    <p v-else-if="archiveNotice" class="banner" role="status">{{ archiveNotice }}</p>
 
     <template v-if="banks.length">
       <div role="search" aria-label="题库筛选" class="library-filters">
@@ -202,6 +241,7 @@ async function submitEdit() {
             <button v-if="set.knowledge?.length" type="button" class="btn-ghost" :disabled="locked" title="背诵" @click="openBank(set, 'recite')"><BrainCircuit :size="16" aria-hidden="true" /><small aria-hidden="true">背诵</small><span>背诵</span></button>
             <button v-if="set.questions.length" type="button" class="btn-ghost" :disabled="locked || !enabled" title="练习" @click="openBank(set, 'practice')"><Swords :size="16" aria-hidden="true" /><small aria-hidden="true">练习</small><span>练习</span></button>
             <div class="library-bank__manage">
+              <button type="button" class="icon-btn icon-btn--flat" aria-label="导出题库" title="导出题库 (.frameseek.json)" :disabled="locked || (set.inspectedDocument && set.aiOrganization?.status !== 'complete')" @click="exportBank(set)"><Download :size="16" aria-hidden="true" /></button>
               <button type="button" class="icon-btn icon-btn--flat" aria-label="重命名" title="重命名" :disabled="locked" @click="openEdit('rename', set, $event)"><SquarePen :size="16" aria-hidden="true" /></button>
               <button type="button" class="icon-btn icon-btn--flat" aria-label="删除题库" title="删除题库" :disabled="locked" @click="openEdit('delete', set, $event)"><Trash2 :size="16" aria-hidden="true" /></button>
             </div>

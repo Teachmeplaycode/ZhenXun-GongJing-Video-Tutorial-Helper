@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import { ArrowLeft, ArrowRight, CheckCircle2, Loader2, Network, Save, SlidersHorizontal, Sparkles } from 'lucide-vue-next'
+import { ArrowLeft, ArrowRight, CheckCircle2, Download, Loader2, Network, Save, SlidersHorizontal, Sparkles } from 'lucide-vue-next'
 import ImportOrganizationStatus from '../components/ImportOrganizationStatus.vue'
 import OcrPageInspector from '../components/OcrPageInspector.vue'
 import QuestionEditor from '../components/QuestionEditor.vue'
@@ -30,6 +30,16 @@ const jumpInput = ref('')
 
 function checkFormulas() {
   formulaReport.value = validateQuestionBankFormulas(questions.value)
+}
+
+async function exportCurrentBank() {
+  aiActionNote.value = ''
+  try {
+    const fileName = await store.exportStudySet()
+    aiActionNote.value = `已导出题库包：${fileName}`
+  } catch (cause) {
+    aiActionNote.value = cause instanceof Error ? cause.message : '导出题库失败'
+  }
 }
 
 async function generateExplanation(question: ParsedQuestion) {
@@ -303,6 +313,9 @@ const missingTypeOptions = [{ value: 'short', label: '简答题' }, { value: 'bl
         </button>
         <button type="button" class="btn-outline" :disabled="!questions.length" title="用 KaTeX 批量校验全库公式语法" @click="checkFormulas">
           <CheckCircle2 :size="16" /> 校验公式
+        </button>
+        <button type="button" class="btn-outline" :disabled="!questions.length && !store.hasKnowledge" title="导出完整题库包 (.frameseek.json)" @click="exportCurrentBank">
+          <Download :size="16" /> 导出题库
         </button>
         <div class="menu-wrap">
           <button type="button" class="btn-outline" :aria-expanded="showSettings" @click="showSettings = !showSettings"><SlidersHorizontal :size="16" /> 批量</button>

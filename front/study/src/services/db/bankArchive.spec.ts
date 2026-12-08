@@ -1,0 +1,112 @@
+import { describe, expect, it } from 'vitest'
+import type { StudyAsset, StudySet } from '../../types'
+import { BANK_ARCHIVE_FORMAT, isBankArchiveFileName, parseStudyBankArchive, sanitizeExportFileName, serializeStudyBankArchive } from './bankArchive'
+
+describe('study bank JSON archive export & import', () => {
+  it('round-trips questions, GFM tables, knowledge points, and figure assets with fresh IDs', async () => {
+    const pngBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])
+    const originalAsset: StudyAsset = {
+      id: 'fig_orig_1',
+      studySetId: 'set_orig',
+      mimeType: 'image/png',
+      width: 320,
+      height: 180,
+      blob: new Blob([pngBytes], { type: 'image/png' }),
+      createdAt: 100,
+    }
+    const sourceDocAsset: StudyAsset = {
+      id: 'src_docx_1',
+      studySetId: 'set_orig',
+      mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      width: 0,
+      height: 0,
+      blob: new Blob(['docx-bytes']),
+      createdAt: 100,
+    }
+    const originalSet: StudySet = {
+      id: 'set_orig',
+      title: '计算机操作系统题库',
+      sourceFile: '计算机操作系统.docx',
+      sourceAssetId: 'src_docx_1',
+      origin: 'questions',
+      createdAt: 100,
+      updatedAt: 200,
+      knowledge: [{
+        id: 'k_deadlock',
+        title: '死锁预防与银行家算法',
+        chapter: '第三章',
+        summary: '四个必要条件与安全性检查',
+        keyPoints: ['互斥', '请求与保持'],
+        terms: ['银行家算法'],
+        importance: 3,
+        prerequisites: [],
+        related: [],
+      }],
+      questions: [{
+        id: 'q1',
+        type: 'short',
+        stem: '假定在单CPU条件下有下列要执行的作业：\n| 作业 | 运行时间 | 优先级 |\n| --- | --- | --- |\n| 1 | 10 | 2 |',
+        options: [],
+        answer: '平均周转时间 12.3',
+        explanation: '非抢占式优先级调度',
+        figureAssetIds: ['fig_orig_1'],
+        knowledgeIds: ['k_deadlock'],
+        raw: 'raw',
+        confidence: 1,
+        warnings: [],
+        enabled: true,
+      }],
+    }
+
+    const jsonText = await serializeStudyBankArchive(originalSet, [originalAsset, sourceDocAsset])
+    const rawParsed = JSON.parse(jsonText)
+    expect(rawParsed.format).toBe(BANK_ARCHIVE_FORMAT)
+    expect(rawParsed.assets).toHaveLength(1)
+    expect(rawParsed.studySet.sourceAssetId).toBeUndefined()
+
+    const firstImport = parseStudyBankArchive(jsonText, '计算机操作系统题库.frameseek.json')
+    const secondImport = parseStudyBankArchive(jsonText, '计算机操作系统题库.frameseek.json')
+
+    expect(firstImport.studySet.id).not.toBe(originalSet.id)
+    expect(firstImport.studySet.id).not.toBe(secondImport.studySet.id)
+    expect(firstImport.studySet.title).toBe('计算机操作系统题库')
+    expect(firstImport.studySet.knowledge).toHaveLength(1)
+    expect(firstImport.studySet.questions).toHaveLength(1)
+    expect(firstImport.studySet.questions[0].stem).toContain('| 作业 | 运行时间 | 优先级 |')
+
+    expect(firstImport.assets).toHaveLength(1)
+    const newAssetId = firstImport.assets[0].id
+    expect(newAssetId).not.toBe('fig_orig_1')
+    expect(newAssetId).not.toBe(secondImport.assets[0].id)
+    expect(firstImport.assets[0].studySetId).toBe(firstImport.studySet.id)
+    expect(firstImport.studySet.questions[0].figureAssetIds).toEqual([newAssetId])
+    expect(new Uint8Array(await firstImport.assets[0].blob.arrayBuffer())).toEqual(pngBytes)
+  })
+
+  it('rejects non-archive JSON, in-progress organization export, and non-image asset payloads', async () => {
+    expect(isBankArchiveFileName('os.frameseek.json')).toBe(true)
+    expect(sanitizeExportFileName('OS/期末:题库?')).toBe('OS_期末_题库_.frameseek.json')
+
+    expect(() => parseStudyBankArchive('{"hello":"world"}')).toThrow(/不是有效的帧寻题库包/)
+
+    await expect(serializeStudyBankArchive({
+      id: 's1',
+      title: '整理中',
+      sourceFile: 'a.pdf',
+      inspectedDocument: true,
+      aiOrganization: { status: 'processing', requestId: 'r1' },
+      questions: [],
+      createdAt: 1,
+      updatedAt: 1,
+    })).rejects.toThrow(/仍在整理中/)
+
+    const malicious = JSON.stringify({
+      format: BANK_ARCHIVE_FORMAT,
+      version: 1,
+      exportedAt: 1,
+      studySet: { title: 't', sourceFile: 't.json', questions: [{ id: 'q1', type: 'short', stem: '题', options: [], answer: '答' }] },
+      assets: [{ id: 'a1', mimeType: 'image/png', width: 1, height: 1, dataUrl: 'data:text/html;base64,PHNjcmlwdD4=' }],
+    })
+    expect(() => parseStudyBankArchive(malicious)).toThrow(/不支持的题库附件类型/)
+  })
+})

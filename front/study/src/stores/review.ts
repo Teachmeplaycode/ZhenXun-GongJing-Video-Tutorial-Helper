@@ -69,6 +69,7 @@ import { ratingsFromRound } from '../services/knowledge/roundMemory'
 import { applyResults, mistakeId } from '../services/mistakes/mistakeBook'
 import { computeMastery, graphMetrics as computeGraphMetrics, type GraphMetrics } from '../services/knowledge/mastery'
 import { clearQuizDraft, readQuizDraft, writeQuizDraft } from '../services/quiz/draft'
+import { downloadStudyBankArchive, isBankArchiveFileName, parseStudyBankArchive } from '../services/db/bankArchive'
 import { readLocal, removeLocal, writeLocal } from '../services/db/browserStorage'
 import {
   clampBox,
@@ -224,6 +225,40 @@ export const useReviewStore = defineStore('review', {
       this.openStation('library')
     },
 
+    async exportStudySet(setId?: string): Promise<string> {
+      const targetId = setId || this.currentSet?.id
+      const target = targetId
+        ? (this.currentSet?.id === targetId ? this.currentSet : this.recentSets.find((s) => s.id === targetId))
+        : null
+      if (!target) throw new Error('未找到可导出的题库')
+      const assets = await listStudyAssets(target.id)
+      return downloadStudyBankArchive(target, assets)
+    },
+
+    async persistBankArchive(file: File): Promise<StudySet> {
+      const text = await file.text()
+      const { studySet, assets } = parseStudyBankArchive(text, file.name)
+      await saveImportedStudySet(studySet, assets)
+      this.recentSets = [studySet, ...this.recentSets.filter((s) => s.id !== studySet.id)]
+      return studySet
+    },
+
+    async importBankArchiveFile(file: File): Promise<StudySet> {
+      if (this.importing || this.submitting) throw new Error('请等待当前任务完成后再导入题库')
+      if (file.size > 25 * 1024 * 1024) throw new Error('题库文件不能超过 25MB')
+      this.importing = true
+      this.error = ''
+      try {
+        const studySet = await this.persistBankArchive(file)
+        this.quizConfig.reviewMode = 'random'
+        await this.loadStudySet(studySet)
+        void this.loadSetSummaries()
+        return studySet
+      } finally {
+        this.importing = false
+      }
+    },
+
     async importFiles(files: File[]) {
       if (!files.length || this.importing || this.submitting) return
       const batchId = createId('import')
@@ -279,7 +314,9 @@ export const useReviewStore = defineStore('review', {
             const file = this.importBatchFiles[item.id]
             if (file.size > 25 * 1024 * 1024) throw new Error('文件不能超过 25MB')
             let set: StudySet
-            if (settings.mode === 'questions' && settings.useAi) {
+            if (isBankArchiveFileName(file.name)) {
+              set = await this.persistBankArchive(file)
+            } else if (settings.mode === 'questions' && settings.useAi) {
               set = await this.intakeQuestionBank(file, signal)
             } else if (settings.useAi) {
               if (!item.jobId) {
