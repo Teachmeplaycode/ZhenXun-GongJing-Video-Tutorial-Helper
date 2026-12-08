@@ -94,6 +94,7 @@ let ocrPollTimer: ReturnType<typeof setTimeout> | null = null
 let ocrPollGeneration = 0
 let fileImportController: AbortController | null = null
 const retryingOrganizations = new Set<string>()
+const pendingExplanations = new Map<string, Promise<string>>()
 
 export const useReviewStore = defineStore('review', {
   state: createReviewState,
@@ -1177,48 +1178,57 @@ export const useReviewStore = defineStore('review', {
       const existing = target.explanation?.trim() || quizQuestion?.explanation?.trim() || ''
       if (existing) return existing
       if (!canGenerateQuestionExplanation(target, studySet?.origin)) return ''
-      const response = await requestQuestionExplanations([target])
-      const explanation = response.explanations[target.id]?.trim() ?? ''
-      if (!explanation) return ''
-      if (bankQuestion && !bankQuestion.explanation?.trim()) {
-        bankQuestion.explanation = explanation
-        bankQuestion.explanationSource = 'ai'
-      }
-      if (quizQuestion && !quizQuestion.explanation?.trim()) {
-        quizQuestion.explanation = explanation
-        quizQuestion.explanationSource = 'ai'
-      }
-      if (this.instantChecks[questionId] && !this.instantChecks[questionId].question.explanation?.trim()) {
-        this.instantChecks[questionId] = {
-          ...this.instantChecks[questionId],
-          question: { ...this.instantChecks[questionId].question, explanation, explanationSource: 'ai' },
+      const key = `${studySet?.id ?? ''}::${questionId}`
+      const inFlight = pendingExplanations.get(key)
+      if (inFlight) return inFlight
+      const task = (async () => {
+        const response = await requestQuestionExplanations([target])
+        const explanation = response.explanations[target.id]?.trim() ?? ''
+        if (!explanation) return ''
+        if (bankQuestion && !bankQuestion.explanation?.trim()) {
+          bankQuestion.explanation = explanation
+          bankQuestion.explanationSource = 'ai'
         }
-      }
-      const resIdx = this.results.findIndex((item) => item.question.id === questionId)
-      if (resIdx >= 0 && !this.results[resIdx].question.explanation?.trim()) {
-        this.results[resIdx] = {
-          ...this.results[resIdx],
-          question: { ...this.results[resIdx].question, explanation, explanationSource: 'ai' },
+        if (quizQuestion && !quizQuestion.explanation?.trim()) {
+          quizQuestion.explanation = explanation
+          quizQuestion.explanationSource = 'ai'
         }
-        this.results = [...this.results]
-      }
-      if (studySet) {
-        await updateBankSupplement(studySet.id, (bank) => {
-          const item = bank.questions.find((q) => q.id === questionId)
-          if (item && !item.explanation?.trim()) {
-            item.explanation = explanation
-            item.explanationSource = 'ai'
+        if (this.instantChecks[questionId] && !this.instantChecks[questionId].question.explanation?.trim()) {
+          this.instantChecks[questionId] = {
+            ...this.instantChecks[questionId],
+            question: { ...this.instantChecks[questionId].question, explanation, explanationSource: 'ai' },
           }
-        }).catch(() => undefined)
-      }
-      return explanation
+        }
+        const resIdx = this.results.findIndex((item) => item.question.id === questionId)
+        if (resIdx >= 0 && !this.results[resIdx].question.explanation?.trim()) {
+          this.results[resIdx] = {
+            ...this.results[resIdx],
+            question: { ...this.results[resIdx].question, explanation, explanationSource: 'ai' },
+          }
+          this.results = [...this.results]
+        }
+        if (studySet) {
+          await updateBankSupplement(studySet.id, (bank) => {
+            const item = bank.questions.find((q) => q.id === questionId)
+            if (item && !item.explanation?.trim()) {
+              item.explanation = explanation
+              item.explanationSource = 'ai'
+            }
+          }).catch(() => undefined)
+        }
+        return explanation
+      })().finally(() => {
+        if (pendingExplanations.get(key) === task) pendingExplanations.delete(key)
+      })
+      pendingExplanations.set(key, task)
+      return task
     },
 
     async prefetchQuestionReview(questionId: string) {
       if (this.submitting || this.uiPrefs.gradingMode !== 'submit') return
       const questions = this.quizQuestions
       const question = questions.find((item) => item.id === questionId)
-      if (!question) return
+      if (!question || question.type === 'code') return
       this.syncLiveQuestion(question)
       const userAnswer = this.answers[questionId]
       if (userAnswer === undefined) return
@@ -1357,8 +1367,18 @@ export const useReviewStore = defineStore('review', {
         }
         this.results = [...this.results]
         if (this.latestAttempt && this.latestAttempt.id === currentAttemptId) {
+          const studySetId = this.latestAttempt.studySetId
           await reviseAttemptLanguageReviews({ ...this.latestAttempt, results: this.results })
-          this.latestAttempt = { ...this.latestAttempt, results: this.results }
+          const [attempts, stats, mistakes] = await Promise.all([
+            listAttempts(studySetId), listReviewStats(studySetId), listMistakes(studySetId),
+          ])
+          if (this.attemptId === currentAttemptId && this.currentSet?.id === studySetId) {
+            const saved = attempts.find((item) => item.id === currentAttemptId)
+            this.latestAttempt = saved ?? attempts[0] ?? { ...this.latestAttempt, results: this.results }
+            this.reviewStats = stats
+            this.mistakes = mistakes
+            if (saved) this.results = saved.results
+          }
         }
       } catch (error) {
         if (this.attemptId === currentAttemptId) {
@@ -1421,7 +1441,7 @@ export const useReviewStore = defineStore('review', {
           const prefetched = this.prefetchedReviews[grade.question.id]
           const cachedReview = (instant?.languageReview && answerSignature(instant.userAnswer) === sig ? instant.languageReview : undefined)
             ?? (prefetched && prefetched.signature === sig ? prefetched.review : undefined)
-          if (cachedReview && !grade.languageReview) {
+          if (cachedReview && !grade.languageReview && !grade.codeReview) {
             applyLanguageReview(grade, cachedReview, usesRuleBasedScore(grade))
           }
         }

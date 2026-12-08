@@ -169,9 +169,10 @@ function reveal() {
 }
 
 // ---------- Spiral Stage 1: Flashcard Recognition ----------
-function onSpiralForgot() {
+async function onSpiralForgot() {
   if (!point.value) return
   tally.value.again += 1
+  await store.rateRecall(point.value.id, 'again')
   spiralDeck.value = advanceSpiralDeck(spiralDeck.value, 'forgot')
   resetCard()
 }

@@ -1,7 +1,7 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { QUESTION_TYPES, type Attempt, type OcrPage, type StudySet } from '../types'
-import { listAttempts, recordReviewStats, retryOrganizingStudySet, reviseAttemptLanguageReviews, saveAttempt, saveImportedStudySet, saveStudySet } from '../services/db/indexedDb'
+import { listAttempts, listMistakes, listReviewStats, recordReviewStats, retryOrganizingStudySet, reviseAttemptLanguageReviews, saveAttempt, saveImportedStudySet, saveStudySet } from '../services/db/indexedDb'
 import { setBrowserOcrAdapter } from '../services/importers/browserOcr'
 import { useReviewStore } from './review'
 import { judgeRequest, requestCodeReview } from '../services/judge/codeReview'
@@ -892,6 +892,80 @@ describe('review store learning loop', () => {
     expect(store.mistakes[0]).toMatchObject({ reason: 'concept', note: '概念混了' })
     store.practiceMistakes(['q_wrong'])
     expect(store.quizQuestions.map((question) => question.id)).toEqual(['q_wrong'])
+  })
+
+  it('skips code questions during background prefetch and preserves codeReview on submit', async () => {
+    const store = useReviewStore()
+    const studySet = makeStudySet()
+    studySet.questions = [{
+      ...studySet.questions[0],
+      id: 'q_code',
+      type: 'code',
+      stem: '编写函数返回两数之和',
+      options: [],
+      answer: 'def add(a, b): return a + b',
+    }]
+    store.currentSet = studySet
+    store.startQuiz()
+    store.setAnswer('q_code', 'def add(a, b): return a + b')
+    store.prefetchQuestionReview('q_code')
+    await Promise.resolve()
+    expect(requestLanguageReview).not.toHaveBeenCalled()
+
+    await store.submitQuiz()
+    expect(requestCodeReview).toHaveBeenCalledTimes(1)
+    expect(store.results[0].codeReview).toBeTruthy()
+    expect(store.results[0].languageReview).toBeUndefined()
+  })
+
+  it('deduplicates concurrent explanation requests and syncs stats/mistakes after manual review', async () => {
+    const store = useReviewStore()
+    const studySet = makeStudySet()
+    studySet.questions = [{
+      ...studySet.questions[0],
+      id: 'q_exp',
+      type: 'choice',
+      stem: '死锁的四个必要条件是什么？',
+      options: [
+        { label: 'A', text: '互斥、占有并等待、不可剥夺、循环等待' },
+        { label: 'B', text: '仅需互斥与抢占' },
+      ],
+      answer: 'A',
+      explanation: '',
+    }]
+    store.currentSet = studySet
+    store.startQuiz()
+    store.setAnswer('q_exp', 'A')
+
+    let resolveBatch: ((v: Response) => void) | undefined
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(() => new Promise<Response>((resolve) => {
+      resolveBatch = resolve
+    }))
+    try {
+      const p1 = store.ensureQuestionExplanation('q_exp')
+      const p2 = store.ensureQuestionExplanation('q_exp')
+      expect(fetchSpy).toHaveBeenCalledTimes(1)
+      resolveBatch!(new Response(JSON.stringify({
+        explanations: { q_exp: '四个必要条件缺一不可。' },
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+      const [e1, e2] = await Promise.all([p1, p2])
+      expect(e1).toBe('四个必要条件缺一不可。')
+      expect(e2).toBe('四个必要条件缺一不可。')
+    } finally {
+      fetchSpy.mockRestore()
+    }
+
+    // Requesting on-demand AI review refreshes reviewStats & mistakes alongside attempts
+    await store.submitQuiz()
+    vi.mocked(requestLanguageReview).mockResolvedValueOnce({
+      score: 100, summary: '正确', referenceAnswer: 'A', issues: [], model: 'm',
+    })
+    const callsStatsBefore = vi.mocked(listReviewStats).mock.calls.length
+    const callsMistakesBefore = vi.mocked(listMistakes).mock.calls.length
+    await store.requestReviewForResult('q_exp')
+    expect(reviseAttemptLanguageReviews).toHaveBeenCalled()
+    expect(vi.mocked(listReviewStats).mock.calls.length).toBeGreaterThan(callsStatsBefore)
+    expect(vi.mocked(listMistakes).mock.calls.length).toBeGreaterThan(callsMistakesBefore)
   })
 })
 

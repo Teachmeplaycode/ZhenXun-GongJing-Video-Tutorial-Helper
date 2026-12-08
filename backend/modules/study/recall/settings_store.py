@@ -30,20 +30,34 @@ def _frameseek_fallback() -> dict:
     """Inherit cloud/Ollama credentials from FrameSeek's main settings when Recall has no explicit key."""
     try:
         from ... import settings as frameseek_settings
+        from ...llm.routing import local_ollama_config
         from ...llm_protocol import PRESETS, preset_name
     except ImportError:
         return {}
     env = frameseek_settings.settings()
     out: dict = {}
+    is_ollama_primary = env.get("LLM_PROVIDER", "").strip().lower() == "ollama"
+    has_local_routing = bool(env.get("LOCAL_LLM_URL", "").strip() or env.get("LOCAL_LLM_MODEL", "").strip())
+    if is_ollama_primary or has_local_routing:
+        ollama_cfg = local_ollama_config(env)
+        if ollama_cfg.base_url and URL_PATTERN.match(ollama_cfg.base_url):
+            base_host = ollama_cfg.base_url.rstrip("/")
+            for suffix in ("/v1/chat/completions", "/chat/completions", "/v1"):
+                if base_host.endswith(suffix):
+                    base_host = base_host.removesuffix(suffix).rstrip("/")
+                    break
+            out["ollamaUrl"] = base_host
+        if ollama_cfg.model and MODEL_PATTERN.match(ollama_cfg.model):
+            out["ollamaModel"] = ollama_cfg.model
     ollama_url = env.get("OLLAMA_HOST_URL", "").strip().rstrip("/")
-    if ollama_url and URL_PATTERN.match(ollama_url):
+    if ollama_url and URL_PATTERN.match(ollama_url) and "ollamaUrl" not in out:
         out["ollamaUrl"] = ollama_url
     ollama_model = env.get("OLLAMA_MODEL", "").strip()
-    if ollama_model and MODEL_PATTERN.match(ollama_model):
+    if ollama_model and MODEL_PATTERN.match(ollama_model) and "ollamaModel" not in out:
         out["ollamaModel"] = ollama_model
     api_key = env.get("LLM_API_KEY", "").strip() or env.get("DEEPSEEK_API_KEY", "").strip()
     if not api_key:
-        if env.get("LLM_PROVIDER", "").strip().lower() == "ollama":
+        if is_ollama_primary:
             out["generator"] = "ollama"
         return out
     preset = preset_name(env)

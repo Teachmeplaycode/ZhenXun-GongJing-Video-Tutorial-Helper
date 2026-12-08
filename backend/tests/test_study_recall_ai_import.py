@@ -669,3 +669,41 @@ def test_docx_tables_and_flattened_table_and_pseudocode_code_blocks():
     }, 1, generated=False, allow_figures=False)
     assert pv_row["stem"].startswith("用PV操作解决读者写者问题的正确程序如下：\n```text\nbegin S, Sr: Semaphore;")
     assert pv_row["stem"].endswith("end;\n```")
+
+
+def test_docx_nested_table_and_sdt_inside_cell_are_preserved():
+    from modules.study.recall.docx_import import extract_docx_figures, extract_docx_text
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as archive:
+        archive.writestr("word/document.xml", (
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>'
+            '<w:tbl>'
+            '<w:tr>'
+            '<w:tc><w:p><w:r><w:t>题目</w:t></w:r></w:p></w:tc>'
+            '<w:tc><w:p><w:r><w:t>嵌套信息</w:t></w:r></w:p></w:tc>'
+            '</w:tr>'
+            '<w:tr>'
+            '<w:tc><w:sdt><w:sdtContent><w:p><w:r><w:t>进程调度</w:t></w:r></w:p></w:sdtContent></w:sdt></w:tc>'
+            '<w:tc>'
+            '<w:p><w:r><w:t>外层说明</w:t></w:r></w:p>'
+            '<w:tbl><w:tr>'
+            '<w:tc><w:p><w:r><w:t>子键</w:t></w:r></w:p></w:tc>'
+            '<w:tc><w:p><w:r><w:t>子值</w:t></w:r></w:p></w:tc>'
+            '</w:tr></w:tbl>'
+            '</w:tc>'
+            '</w:tr>'
+            '</w:tbl>'
+            '</w:body></w:document>'
+        ))
+
+    extracted = extract_docx_text(buf.getvalue())
+    assert "| 题目 | 嵌套信息 |" in extracted
+    assert "进程调度" in extracted
+    assert "外层说明" in extracted
+    assert "子键" in extracted and "子值" in extracted
+
+    fig_extracted = extract_docx_figures(buf.getvalue()).text
+    assert "| 题目 | 嵌套信息 |" in fig_extracted
+    assert "进程调度" in fig_extracted
+    assert "子键" in fig_extracted and "子值" in fig_extracted

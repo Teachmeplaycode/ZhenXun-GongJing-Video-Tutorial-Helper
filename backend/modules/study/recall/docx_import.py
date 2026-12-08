@@ -180,13 +180,32 @@ def _table_rows_to_markdown(rows: list[list[str]]) -> list[str]:
     return [header, separator, *body_lines]
 
 
-def _extract_table_lines(table) -> list[str]:
+def _extract_cell_text(tc, render_paragraph) -> str:
+    parts: list[str] = []
+    for child in tc:
+        if child.tag == f"{{{WORD_NS}}}p":
+            text = render_paragraph(child).strip()
+            if text:
+                parts.append(text)
+        elif child.tag == f"{{{WORD_NS}}}tbl":
+            for nested_tr in child.findall(f"{{{WORD_NS}}}tr"):
+                nested_cells = [_extract_cell_text(nested_tc, render_paragraph) for nested_tc in nested_tr.findall(f"{{{WORD_NS}}}tc")]
+                nested_row = " / ".join(c for c in nested_cells if c)
+                if nested_row:
+                    parts.append(nested_row)
+        elif child.tag == f"{{{WORD_NS}}}sdt":
+            sdt_content = child.find(f"{{{WORD_NS}}}sdtContent")
+            if sdt_content is not None:
+                nested = _extract_cell_text(sdt_content, render_paragraph)
+                if nested:
+                    parts.append(nested)
+    return " ".join(parts)
+
+
+def _extract_table_lines(table, render_paragraph=_paragraph_text) -> list[str]:
     rows: list[list[str]] = []
     for tr in table.findall(f"{{{WORD_NS}}}tr"):
-        cells: list[str] = []
-        for tc in tr.findall(f"{{{WORD_NS}}}tc"):
-            cell_parts = [_paragraph_text(p).strip() for p in tc.findall(f"{{{WORD_NS}}}p")]
-            cells.append(" ".join(part for part in cell_parts if part))
+        cells = [_extract_cell_text(tc, render_paragraph) for tc in tr.findall(f"{{{WORD_NS}}}tc")]
         if any(cell.strip() for cell in cells):
             rows.append(cells)
     return _table_rows_to_markdown(rows)
@@ -315,15 +334,7 @@ def extract_docx_figures(content):
                             in_solution = False
                     lines.append(render_paragraph_with_figures(elem))
                 else:
-                    rows: list[list[str]] = []
-                    for tr in elem.findall(f"{{{WORD_NS}}}tr"):
-                        cells: list[str] = []
-                        for tc in tr.findall(f"{{{WORD_NS}}}tc"):
-                            cell_parts = [render_paragraph_with_figures(p).strip() for p in tc.findall(f"{{{WORD_NS}}}p")]
-                            cells.append(" ".join(part for part in cell_parts if part))
-                        if any(cell.strip() for cell in cells):
-                            rows.append(cells)
-                    lines.extend(_table_rows_to_markdown(rows))
+                    lines.extend(_extract_table_lines(elem, render_paragraph_with_figures))
     except (zipfile.BadZipFile, KeyError, ElementTree.ParseError) as error:
         raise ValueError("无法读取 Word 文件，请确认文件为有效的 docx") from error
     assets = [asset for asset in assets_by_path.values() if asset]
