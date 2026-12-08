@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { Crosshair, Minus, Plus } from 'lucide-vue-next'
 import type { KnowledgeMastery, KnowledgePoint, MasteryLevel } from '../types'
-import { ForceSimulation, type SimLink } from '../services/knowledge/forceLayout'
+import { ForceSimulation, labelWidthFor, type SimLink } from '../services/knowledge/forceLayout'
 import { MASTERY_LABELS } from '../services/knowledge/mastery'
 
 const props = defineProps<{
@@ -40,7 +40,7 @@ function buildSimulation() {
     for (const id of point.related) links.push({ source: point.id, target: id, strength: 0.45 })
   }
   const next = new ForceSimulation(
-    props.points.map((point) => ({ id: point.id, radius: radiusFor(point), group: point.chapter || '未分章' })),
+    props.points.map((point) => ({ id: point.id, radius: radiusFor(point), group: point.chapter || '未分章', labelWidth: labelWidthFor(point.title) })),
     links,
     previous,
   )

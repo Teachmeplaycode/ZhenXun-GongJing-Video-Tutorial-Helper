@@ -729,3 +729,36 @@ def test_flat_table_header_detection_stops_before_process_identifiers():
     assert "| P1 | 0 | 5 |" in row["stem"]
     assert "| P2 | 1 | 3 |" in row["stem"]
     assert "| P3 | 2 | 4 |" in row["stem"]
+
+
+@pytest.mark.parametrize("generated", [True, False])
+def test_a_blank_answered_only_in_blank_answers_keeps_that_answer(generated):
+    # A generated CET-4 question came back with the word in blankAnswers and "answer" empty: it was
+    # stored as having no answer ("提交后需自评") although the key was right there.
+    row = {
+        "type": "blank",
+        "stem": "We should welcome AI's benefits while staying aware of its ______ problems.",
+        "sourceLabel": "人工智能的恰当使用",
+        "options": [],
+        "answer": "",
+        "blankAnswers": [["potential"]],
+        "answerSource": "ai",
+        "explanation": "空处应填 potential。",
+    }
+    [question] = normalize_batch(serialize([row]), generated=generated)["questions"]
+
+    assert question["answer"] == "potential"
+    assert question["blankAnswers"] == [["potential"]]
+    assert question["answerSource"] == "ai"
+    assert not any("标准答案" in warning for warning in question["warnings"])
+
+
+def test_a_multi_blank_answer_lists_each_blank_and_its_synonyms():
+    row = {
+        "type": "blank", "stem": "The ______ industry grew ______.", "options": [], "answer": "",
+        "blankAnswers": [["short video", "short-video"], ["rapidly"]], "answerSource": "ai", "explanation": "",
+    }
+    [question] = normalize_batch(serialize([row]), generated=True)["questions"]
+
+    assert question["answer"] == "short video / short-video；rapidly"
+    assert question["answerSource"] == "ai"

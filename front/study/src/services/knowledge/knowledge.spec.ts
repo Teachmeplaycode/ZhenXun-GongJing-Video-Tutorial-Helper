@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { KnowledgePoint, ParsedQuestion, QuestionReviewStat } from '../../types'
-import { ForceSimulation } from './forceLayout'
+import { ForceSimulation, LABEL_CENTER, LABEL_HEIGHT, labelWidthFor } from './forceLayout'
 import { computeMastery, graphMetrics, recitationQueue } from './mastery'
 import { previewIntervals, retrievability, scheduleRecall } from './recall'
 import {
@@ -111,6 +111,30 @@ describe('force layout', () => {
     expect(first.node('a')?.x).toBeCloseTo(second.node('a')!.x)
     const [a, b] = [first.node('a')!, first.node('b')!]
     expect(Math.hypot(a.x - b.x, a.y - b.y)).toBeGreaterThan(40)
+  })
+
+  it('moves nodes apart until their wide labels and circles no longer overlap', () => {
+    // Two titles side by side: the circles are clear of each other, the labels under them are not.
+    const nodes = ['a', 'b', 'c'].map((id) => ({ id, radius: 10, group: 'g', labelWidth: labelWidthFor('短视频是双刃剑的利与弊') }))
+    const start = new Map([['a', { x: 0, y: 0 }], ['b', { x: 120, y: 4 }], ['c', { x: 60, y: 30 }]])
+    const sim = new ForceSimulation(nodes, [], start)
+    sim.run(400)
+    const boxes = sim.nodes.flatMap((node) => [
+      { id: node.id, x: node.x, y: node.y + node.radius + LABEL_CENTER, w: node.labelWidth ?? 0, h: LABEL_HEIGHT },
+      { id: node.id, x: node.x, y: node.y, w: node.radius * 2, h: node.radius * 2 },
+    ])
+    for (const one of boxes) {
+      for (const two of boxes) {
+        if (one.id >= two.id) continue
+        const apart = Math.abs(one.x - two.x) >= (one.w + two.w) / 2 || Math.abs(one.y - two.y) >= (one.h + two.h) / 2
+        expect(apart, `${one.id} and ${two.id} overlap`).toBe(true)
+      }
+    }
+  })
+
+  it('measures a label by its characters: CJK at the font size, Latin narrower', () => {
+    expect(labelWidthFor('人工智能')).toBeGreaterThan(labelWidthFor('AI use'))
+    expect(labelWidthFor('人工智能')).toBeGreaterThanOrEqual(4 * 13)
   })
 })
 

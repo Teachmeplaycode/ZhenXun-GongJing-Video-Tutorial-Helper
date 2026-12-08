@@ -246,8 +246,18 @@ watch(selectedQuestionId, async (id) => {
   await nextTick()
   const track = jumpTrackRef.value
   const activeBtn = track?.querySelector<HTMLElement>(`[data-jump-id="${CSS.escape(id)}"]`)
-  activeBtn?.scrollIntoView({ behavior: 'smooth', inline: 'nearest', block: 'nearest' })
+  if (track && activeBtn) centerInTrack(track, activeBtn)
 })
+
+/** Bring the active number into the jump bar by scrolling the bar itself. scrollIntoView would also
+ *  scroll the page, and in Chromium that cancels the smooth scroll to the chosen question: the bar
+ *  showed "125 / 351" while the list stayed on question 01. */
+function centerInTrack(track: HTMLElement, button: HTMLElement) {
+  const trackBox = track.getBoundingClientRect()
+  const buttonBox = button.getBoundingClientRect()
+  const left = track.scrollLeft + (buttonBox.left - trackBox.left) - (trackBox.width - buttonBox.width) / 2
+  track.scrollTo({ left: Math.max(0, left), behavior: 'smooth' })
+}
 
 function selectPage(pageNumber: number) {
   selectedPageNumber.value = pageNumber

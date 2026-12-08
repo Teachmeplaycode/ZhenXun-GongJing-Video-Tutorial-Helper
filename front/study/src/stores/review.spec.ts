@@ -530,6 +530,22 @@ describe('review store knowledge workflow', () => {
     expect(store.results[0].status).toBe('correct')
   })
 
+  it('shows the hint discount on a question checked on its own, and applies it once at submit', async () => {
+    const store = useReviewStore()
+    store.currentSet = makeStudySet()
+    store.quizConfig.count = 1
+    store.setUiPrefs({ gradingMode: 'instant' })
+    store.startQuiz()
+    store.recordHint('q_1')
+    store.setAnswer('q_1', 'A')
+    await store.checkQuestionNow('q_1')
+    expect(store.instantChecks.q_1?.status).toBe('correct')
+    expect(store.instantChecks.q_1?.score).toBeCloseTo(0.85)
+    expect(store.instantChecks.q_1?.hintsUsed).toBe(1)
+    await store.submitQuiz()
+    expect(store.results[0].score).toBeCloseTo(0.85)
+  })
+
   it('practices only questions linked to the chosen knowledge point', () => {
     const store = useReviewStore()
     const studySet = makeStudySet()

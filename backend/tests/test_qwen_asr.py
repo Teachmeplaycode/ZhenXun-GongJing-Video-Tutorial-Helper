@@ -181,6 +181,8 @@ def test_invalid_sentence_bounds_recover_from_complete_word_alignment():
 def test_a_bad_timestamp_chunk_keeps_verified_neighbors_and_reports_the_gap(tmp_path, monkeypatch):
     wav = write_wav(tmp_path / "long.wav", 3)
     monkeypatch.setattr(cloud, "CHUNK_SECONDS", 1)
+    # The fixture answers requests in the order they arrive: one chunk at a time keeps that order fixed.
+    monkeypatch.setattr(cloud, "CONCURRENT_CHUNKS", 1)
     timings = {}
     responses = iter([
         stream(output(sentence(1, 100.0, 600.0, "第一步。"))),
@@ -274,6 +276,8 @@ def test_cloud_errors_are_recoverable_and_sanitized(tmp_path, response, message)
 def test_explicit_cloud_no_speech_preserves_other_audio_chunks(tmp_path, monkeypatch):
     wav = write_wav(tmp_path / "music-then-speech.wav", 2)
     monkeypatch.setattr(cloud, "CHUNK_SECONDS", 1)
+    # The fixture answers requests in the order they arrive: one chunk at a time keeps that order fixed.
+    monkeypatch.setattr(cloud, "CONCURRENT_CHUNKS", 1)
     error = {"code": "CLIENT_ERROR", "message": "ASR_RESPONSE_HAVE_NO_WORDS"}
     no_speech = httpx.Response(400, headers={"Content-Type": "text/event-stream"},
                                text=f"data:{json.dumps(error)}\n\n")
