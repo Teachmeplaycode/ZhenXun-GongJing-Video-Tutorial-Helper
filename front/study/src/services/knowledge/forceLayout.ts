@@ -8,6 +8,8 @@ export type SimNode = {
   vy: number
   radius: number
   group: string
+  /** Width of the title drawn centred under the node (px); 0 when unknown. */
+  labelWidth?: number
   pinned?: boolean
 }
 
@@ -21,6 +23,23 @@ export function hashUnit(text: string, salt = 0): number {
   }
   return ((hash >>> 0) % 10_000) / 10_000
 }
+
+// The title is drawn under its node (KnowledgeGraph.vue: text at y = radius + 17, 13px): its box is
+// centred this far below the node's centre and this tall.
+export const LABEL_CENTER = 12
+export const LABEL_HEIGHT = 18
+const LABEL_GAP = 6
+
+/** Width of a 13px title: CJK and full-width characters take the font size, others a bit over half. */
+export function labelWidthFor(title: string, fontSize = 13): number {
+  let width = 0
+  for (const char of title) width += /[\u2e80-\uffff]/.test(char) ? fontSize : fontSize * 0.58
+  return Math.ceil(width + 6)
+}
+
+type Box = { x: number; y: number; w: number; h: number }
+const labelBox = (node: SimNode): Box => ({ x: node.x, y: node.y + node.radius + LABEL_CENTER, w: node.labelWidth ?? 0, h: LABEL_HEIGHT })
+const circleBox = (node: SimNode): Box => ({ x: node.x, y: node.y, w: node.radius * 2, h: node.radius * 2 })
 
 export class ForceSimulation {
   nodes: SimNode[]
@@ -71,6 +90,7 @@ export class ForceSimulation {
         a.vy -= fy
         b.vx += fx
         b.vy += fy
+        this.separateLabels(a, b)
       }
     }
     for (const link of this.links) {
@@ -110,6 +130,30 @@ export class ForceSimulation {
       node.y += node.vy
     }
     this.alpha = Math.max(0, this.alpha * 0.985 - 0.0005)
+  }
+
+  /** Circles keep clear of each other above, but titles are wide: where a title overlaps the other
+   *  node's title or circle, push the two apart the shorter way out (sideways or up/down). */
+  private separateLabels(a: SimNode, b: SimNode) {
+    if (!a.labelWidth && !b.labelWidth) return
+    const strength = 0.22 * Math.max(this.alpha, 0.25)
+    for (const [one, two] of [[labelBox(a), labelBox(b)], [labelBox(a), circleBox(b)], [circleBox(a), labelBox(b)]] as [Box, Box][]) {
+      if (!one.w || !two.w) continue
+      const dx = two.x - one.x
+      const dy = two.y - one.y
+      const overlapX = (one.w + two.w) / 2 + LABEL_GAP - Math.abs(dx)
+      const overlapY = (one.h + two.h) / 2 + LABEL_GAP - Math.abs(dy)
+      if (overlapX <= 0 || overlapY <= 0) continue
+      if (overlapX < overlapY) {
+        const sign = dx === 0 ? (hashUnit(a.id + b.id) < 0.5 ? -1 : 1) : Math.sign(dx)
+        a.vx -= sign * overlapX * strength
+        b.vx += sign * overlapX * strength
+      } else {
+        const sign = dy === 0 ? (hashUnit(b.id + a.id) < 0.5 ? -1 : 1) : Math.sign(dy)
+        a.vy -= sign * overlapY * strength
+        b.vy += sign * overlapY * strength
+      }
+    }
   }
 
   run(iterations: number) {
