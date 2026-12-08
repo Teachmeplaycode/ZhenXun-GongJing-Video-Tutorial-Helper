@@ -1,6 +1,6 @@
 # linyi.work/ZhenXun
 
-帧寻的网页版，跑在腾讯云轻量服务器（新加坡，`ubuntu@43.160.195.13`）上。
+帧寻的网页版，跑在腾讯云轻量服务器（新加坡）上。服务器地址不写死在代码里：仓库变量 `DEPLOY_HOST`（Settings → Variables，例如 `ubuntu@your-server`）给出，本文用 `$DEPLOY_HOST` 指代。
 
 - **网关**：服务器上 `zhenyan-evidence-gateway`（Caddy）占着 80/443，也服务 mantramcp.cloud 和 aixit.club。`linyi.work` 一个项目一个路径，帧寻是 `/ZhenXun/`，以后的项目照 `linyi.work.caddy` 再加一段 `handle_path /新项目/*`。第一次加路由用 `add-route.sh`（备份、追加、校验、重载，失败自动恢复）。
 - **容器**：`zhenxun`，代码在 `~/projects/zhenxun`，数据在 Docker 卷 `zhenxun_zhenxun-data`。`PUBLIC_DEMO=1`：访客隔离、不开放平台账号、只能导入 B 站和上传。
@@ -10,7 +10,7 @@
 
 ## 自动部署
 
-main 每次更新、后端和前端测试都通过后，CI 的 Deploy 任务把 `git archive --add-virtual-file=REVISION:<提交> HEAD backend front deploy` 通过 SSH 发给服务器。那把密钥在服务器上被限定只能运行 `receive.sh`：
+main 每次更新、后端和前端测试都通过后，CI 的 Deploy 任务把 `git archive --add-virtual-file=REVISION:<提交> HEAD backend front deploy` 通过 SSH 发给服务器。服务器地址取仓库变量 `DEPLOY_HOST`；本机的一次性设置脚本同样从环境变量 `DEPLOY_HOST` 读取（`DEPLOY_HOST=ubuntu@… bash deploy/linyi/setup-auto-deploy.sh`）。那把密钥在服务器上被限定只能运行 `receive.sh`：
 
 1. 在旧容器继续服务的同时构建 `zhenxun:<提交>`；构建失败什么都不切换。
 2. 等进行中的导入和回答结束（容器内 `GET /api/internal/busy`），最多 10 分钟（`ZHENXUN_DRAIN_WAIT`），超时照常切换并在输出里说明。
@@ -21,8 +21,8 @@ main 每次更新、后端和前端测试都通过后，CI 的 Deploy 任务把 
 密钥能运行的是服务器上的一份固定副本 `~/.local/bin/zhenxun-receive`，不是随代码送来的 `receive.sh`（否则这把密钥就能在宿主机上以 sudo 运行任意脚本）。改了 `receive.sh` 之后，由有服务器权限的人更新副本：
 
 ```bash
-scp deploy/linyi/receive.sh ubuntu@43.160.195.13:/tmp/zhenxun-receive \
-  && ssh ubuntu@43.160.195.13 'install -m 755 /tmp/zhenxun-receive ~/.local/bin/zhenxun-receive && rm /tmp/zhenxun-receive'
+scp deploy/linyi/receive.sh "$DEPLOY_HOST":/tmp/zhenxun-receive \
+  && ssh "$DEPLOY_HOST" 'install -m 755 /tmp/zhenxun-receive ~/.local/bin/zhenxun-receive && rm /tmp/zhenxun-receive'
 ```
 
 每次部署记在服务器 `~/.zhenxun-deploys.log`（最近 50 次）。按提交号打标签的镜像保留最近 5 个（`ZHENXUN_KEEP_IMAGES`），手工打的标签不动。线上是哪个提交：`curl -s https://linyi.work/ZhenXun/api/health` 的 `version`。

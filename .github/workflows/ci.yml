@@ -302,7 +302,9 @@ jobs:
         env:
           KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
-          DEPLOY_TARGET: ${{ vars.DEPLOY_SSH_TARGET || 'ubuntu@43.160.195.13' }}
+          # The address comes from a repository variable, not the code: DEPLOY_SSH_TARGET (existing
+          # name) or DEPLOY_HOST. Without either, the step stops instead of guessing a server.
+          DEPLOY_TARGET: ${{ vars.DEPLOY_SSH_TARGET || vars.DEPLOY_HOST }}
         run: |
           if [ -z "$KEY" ]; then
             echo "No DEPLOY_SSH_KEY yet (deploy/linyi/setup-auto-deploy.sh): skipped"
@@ -311,6 +313,10 @@ jobs:
           fi
           if [ -z "$KNOWN_HOSTS" ]; then
             echo "DEPLOY_KNOWN_HOSTS secret is required when DEPLOY_SSH_KEY is set" >&2
+            exit 1
+          fi
+          if [ -z "$DEPLOY_TARGET" ]; then
+            echo "Set the repository variable DEPLOY_SSH_TARGET (or DEPLOY_HOST), e.g. ubuntu@your-server" >&2
             exit 1
           fi
           install -m 700 -d ~/.ssh
