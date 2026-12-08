@@ -1,13 +1,45 @@
-import { QUESTION_TYPES, type ImportMode, type KnowledgePoint, type ParsedQuestion, type QuestionOption, type QuestionType, type StudyAsset, type StudySet } from '../../types'
+import {
+  QUESTION_TYPES,
+  type AnswerLanguage,
+  type CodeTest,
+  type ImportMode,
+  type KnowledgePoint,
+  type OcrEngineKind,
+  type OcrReviewState,
+  type ParsedQuestion,
+  type ProgrammingQuestion,
+  type QuestionOriginKind,
+  type QuestionOption,
+  type QuestionReference,
+  type QuestionType,
+  type QuestionVerification,
+  type QuestionVerificationStatus,
+  type QuestionVisual,
+  type StudyAsset,
+  type StudySet,
+  type WebCheck,
+  type WebSource,
+} from '../../types'
 import { normalizeRichQuestionText } from '../questions/richTextBlocks'
-import { restoreQuestionType } from '../questions/questionTypes'
+import { repairQuestionStructure, restoreQuestionType } from '../questions/questionTypes'
 import { createId } from '../../stores/reviewHelpers'
 
 export const BANK_ARCHIVE_FORMAT = 'frameseek-study-bank'
 export const BANK_ARCHIVE_VERSION = 1
-const MAX_ARCHIVE_TEXT_LENGTH = 25 * 1024 * 1024
+export const MAX_BANK_ARCHIVE_BYTES = 50 * 1024 * 1024
 const VALID_TYPES = new Set<string>(QUESTION_TYPES)
 const VALID_ORIGINS = new Set<string>(['questions', 'material', 'knowledge'])
+const VALID_WEB_VERDICTS = new Set<string>(['consistent', 'partial', 'conflict', 'unknown'])
+const VALID_ORIGIN_KINDS = new Set<string>(['authoritative', 'source_variant', 'ai_generated'])
+const VALID_ANSWER_SOURCES = new Set<string>(['source', 'ai', 'missing'])
+const VALID_OCR_STATES = new Set<string>(['confirmed', 'needs_review', 'ignored'])
+const VALID_OCR_ENGINES = new Set<string>(['pdf_text', 'pdf_text_low_quality', 'rapidocr', 'paddle', 'browser_onnx', 'manual', 'pending', 'failed'])
+const VALID_VISUAL_SOURCES = new Set<string>(['ocr', 'synthetic_text', 'manual'])
+const VALID_VERIFICATION_STATUS = new Set<string>(['verified', 'auto_fixed', 'needs_review'])
+
+function utf8ByteLength(text: string): number {
+  return new TextEncoder().encode(text).byteLength
+}
 
 export type SerializedBankAsset = {
   id: string
@@ -109,7 +141,11 @@ export async function serializeStudyBankArchive(set: StudySet, allAssets: StudyA
     studySet: clone as StudyBankArchive['studySet'],
     assets: serializedAssets,
   }
-  return JSON.stringify(archive, null, 2)
+  const jsonText = JSON.stringify(archive, null, 2)
+  if (utf8ByteLength(jsonText) > MAX_BANK_ARCHIVE_BYTES) {
+    throw new Error('导出的题库包体积超出 50MB 限制，请拆分题库后再导出')
+  }
+  return jsonText
 }
 
 export async function downloadStudyBankArchive(set: StudySet, allAssets: StudyAsset[] = []): Promise<string> {
@@ -142,6 +178,37 @@ function sanitizeOptions(raw: unknown): QuestionOption[] {
   return out
 }
 
+function sanitizeWebCheck(raw: unknown): WebCheck | undefined {
+  if (!raw || typeof raw !== 'object') return undefined
+  const rec = raw as Record<string, unknown>
+  if (typeof rec.verdict !== 'string' || !VALID_WEB_VERDICTS.has(rec.verdict)) return undefined
+  const sources: WebSource[] = []
+  if (Array.isArray(rec.sources)) {
+    for (const s of rec.sources) {
+      if (!s || typeof s !== 'object') continue
+      const sr = s as Record<string, unknown>
+      if (typeof sr.index !== 'number' || !Number.isFinite(sr.index)) continue
+      if (typeof sr.title !== 'string' || typeof sr.url !== 'string') continue
+      sources.push({
+        index: sr.index,
+        title: sr.title,
+        url: sr.url,
+        site: typeof sr.site === 'string' ? sr.site : '',
+        date: typeof sr.date === 'string' ? sr.date : null,
+      })
+    }
+  }
+  return {
+    verdict: rec.verdict as WebCheck['verdict'],
+    note: typeof rec.note === 'string' ? rec.note : '',
+    corrections: Array.isArray(rec.corrections) ? rec.corrections.filter((v): v is string => typeof v === 'string') : [],
+    citations: Array.isArray(rec.citations) ? rec.citations.filter((v): v is number => typeof v === 'number' && Number.isFinite(v)) : [],
+    sources,
+    query: typeof rec.query === 'string' ? rec.query : '',
+    checkedAt: typeof rec.checkedAt === 'number' && Number.isFinite(rec.checkedAt) ? rec.checkedAt : Date.now(),
+  }
+}
+
 function sanitizeKnowledge(raw: unknown): KnowledgePoint[] | undefined {
   if (!Array.isArray(raw) || !raw.length) return undefined
   const out: KnowledgePoint[] = []
@@ -154,6 +221,7 @@ function sanitizeKnowledge(raw: unknown): KnowledgePoint[] | undefined {
     if (!title || seen.has(id)) continue
     seen.add(id)
     const imp = rec.importance === 1 || rec.importance === 2 || rec.importance === 3 ? rec.importance : 2
+    const web = sanitizeWebCheck(rec.web)
     out.push({
       id,
       title,
@@ -164,6 +232,7 @@ function sanitizeKnowledge(raw: unknown): KnowledgePoint[] | undefined {
       importance: imp,
       prerequisites: Array.isArray(rec.prerequisites) ? rec.prerequisites.filter((v): v is string => typeof v === 'string') : [],
       related: Array.isArray(rec.related) ? rec.related.filter((v): v is string => typeof v === 'string') : [],
+      ...(web ? { web } : {}),
     })
   }
   return out.length ? out : undefined
@@ -178,58 +247,169 @@ function remapIds(ids: unknown, assetIdMap: Map<string, string>): string[] | und
   return mapped.length ? mapped : undefined
 }
 
+function sanitizeBlankAnswers(raw: unknown): string[][] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const slots: string[][] = []
+  for (const slot of raw) {
+    if (Array.isArray(slot)) {
+      const variants = slot.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+      if (variants.length) slots.push(variants)
+    } else if (typeof slot === 'string' && slot.trim().length > 0) {
+      slots.push([slot.trim()])
+    }
+  }
+  return slots.length ? slots : undefined
+}
+
+function sanitizeProgramming(raw: unknown): ProgrammingQuestion | undefined {
+  if (!raw || typeof raw !== 'object') return undefined
+  const rec = raw as Record<string, unknown>
+  if (rec.language !== 'python' && rec.language !== 'cpp') return undefined
+  const tests: CodeTest[] = []
+  if (Array.isArray(rec.tests)) {
+    for (const t of rec.tests) {
+      if (!t || typeof t !== 'object') continue
+      const tr = t as Record<string, unknown>
+      if (typeof tr.input !== 'string' || typeof tr.expected !== 'string') continue
+      tests.push({ input: tr.input, expected: tr.expected, public: typeof tr.public === 'boolean' ? tr.public : true })
+    }
+  }
+  return { language: rec.language, tests }
+}
+
+function sanitizeReference(raw: unknown): QuestionReference | undefined {
+  if (!raw || typeof raw !== 'object') return undefined
+  const rec = raw as Record<string, unknown>
+  if (typeof rec.title !== 'string' || typeof rec.url !== 'string') return undefined
+  if (!rec.title.trim() && !rec.url.trim()) return undefined
+  return { title: rec.title, url: rec.url }
+}
+
+function sanitizeVerification(raw: unknown): QuestionVerification | undefined {
+  if (!raw || typeof raw !== 'object') return undefined
+  const rec = raw as Record<string, unknown>
+  if (typeof rec.status !== 'string' || !VALID_VERIFICATION_STATUS.has(rec.status)) return undefined
+  const out: QuestionVerification = { status: rec.status as QuestionVerificationStatus }
+  const boolKeys = [
+    'blindSolved', 'blindMatch', 'selfSufficient', 'mathChecked', 'mathOk',
+    'codeChecked', 'codeOk', 'groundingChecked', 'groundingOk', 'repaired', 'manuallyConfirmed',
+  ] as const
+  for (const k of boolKeys) {
+    if (typeof rec[k] === 'boolean') out[k] = rec[k]
+  }
+  if (typeof rec.blindAnswer === 'string') out.blindAnswer = rec.blindAnswer
+  if (Array.isArray(rec.issues)) out.issues = rec.issues.filter((v): v is string => typeof v === 'string')
+  if (Array.isArray(rec.initialIssues)) out.initialIssues = rec.initialIssues.filter((v): v is string => typeof v === 'string')
+  return out
+}
+
+function sanitizeVisual(raw: unknown, assetIdMap: Map<string, string>): QuestionVisual | undefined {
+  if (!raw || typeof raw !== 'object') return undefined
+  const rec = raw as Record<string, unknown>
+  const mappedId = typeof rec.assetId === 'string' ? assetIdMap.get(rec.assetId) : undefined
+  if (!mappedId) return undefined
+  if (typeof rec.source !== 'string' || !VALID_VISUAL_SOURCES.has(rec.source)) return undefined
+  const box = rec.box && typeof rec.box === 'object' ? (rec.box as Record<string, unknown>) : null
+  if (!box) return undefined
+  const x = typeof box.x === 'number' && Number.isFinite(box.x) ? box.x : NaN
+  const y = typeof box.y === 'number' && Number.isFinite(box.y) ? box.y : NaN
+  const width = typeof box.width === 'number' && Number.isFinite(box.width) ? box.width : NaN
+  const height = typeof box.height === 'number' && Number.isFinite(box.height) ? box.height : NaN
+  if ([x, y, width, height].some(Number.isNaN)) return undefined
+  return {
+    source: rec.source as QuestionVisual['source'],
+    assetId: mappedId,
+    pageNumber: typeof rec.pageNumber === 'number' && Number.isFinite(rec.pageNumber) ? rec.pageNumber : 1,
+    pageWidth: typeof rec.pageWidth === 'number' && Number.isFinite(rec.pageWidth) ? rec.pageWidth : 0,
+    pageHeight: typeof rec.pageHeight === 'number' && Number.isFinite(rec.pageHeight) ? rec.pageHeight : 0,
+    box: { x, y, width, height },
+    lineIds: Array.isArray(rec.lineIds) ? rec.lineIds.filter((v): v is string => typeof v === 'string') : [],
+    confidence: typeof rec.confidence === 'number' && Number.isFinite(rec.confidence) ? rec.confidence : 1,
+    ...(typeof rec.engine === 'string' && VALID_OCR_ENGINES.has(rec.engine) ? { engine: rec.engine as OcrEngineKind } : {}),
+  }
+}
+
 function sanitizeQuestions(raw: unknown, assetIdMap: Map<string, string>): ParsedQuestion[] {
   if (!Array.isArray(raw)) return []
   const out: ParsedQuestion[] = []
   const seenIds = new Set<string>()
   for (const item of raw) {
     if (!item || typeof item !== 'object') continue
-    const rec = { ...(item as Record<string, unknown>) }
+    const rec = item as Record<string, unknown>
     const rawType = typeof rec.type === 'string' && VALID_TYPES.has(rec.type) ? (rec.type as QuestionType) : 'short'
     const stem = typeof rec.stem === 'string' ? rec.stem : ''
     const figureAssetIds = remapIds(rec.figureAssetIds, assetIdMap)
     const explanationFigureAssetIds = remapIds(rec.explanationFigureAssetIds, assetIdMap)
-    let visual = rec.visual && typeof rec.visual === 'object' ? { ...(rec.visual as Record<string, unknown>) } : undefined
-    if (visual) {
-      const mappedVisualId = typeof visual.assetId === 'string' ? assetIdMap.get(visual.assetId) : undefined
-      if (mappedVisualId) visual.assetId = mappedVisualId
-      else visual = undefined
-    }
+    const visual = sanitizeVisual(rec.visual, assetIdMap)
     if (!stem.trim() && !figureAssetIds?.length && !visual) continue
     let id = typeof rec.id === 'string' && rec.id.trim() ? rec.id.trim() : createId('q')
     if (seenIds.has(id)) id = createId('q')
     seenIds.add(id)
 
+    const suggestedType = typeof rec.suggestedType === 'string' && VALID_TYPES.has(rec.suggestedType)
+      ? (rec.suggestedType as QuestionType)
+      : undefined
+    const suggestedOptions = sanitizeOptions(rec.suggestedOptions)
+    const blankAnswers = sanitizeBlankAnswers(rec.blankAnswers)
+    const programming = sanitizeProgramming(rec.programming)
+    const reference = sanitizeReference(rec.reference)
+    const verification = sanitizeVerification(rec.verification)
+    const knowledgeIds = Array.isArray(rec.knowledgeIds)
+      ? rec.knowledgeIds.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+      : undefined
+
     const base: ParsedQuestion = {
-      ...(rec as unknown as ParsedQuestion),
       id,
       type: rawType,
-      stem,
+      ...(suggestedType ? { suggestedType } : {}),
+      stem: normalizeRichQuestionText(stem),
+      ...(typeof rec.passage === 'string' ? { passage: rec.passage } : {}),
+      ...(typeof rec.readingEvidence === 'string' ? { readingEvidence: rec.readingEvidence } : {}),
       options: sanitizeOptions(rec.options),
-      answer: typeof rec.answer === 'string' ? rec.answer : '',
-      explanation: typeof rec.explanation === 'string' ? rec.explanation : undefined,
+      answer: typeof rec.answer === 'string' ? (rawType === 'code' ? rec.answer : normalizeRichQuestionText(rec.answer)) : '',
+      ...(typeof rec.explanation === 'string' ? { explanation: normalizeRichQuestionText(rec.explanation) } : {}),
+      ...(rec.explanationSource === 'ai' ? { explanationSource: 'ai' } : {}),
+      ...(rec.answerLanguage === 'en' || rec.answerLanguage === 'zh' ? { answerLanguage: rec.answerLanguage as AnswerLanguage } : {}),
+      ...(reference ? { reference } : {}),
+      ...(typeof rec.answerSource === 'string' && VALID_ANSWER_SOURCES.has(rec.answerSource)
+        ? { answerSource: rec.answerSource as ParsedQuestion['answerSource'] }
+        : {}),
+      ...(typeof rec.answerNeedsReview === 'boolean' ? { answerNeedsReview: rec.answerNeedsReview } : {}),
+      ...(typeof rec.optionNeedsReview === 'boolean' ? { optionNeedsReview: rec.optionNeedsReview } : {}),
+      ...(typeof rec.suggestedAnswer === 'string' ? { suggestedAnswer: rec.suggestedAnswer } : {}),
+      ...(suggestedOptions.length ? { suggestedOptions } : {}),
+      ...(typeof rec.answerRepairNote === 'string' ? { answerRepairNote: rec.answerRepairNote } : {}),
+      ...(typeof rec.sourceLabel === 'string' ? { sourceLabel: rec.sourceLabel } : {}),
+      ...(typeof rec.originKind === 'string' && VALID_ORIGIN_KINDS.has(rec.originKind)
+        ? { originKind: rec.originKind as QuestionOriginKind }
+        : {}),
+      ...(typeof rec.sourceTag === 'string' ? { sourceTag: rec.sourceTag } : {}),
+      ...(typeof rec.sourceLicense === 'string' ? { sourceLicense: rec.sourceLicense } : {}),
+      ...(typeof rec.sourceSection === 'string' ? { sourceSection: rec.sourceSection } : {}),
+      ...(blankAnswers ? { blankAnswers } : {}),
+      ...(programming ? { programming } : {}),
+      ...(knowledgeIds?.length ? { knowledgeIds } : {}),
       raw: typeof rec.raw === 'string' ? rec.raw : stem,
       confidence: typeof rec.confidence === 'number' && Number.isFinite(rec.confidence) ? rec.confidence : 1,
       warnings: Array.isArray(rec.warnings) ? rec.warnings.filter((w): w is string => typeof w === 'string') : [],
+      ...(verification ? { verification } : {}),
       enabled: typeof rec.enabled === 'boolean' ? rec.enabled : true,
-      figureAssetIds,
-      explanationFigureAssetIds,
-      visual: visual as ParsedQuestion['visual'],
+      ...(typeof rec.ignored === 'boolean' ? { ignored: rec.ignored } : {}),
+      ...(typeof rec.ocrReviewState === 'string' && VALID_OCR_STATES.has(rec.ocrReviewState)
+        ? { ocrReviewState: rec.ocrReviewState as OcrReviewState }
+        : {}),
+      ...(visual ? { visual } : {}),
+      ...(figureAssetIds ? { figureAssetIds } : {}),
+      ...(explanationFigureAssetIds ? { explanationFigureAssetIds } : {}),
     }
-    if (!figureAssetIds) delete base.figureAssetIds
-    if (!explanationFigureAssetIds) delete base.explanationFigureAssetIds
-    if (!visual) delete base.visual
-    base.stem = normalizeRichQuestionText(base.stem)
-    if (base.answer && base.type !== 'code') base.answer = normalizeRichQuestionText(base.answer)
-    if (base.explanation) base.explanation = normalizeRichQuestionText(base.explanation)
-    out.push(restoreQuestionType(base))
+    out.push(repairQuestionStructure(restoreQuestionType(base)))
   }
   return out
 }
 
 export function parseStudyBankArchive(rawText: string, fileName = 'imported.frameseek.json'): { studySet: StudySet; assets: StudyAsset[] } {
-  if (!rawText || rawText.length > MAX_ARCHIVE_TEXT_LENGTH) {
-    throw new Error('题库文件为空或体积超出 25MB 限制')
+  if (!rawText || utf8ByteLength(rawText) > MAX_BANK_ARCHIVE_BYTES) {
+    throw new Error('题库文件为空或体积超出 50MB 限制')
   }
   let parsed: unknown
   try {

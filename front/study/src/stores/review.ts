@@ -69,7 +69,7 @@ import { ratingsFromRound } from '../services/knowledge/roundMemory'
 import { applyResults, mistakeId } from '../services/mistakes/mistakeBook'
 import { computeMastery, graphMetrics as computeGraphMetrics, type GraphMetrics } from '../services/knowledge/mastery'
 import { clearQuizDraft, readQuizDraft, writeQuizDraft } from '../services/quiz/draft'
-import { downloadStudyBankArchive, isBankArchiveFileName, parseStudyBankArchive } from '../services/db/bankArchive'
+import { downloadStudyBankArchive, isBankArchiveFileName, MAX_BANK_ARCHIVE_BYTES, parseStudyBankArchive } from '../services/db/bankArchive'
 import { readLocal, removeLocal, writeLocal } from '../services/db/browserStorage'
 import {
   clampBox,
@@ -245,7 +245,7 @@ export const useReviewStore = defineStore('review', {
 
     async importBankArchiveFile(file: File): Promise<StudySet> {
       if (this.importing || this.submitting) throw new Error('请等待当前任务完成后再导入题库')
-      if (file.size > 25 * 1024 * 1024) throw new Error('题库文件不能超过 25MB')
+      if (file.size > MAX_BANK_ARCHIVE_BYTES) throw new Error('题库文件不能超过 50MB')
       this.importing = true
       this.error = ''
       try {
@@ -312,9 +312,11 @@ export const useReviewStore = defineStore('review', {
           this.aiJob = null
           try {
             const file = this.importBatchFiles[item.id]
-            if (file.size > 25 * 1024 * 1024) throw new Error('文件不能超过 25MB')
+            const isArchive = isBankArchiveFileName(file.name)
+            const maxFileBytes = isArchive ? MAX_BANK_ARCHIVE_BYTES : 25 * 1024 * 1024
+            if (file.size > maxFileBytes) throw new Error(isArchive ? '题库文件不能超过 50MB' : '文件不能超过 25MB')
             let set: StudySet
-            if (isBankArchiveFileName(file.name)) {
+            if (isArchive) {
               set = await this.persistBankArchive(file)
             } else if (settings.mode === 'questions' && settings.useAi) {
               set = await this.intakeQuestionBank(file, signal)

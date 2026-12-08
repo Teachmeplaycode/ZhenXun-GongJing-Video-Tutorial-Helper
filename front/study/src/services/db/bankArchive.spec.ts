@@ -109,4 +109,66 @@ describe('study bank JSON archive export & import', () => {
     })
     expect(() => parseStudyBankArchive(malicious)).toThrow(/不支持的题库附件类型/)
   })
+
+  it('preserves KnowledgePoint.web checks and sanitizes malformed nested question fields', async () => {
+    const { repairQuestionStructure } = await import('../questions/questionTypes')
+    const malformedArchive = JSON.stringify({
+      format: BANK_ARCHIVE_FORMAT,
+      version: 1,
+      exportedAt: 1234,
+      studySet: {
+        title: '边界校验题库',
+        sourceFile: 'edge.json',
+        knowledge: [{
+          id: 'kp_1',
+          title: '信号量与PV原语',
+          chapter: '第二章',
+          summary: '同步与互斥',
+          keyPoints: ['原子操作'],
+          terms: ['Semaphore'],
+          importance: 3,
+          prerequisites: [],
+          related: [],
+          web: {
+            verdict: 'consistent',
+            note: '与教材定义一致',
+            corrections: [],
+            citations: [1],
+            sources: [{ index: 1, title: 'OS Book', url: 'https://example.com/os', site: 'example.com', date: '2026-01-01' }],
+            query: 'PV原语 信号量',
+            checkedAt: 9999,
+          },
+        }],
+        questions: [{
+          id: 'q_blank',
+          type: 'blank',
+          stem: '进程的基本特征有 ______ 和 ______。',
+          options: 'invalid-options',
+          answer: '①动态性 ②并发性',
+          blankAnswers: { bad: true },
+          knowledgeIds: { bad: true },
+          programming: 'not-an-object',
+          verification: { status: 'invalid' },
+        }],
+      },
+      assets: [],
+    })
+
+    const { studySet } = parseStudyBankArchive(malformedArchive, 'edge.frameseek.json')
+    expect(studySet.knowledge?.[0].web).toEqual({
+      verdict: 'consistent',
+      note: '与教材定义一致',
+      corrections: [],
+      citations: [1],
+      sources: [{ index: 1, title: 'OS Book', url: 'https://example.com/os', site: 'example.com', date: '2026-01-01' }],
+      query: 'PV原语 信号量',
+      checkedAt: 9999,
+    })
+    const q = studySet.questions[0]
+    expect(Array.isArray(q.blankAnswers)).toBe(true)
+    expect(q.knowledgeIds).toBeUndefined()
+    expect(q.programming).toBeUndefined()
+    expect(q.verification).toBeUndefined()
+    expect(() => repairQuestionStructure(q)).not.toThrow()
+  })
 })
