@@ -32,7 +32,9 @@
   transition: border-color var(--dur-micro) var(--ease-enter);
 }
 
-.composer__bar .composer__action {
+/* One step more specific than chat-stage.css's `.composer__bar .btn--icon` (32px): the views' CSS loads in
+   chunk order, and in the packaged build that rule came later and squeezed 「发送」 into two lines. */
+.composer .composer__bar .composer__action {
   flex: none;
   margin-left: auto;
   width: calc(var(--composer-cut-width) - 10px);
