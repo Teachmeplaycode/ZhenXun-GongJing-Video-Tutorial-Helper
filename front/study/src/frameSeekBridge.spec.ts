@@ -277,15 +277,35 @@ it('loads the requested studySetId before opening mistakes from a global search 
   }
   store.recentSets = [firstSet, secondSet]
   store.currentSet = firstSet
+  store.quizQuestions = [{ ...firstSet.questions[0], sourceType: 'choice' }]
+  store.answers = { q1: 'A' }
+  store.unlockedIndex = 3
+  store.slideIndex = 3
   const loadSpy = vi.spyOn(store, 'loadStudySet').mockImplementation(async (set) => {
     store.currentSet = set
+    store.quizQuestions = []
+    store.answers = {}
+    store.unlockedIndex = 1
+    store.slideIndex = 1
   })
 
   send({ type: 'navigate', view: 'mistakes', studySetId: 'set-second', questionId: 'q2' })
   await vi.waitFor(() => {
-    expect(loadSpy).toHaveBeenCalledWith(secondSet)
+    expect(loadSpy).toHaveBeenCalledWith(secondSet, true)
     expect(store.currentSet?.id).toBe('set-second')
     expect(store.focusMistakeQuestionId).toBe('q2')
     expect(store.station).toBe('mistakes')
+  })
+
+  // Returning to practice restores the original set AND the unfinished quiz answers/slide
+  send({ type: 'navigate', view: 'practice' })
+  await vi.waitFor(() => {
+    expect(loadSpy).toHaveBeenLastCalledWith(firstSet, true)
+    expect(store.currentSet?.id).toBe('set-first')
+    expect(store.station).toBeNull()
+    expect(store.slideIndex).toBe(3)
+    expect(store.unlockedIndex).toBe(3)
+    expect(store.answers).toEqual({ q1: 'A' })
+    expect(store.quizQuestions).toHaveLength(1)
   })
 })

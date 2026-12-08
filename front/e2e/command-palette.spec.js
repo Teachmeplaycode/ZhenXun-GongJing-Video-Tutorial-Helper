@@ -67,29 +67,70 @@ test('Cmd/Ctrl+K searches cross-session messages, saved notes, and Study mistake
   await mock.install()
   await page.goto('/')
 
-  // Seed Study IndexedDB ('review-slide-tool') on the same origin with one mistake card
+  // Seed Study IndexedDB ('review-slide-tool' v5 production schema) on the same origin with one mistake card
   await page.evaluate(() => new Promise((resolve, reject) => {
     const req = indexedDB.open('review-slide-tool', 5)
     req.onupgradeneeded = () => {
       const db = req.result
-      if (!db.objectStoreNames.contains('studySets')) db.createObjectStore('studySets', { keyPath: 'id' })
-      if (!db.objectStoreNames.contains('mistakes')) db.createObjectStore('mistakes', { keyPath: 'id' })
+      if (!db.objectStoreNames.contains('studySets')) {
+        const s = db.createObjectStore('studySets', { keyPath: 'id' })
+        s.createIndex('updatedAt', 'updatedAt')
+      }
+      if (!db.objectStoreNames.contains('attempts')) {
+        const s = db.createObjectStore('attempts', { keyPath: 'id' })
+        s.createIndex('studySetId', 'studySetId')
+        s.createIndex('createdAt', 'createdAt')
+      }
+      if (!db.objectStoreNames.contains('reviewStats')) {
+        const s = db.createObjectStore('reviewStats', { keyPath: 'id' })
+        s.createIndex('studySetId', 'studySetId')
+        s.createIndex('updatedAt', 'updatedAt')
+      }
+      for (const name of ['assets', 'knowledgeStats', 'mistakes', 'snapshots']) {
+        if (!db.objectStoreNames.contains(name)) {
+          const s = db.createObjectStore(name, { keyPath: 'id' })
+          s.createIndex('studySetId', 'studySetId')
+        }
+      }
     }
     req.onsuccess = () => {
       const db = req.result
+      const now = Date.now()
       const tx = db.transaction(['studySets', 'mistakes'], 'readwrite')
       tx.objectStore('studySets').put({
         id: 'set-os',
         title: '操作系统题库',
-        questions: [{ id: 'q-banker', stem: '银行家算法用于死锁预防还是死锁避免？', explanation: '属于死锁避免策略。' }],
+        sourceFile: 'os.docx',
+        createdAt: now,
+        updatedAt: now,
+        questions: [{
+          id: 'q-banker',
+          type: 'choice',
+          stem: '银行家算法用于死锁预防还是死锁避免？',
+          options: [
+            { label: 'A', text: '死锁预防' },
+            { label: 'B', text: '死锁避免' },
+          ],
+          answer: 'B',
+          explanation: '属于死锁避免策略。',
+          raw: '银行家算法用于死锁预防还是死锁避免？',
+          confidence: 1,
+          warnings: [],
+          enabled: true,
+        }],
       })
       tx.objectStore('mistakes').put({
         id: 'set-os::q-banker',
         studySetId: 'set-os',
         questionId: 'q-banker',
         wrongCount: 2,
-        lastWrongAt: Date.now(),
+        firstWrongAt: now - 1000,
+        lastWrongAt: now,
+        lastAnswer: 'A',
+        lastStatus: 'wrong',
+        lastScore: 0,
         note: '容易和死锁预防混淆',
+        correctStreak: 0,
         resolved: false,
       })
       tx.oncomplete = () => { db.close(); resolve() }
@@ -120,10 +161,12 @@ test('Cmd/Ctrl+K searches cross-session messages, saved notes, and Study mistake
   await expect(dialog.locator('.command-palette__group-label', { hasText: '笔记' })).toBeVisible()
   await expect(dialog.getByRole('option', { name: /进程同步与死锁笔记.*死锁避免策略/ })).toBeVisible()
 
-  // 3. Search for mistake note text ('容易和死锁预防混淆') and click to jump straight to 错题本
+  // 3. Search for mistake note text ('容易和死锁预防混淆') and click to jump straight to 错题本 with the card visible
   await input.fill('容易和死锁预防混淆')
   await expect(dialog.locator('.command-palette__group-label', { hasText: '错题' })).toBeVisible()
   await dialog.getByRole('option', { name: /银行家算法用于死锁预防还是死锁避免/ }).click()
   await expect(dialog).toBeHidden()
   await expect(page.getByRole('navigation', { name: '工作区导航' }).getByRole('button', { name: '错题本' })).toHaveAttribute('aria-current', 'page')
+  const studyFrame = page.frameLocator('iframe[title="学习工作台"]')
+  await expect(studyFrame.getByText('银行家算法用于死锁预防还是死锁避免？')).toBeVisible({ timeout: 10000 })
 })
