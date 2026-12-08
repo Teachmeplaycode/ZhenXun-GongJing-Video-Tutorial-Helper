@@ -8,7 +8,8 @@
 #   4. the local copy of the private key is deleted
 # Run again to replace the key (the old one is removed from the server first).
 set -euo pipefail
-HOST=ubuntu@43.160.195.13
+# The server address is not in the code: pass it in, e.g. DEPLOY_HOST=ubuntu@your-server bash deploy/linyi/setup-auto-deploy.sh
+HOST="${DEPLOY_HOST:?set DEPLOY_HOST, e.g. DEPLOY_HOST=ubuntu@your-server}"
 TAG=github-actions-deploy-zhenxun
 DIR="$(mktemp -d)"
 trap 'rm -rf "$DIR"' EXIT
@@ -19,5 +20,5 @@ ssh "$HOST" "install -D -m 755 /tmp/zhenxun-receive ~/.local/bin/zhenxun-receive
   && touch ~/.ssh/authorized_keys && sed -i '/$TAG/d' ~/.ssh/authorized_keys \
   && echo 'command=\"/home/ubuntu/.local/bin/zhenxun-receive\",no-port-forwarding,no-X11-forwarding,no-agent-forwarding,no-pty $(cat "$DIR/key.pub")' >> ~/.ssh/authorized_keys"
 gh secret set DEPLOY_SSH_KEY < "$DIR/key"
-ssh-keyscan -t ed25519 43.160.195.13 2>/dev/null | gh secret set DEPLOY_KNOWN_HOSTS
+ssh-keyscan -t ed25519 "${HOST#*@}" 2>/dev/null | gh secret set DEPLOY_KNOWN_HOSTS
 echo "好了：之后每次 main 更新、测试通过，GitHub 会自动部署到 https://linyi.work/ZhenXun/"

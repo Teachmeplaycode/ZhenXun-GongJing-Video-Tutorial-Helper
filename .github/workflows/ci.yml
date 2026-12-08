@@ -166,15 +166,17 @@ jobs:
         env:
           KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          HOST: ${{ vars.DEPLOY_HOST }}
         run: |
           if [ -z "$KEY" ]; then echo "No DEPLOY_SSH_KEY yet (deploy/linyi/setup-auto-deploy.sh): skipped"; exit 0; fi
+          if [ -z "$HOST" ]; then echo "Set the repository variable DEPLOY_HOST, e.g. ubuntu@your-server (Settings → Variables)"; exit 1; fi
           install -m 700 -d ~/.ssh
           printf '%s\n' "$KEY" > ~/.ssh/deploy && chmod 600 ~/.ssh/deploy
           printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
           # The key's forced command on the server is receive.sh: it reads this archive and nothing else.
           # REVISION carries the commit: the image is tagged with it and /api/health reports it.
           git archive --format=tar.gz --add-virtual-file="REVISION:$GITHUB_SHA" HEAD backend front deploy \
-            | ssh -i ~/.ssh/deploy ubuntu@43.160.195.13
+            | ssh -i ~/.ssh/deploy "$HOST"
       - name: Check the public address answers with this commit
         run: |
           curl -fsS --retry 5 --retry-delay 5 https://linyi.work/ZhenXun/api/health \

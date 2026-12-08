@@ -50,3 +50,46 @@ def test_the_build_context_keeps_secrets_and_local_installs_out():
     ignored = (ROOT / ".dockerignore").read_text().split()
     for path in ("**/.env", "**/.env.*", "backend/data", "backend/.venv", "front/node_modules", ".git"):
         assert path in ignored, path
+
+
+HUAWEI = ROOT / "deploy" / "huawei"
+
+
+def read_env(path: Path) -> dict[str, str]:
+    return dict(ln.split("=", 1) for ln in path.read_text().splitlines()
+                if ln.strip() and not ln.lstrip().startswith("#"))
+
+
+def test_each_deployment_keeps_its_settings_in_app_env():
+    """The huawei start script used to carry its own defaults; now app.env is the only source."""
+    start = (HUAWEI / "start.sh").read_text()
+    for name in ("ASR_BACKEND", "ASR_CPU_THREADS", "OCR_BACKEND", "OMP_NUM_THREADS",
+                 "OPENBLAS_NUM_THREADS", "DECISION", "BROWSER"):
+        assert f"{name}:-" not in start, f"start.sh still defaults {name}; move it to app.env"
+    assert "app.env" in start and (HUAWEI / "app.env").exists()
+
+
+def test_the_cpu_budget_is_written_down_where_the_cores_are():
+    budget = {"OCR_THREADS", "OCR_SLOTS", "OCR_READ_SLOTS", "ASR_CPU_THREADS",
+              "OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "KEEP_UPLOADS"}
+    for path in (LINYI / "app.env", HUAWEI / "app.env"):
+        settings = read_env(path)
+        assert not budget - set(settings), f"{path}: {budget - set(settings)}"
+        for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
+            assert settings[name], f"{path}: {name} must be explicit"
+
+
+def test_the_server_address_comes_from_a_repository_variable():
+    for path in (ROOT / ".github" / "workflows" / "ci.yml", LINYI / "setup-auto-deploy.sh",
+                 LINYI / "README.md"):
+        text = path.read_text()
+        assert "DEPLOY_HOST" in text, path
+        assert not re.search(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", text), f"hardcoded address in {path}"
+
+
+def test_env_example_lists_every_setting_the_panel_shows():
+    shown = set(re.findall(r'"name": "([A-Z][A-Z0-9_]+)"',
+                           (ROOT / "backend" / "modules" / "settings.py").read_text()))
+    listed = set(re.findall(r"^([A-Z][A-Z0-9_]*)=",
+                            (ROOT / "backend" / ".env.example").read_text(), flags=re.M))
+    assert not shown - listed, f"missing from backend/.env.example: {shown - listed}"
