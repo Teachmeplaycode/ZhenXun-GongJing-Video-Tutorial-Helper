@@ -599,3 +599,133 @@ def test_multi_blank_edge_cases_uncollapse_and_pdf_span_gaps():
     joined = join_pdf_line_spans(spans, underlines)
     assert joined.count("______") == 2
     assert "OS称为 ______ 系统，采用 ______ 策略。" == joined
+
+
+def test_docx_tables_and_flattened_table_and_pseudocode_code_blocks():
+    from modules.study.recall.ai_import import normalize_question_row
+    from modules.study.recall.docx_import import extract_docx_text
+
+    # 1. Word <w:tbl> extracts as a GFM Markdown table in both stem and answer
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as archive:
+        archive.writestr("word/document.xml", (
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>'
+            '<w:p><w:r><w:t>1. 假定在单 CPU 条件下有下列要执行的作业：</w:t></w:r></w:p>'
+            '<w:tbl>'
+            '<w:tr><w:tc><w:p><w:r><w:t>作业</w:t></w:r></w:p></w:tc>'
+            '<w:tc><w:p><w:r><w:t>运行时间</w:t></w:r></w:p></w:tc>'
+            '<w:tc><w:p><w:r><w:t>优先级</w:t></w:r></w:p></w:tc></w:tr>'
+            '<w:tr><w:tc><w:p><w:r><w:t>1</w:t></w:r></w:p></w:tc>'
+            '<w:tc><w:p><w:r><w:t>10</w:t></w:r></w:p></w:tc>'
+            '<w:tc><w:p><w:r><w:t>2</w:t></w:r></w:p></w:tc></w:tr>'
+            '<w:tr><w:tc><w:p><w:r><w:t>2</w:t></w:r></w:p></w:tc>'
+            '<w:tc><w:p><w:r><w:t>4</w:t></w:r></w:p></w:tc>'
+            '<w:tc><w:p><w:r><w:t>3</w:t></w:r></w:p></w:tc></w:tr>'
+            '</w:tbl>'
+            '</w:body></w:document>'
+        ))
+    extracted = extract_docx_text(buf.getvalue())
+    assert "| 作业 | 运行时间 | 优先级 |" in extracted
+    assert "| --- | --- | --- |" in extracted
+    assert "| 1 | 10 | 2 |" in extracted
+    assert "| 2 | 4 | 3 |" in extracted
+
+    # 2. Flattened numeric tables in stem & answer reconstruct to GFM Markdown tables, and PV pseudocode wraps in ```text
+    row = normalize_question_row({
+        "type": "short",
+        "stem": (
+            "假定在单CPU条件下有下列要执行的作业：\n"
+            "作业\n运行时间\n优先级\n1\n10\n2\n2\n4\n3\n3\n3\n0\n"
+            "求各作业的周转时间。"
+        ),
+        "answer": (
+            "(1)非抢占式优先级算法作业的执行情况如下：\n"
+            "作业\n到达时间\n运行时间\n完成时间\n周转时间\n带权周转时间\n"
+            "1\n0\n10\n10\n10\n1.0\n"
+            "2\n1\n4\n17\n16\n4.0"
+        ),
+        "answerSource": "source",
+    }, 0, generated=False, allow_figures=False)
+    assert "| 作业 | 运行时间 | 优先级 |" in row["stem"]
+    assert "| 3 | 3 | 0 |" in row["stem"]
+    assert "| 作业 | 到达时间 | 运行时间 | 完成时间 | 周转时间 | 带权周转时间 |" in row["answer"]
+    assert "| 1 | 0 | 10 | 10 | 10 | 1.0 |" in row["answer"]
+
+    pv_row = normalize_question_row({
+        "type": "short",
+        "stem": (
+            "用PV操作解决读者写者问题的正确程序如下：\n"
+            "begin S, Sr: Semaphore; rc: integer;\n"
+            "S:=1; Sr:=1; rc:=0;\n"
+            "cobegin PROCESS Reader i (i=1,2...)\n"
+            "begin P(Sr)\n"
+            "rc:=rc+1;\n"
+            "if rc=1 then P(S);\n"
+            "V(Sr);\n"
+            "end;"
+        ),
+        "answer": "使用互斥信号量 Sr 保护读者计数 rc，S 互斥读写。",
+        "answerSource": "source",
+    }, 1, generated=False, allow_figures=False)
+    assert pv_row["stem"].startswith("用PV操作解决读者写者问题的正确程序如下：\n```text\nbegin S, Sr: Semaphore;")
+    assert pv_row["stem"].endswith("end;\n```")
+
+
+def test_docx_nested_table_and_sdt_inside_cell_are_preserved():
+    from modules.study.recall.docx_import import extract_docx_figures, extract_docx_text
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as archive:
+        archive.writestr("word/document.xml", (
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>'
+            '<w:tbl>'
+            '<w:tr>'
+            '<w:tc><w:p><w:r><w:t>题目</w:t></w:r></w:p></w:tc>'
+            '<w:tc><w:p><w:r><w:t>嵌套信息</w:t></w:r></w:p></w:tc>'
+            '</w:tr>'
+            '<w:tr>'
+            '<w:tc><w:sdt><w:sdtContent><w:p><w:r><w:t>进程调度</w:t></w:r></w:p></w:sdtContent></w:sdt></w:tc>'
+            '<w:tc>'
+            '<w:p><w:r><w:t>外层说明</w:t></w:r></w:p>'
+            '<w:tbl><w:tr>'
+            '<w:tc><w:p><w:r><w:t>子键</w:t></w:r></w:p></w:tc>'
+            '<w:tc><w:p><w:r><w:t>子值</w:t></w:r></w:p></w:tc>'
+            '</w:tr></w:tbl>'
+            '</w:tc>'
+            '</w:tr>'
+            '</w:tbl>'
+            '</w:body></w:document>'
+        ))
+
+    extracted = extract_docx_text(buf.getvalue())
+    assert "| 题目 | 嵌套信息 |" in extracted
+    assert "进程调度" in extracted
+    assert "外层说明" in extracted
+    assert "子键" in extracted and "子值" in extracted
+
+    fig_extracted = extract_docx_figures(buf.getvalue()).text
+    assert "| 题目 | 嵌套信息 |" in fig_extracted
+    assert "进程调度" in fig_extracted
+    assert "子键" in fig_extracted and "子值" in fig_extracted
+
+
+def test_flat_table_header_detection_stops_before_process_identifiers():
+    from modules.study.recall.ai_import import normalize_question_row
+
+    row = normalize_question_row({
+        "type": "short",
+        "stem": (
+            "某系统有三个进程：\n"
+            "进程\n到达时间\n运行时间\n"
+            "P1\n0\n5\n"
+            "P2\n1\n3\n"
+            "P3\n2\n4\n"
+            "求平均周转时间。"
+        ),
+        "answer": "平均周转时间为 6。",
+        "answerSource": "source",
+    }, 0, generated=False, allow_figures=False)
+    assert "| 进程 | 到达时间 | 运行时间 |" in row["stem"]
+    assert "| P1 | 0 | 5 |" in row["stem"]
+    assert "| P2 | 1 | 3 |" in row["stem"]
+    assert "| P3 | 2 | 4 |" in row["stem"]

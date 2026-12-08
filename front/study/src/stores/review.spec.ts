@@ -1,11 +1,12 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { QUESTION_TYPES, type Attempt, type OcrPage, type StudySet } from '../types'
-import { listAttempts, recordReviewStats, retryOrganizingStudySet, reviseAttemptLanguageReviews, saveAttempt, saveImportedStudySet, saveStudySet } from '../services/db/indexedDb'
+import { listAttempts, listMistakes, listReviewStats, recordReviewStats, retryOrganizingStudySet, reviseAttemptLanguageReviews, saveAttempt, saveImportedStudySet, saveStudySet } from '../services/db/indexedDb'
 import { setBrowserOcrAdapter } from '../services/importers/browserOcr'
 import { useReviewStore } from './review'
 import { judgeRequest, requestCodeReview } from '../services/judge/codeReview'
-import { needsLanguageReview, requestLanguageReview } from '../services/judge/languageReview'
+import { canRequestLanguageReview, needsLanguageReview, requestLanguageReview } from '../services/judge/languageReview'
+import { clearLanguageReviewCache } from '../services/judge/languageReviewCache'
 import { gradeQuestion } from '../services/grading/grader'
 
 vi.mock('../services/judge/languageReview', async (importOriginal) => ({
@@ -42,6 +43,7 @@ vi.mock('../services/db/indexedDb', () => ({
   saveMistakes: vi.fn(() => Promise.resolve()),
   deleteMistake: vi.fn(() => Promise.resolve()),
   listSnapshots: vi.fn(() => Promise.resolve([])),
+  updateBankSupplement: vi.fn(() => Promise.resolve(undefined)),
   saveSnapshot: vi.fn(() => Promise.resolve()),
 }))
 
@@ -591,11 +593,12 @@ describe('review store language grading', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     vi.clearAllMocks()
+    clearLanguageReviewCache()
     vi.mocked(requestLanguageReview).mockReset().mockResolvedValue(review)
     vi.mocked(listAttempts).mockReset().mockResolvedValue([])
   })
 
-  it('grades a missing-key translation in the same submission and saves the AI reference', async () => {
+  it('grades a missing-key translation in the same submission and skips redundant AI calls for correct objective questions', async () => {
     const store = useReviewStore()
     const set = makeStudySet()
     const translation = { ...set.questions[0], id: 'translation', type: 'translation' as const,
@@ -608,13 +611,14 @@ describe('review store language grading', () => {
     store.recordHint('translation')
     await store.submitQuiz()
 
-    expect(requestLanguageReview).toHaveBeenCalledTimes(2)
+    expect(requestLanguageReview).toHaveBeenCalledTimes(1)
     expect(store.results.find((item) => item.question.id === 'translation')).toMatchObject({
       languageReview: review, expectedAnswer: review.referenceAnswer, status: 'partial', score: 0.595, hintsUsed: 1,
     })
     expect(store.results.find((item) => item.question.id === 'q_1')).toMatchObject({
-      languageReview: review, expectedAnswer: 'A', status: 'correct', score: 1, aiFeedbackOnly: true,
+      expectedAnswer: 'A', status: 'correct', score: 1,
     })
+    expect(store.results.find((item) => item.question.id === 'q_1')?.languageReview).toBeUndefined()
     expect(store.score).toBe(80)
     expect(store.slideIndex).toBe(4)
     expect(saveAttempt).toHaveBeenCalledTimes(1)
@@ -639,7 +643,7 @@ describe('review store language grading', () => {
     store.setAnswer('translation', 'The library is open.')
     await store.submitQuiz()
 
-    expect(requestLanguageReview).toHaveBeenCalledTimes(2)
+    expect(requestLanguageReview).toHaveBeenCalledTimes(1)
     expect(store.results.find((item) => item.question.id === 'translation')).toMatchObject({
       status: 'review', detail: 'AI 判题未完成：模型未启动',
     })
@@ -647,14 +651,86 @@ describe('review store language grading', () => {
     expect(saveAttempt).toHaveBeenCalledTimes(1)
   })
 
-  it('can review submitted responses from every declared question type', () => {
+  it('supports on-demand review for every declared question type and auto-reviews non-objective or unexplained wrong answers', () => {
     const base = makeStudySet().questions[0]
     for (const type of QUESTION_TYPES) {
       const question = { ...base, type, sourceType: type }
       const answer = type === 'drawing' ? ['', '', 'data:image/png;base64,ZHJhdw=='] : 'submitted'
-      expect(needsLanguageReview(gradeQuestion(question, answer)), type).toBe(true)
-      expect(needsLanguageReview(gradeQuestion(question, ['', '', ''])), type).toBe(false)
+      expect(canRequestLanguageReview(gradeQuestion(question, answer)), type).toBe(true)
+      expect(canRequestLanguageReview(gradeQuestion(question, ['', '', ''])), type).toBe(false)
     }
+    const explainedChoice = { ...base, type: 'choice' as const, sourceType: 'choice' as const, answer: 'A', explanation: '选 A 的解析' }
+    expect(needsLanguageReview(gradeQuestion(explainedChoice, 'A'))).toBe(false)
+    expect(needsLanguageReview(gradeQuestion(explainedChoice, 'B'))).toBe(false)
+    const unexplainedChoice = { ...base, type: 'choice' as const, sourceType: 'choice' as const, answer: 'A', explanation: '' }
+    expect(needsLanguageReview(gradeQuestion(unexplainedChoice, 'A'))).toBe(false)
+    expect(needsLanguageReview(gradeQuestion(unexplainedChoice, 'B'))).toBe(false)
+    const missingKeyChoice = { ...base, type: 'choice' as const, sourceType: 'choice' as const, answer: '', explanation: '' }
+    expect(needsLanguageReview(gradeQuestion(missingKeyChoice, 'B'))).toBe(true)
+  })
+
+  it('supports instant per-question grading, background pre-grading, and persistent AI review caching', async () => {
+    const store = useReviewStore()
+    const set = makeStudySet()
+    const shortQuestion = {
+      ...set.questions[0],
+      id: 'short_1',
+      type: 'short' as const,
+      sourceType: 'short' as const,
+      stem: '简述进程与线程的区别。',
+      answer: '进程是资源分配基本单位，线程是调度基本单位。',
+      options: [],
+      explanation: '',
+    }
+    set.questions.push(shortQuestion)
+    store.currentSet = set
+
+    // 1. Instant mode: objective question syncs live bank explanation & grades immediately with 0 AI calls
+    store.setUiPrefs({ gradingMode: 'instant' })
+    store.startQuiz()
+    set.questions[0].explanation = '背景补全生成的题库解析'
+    set.questions[0].explanationSource = 'ai'
+    store.setAnswer('q_1', 'A')
+    await store.checkQuestionNow('q_1')
+    expect(store.instantChecks.q_1?.status).toBe('correct')
+    expect(store.instantChecks.q_1?.question.explanation).toBe('背景补全生成的题库解析')
+    expect(requestLanguageReview).toHaveBeenCalledTimes(0)
+
+    store.setAnswer('short_1', '进程分配资源，线程负责调度执行。')
+    await store.checkQuestionNow('short_1')
+    expect(requestLanguageReview).toHaveBeenCalledTimes(1)
+    expect(store.instantChecks.short_1?.languageReview).toEqual(review)
+
+    await store.submitQuiz()
+    // Reused instant review -> zero extra AI calls at submit
+    expect(requestLanguageReview).toHaveBeenCalledTimes(1)
+
+    // 2. Submit mode: moving to next question silently pre-grades in background and submit reuses it
+    vi.mocked(requestLanguageReview).mockClear()
+    store.setUiPrefs({ gradingMode: 'submit' })
+    store.startQuiz()
+    const shortIndex = store.quizQuestions.findIndex((q) => q.id === 'short_1')
+    store.activeQuestionIndex = shortIndex
+    store.setAnswer('short_1', '进程拥有独立地址空间，线程共享进程资源。')
+    store.jumpToQuestion(shortIndex === 0 ? 1 : 0)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(requestLanguageReview).toHaveBeenCalledTimes(1)
+    expect(store.prefetchedReviews.short_1?.review).toEqual(review)
+
+    await store.submitQuiz()
+    expect(requestLanguageReview).toHaveBeenCalledTimes(1)
+    expect(store.results.find((item) => item.question.id === 'short_1')?.languageReview).toEqual(review)
+
+    // 3. Persistent cache: actual requestLanguageReview returns cached result without calling judgeRequest twice
+    const actual = await vi.importActual<typeof import('../services/judge/languageReview')>('../services/judge/languageReview')
+    vi.mocked(judgeRequest).mockReset().mockResolvedValue(review)
+    const graded = gradeQuestion(shortQuestion, '进程拥有独立地址空间。')
+    const first = await actual.requestLanguageReview(graded)
+    const second = await actual.requestLanguageReview(graded)
+    expect(first).toEqual(review)
+    expect(second).toEqual(review)
+    expect(judgeRequest).toHaveBeenCalledTimes(1)
   })
 
   it('keeps typed formulas editable in a saved attempt and sends their source for grading', async () => {
@@ -816,6 +892,80 @@ describe('review store learning loop', () => {
     expect(store.mistakes[0]).toMatchObject({ reason: 'concept', note: '概念混了' })
     store.practiceMistakes(['q_wrong'])
     expect(store.quizQuestions.map((question) => question.id)).toEqual(['q_wrong'])
+  })
+
+  it('skips code questions during background prefetch and preserves codeReview on submit', async () => {
+    const store = useReviewStore()
+    const studySet = makeStudySet()
+    studySet.questions = [{
+      ...studySet.questions[0],
+      id: 'q_code',
+      type: 'code',
+      stem: '编写函数返回两数之和',
+      options: [],
+      answer: 'def add(a, b): return a + b',
+    }]
+    store.currentSet = studySet
+    store.startQuiz()
+    store.setAnswer('q_code', 'def add(a, b): return a + b')
+    store.prefetchQuestionReview('q_code')
+    await Promise.resolve()
+    expect(requestLanguageReview).not.toHaveBeenCalled()
+
+    await store.submitQuiz()
+    expect(requestCodeReview).toHaveBeenCalledTimes(1)
+    expect(store.results[0].codeReview).toBeTruthy()
+    expect(store.results[0].languageReview).toBeUndefined()
+  })
+
+  it('deduplicates concurrent explanation requests and syncs stats/mistakes after manual review', async () => {
+    const store = useReviewStore()
+    const studySet = makeStudySet()
+    studySet.questions = [{
+      ...studySet.questions[0],
+      id: 'q_exp',
+      type: 'choice',
+      stem: '死锁的四个必要条件是什么？',
+      options: [
+        { label: 'A', text: '互斥、占有并等待、不可剥夺、循环等待' },
+        { label: 'B', text: '仅需互斥与抢占' },
+      ],
+      answer: 'A',
+      explanation: '',
+    }]
+    store.currentSet = studySet
+    store.startQuiz()
+    store.setAnswer('q_exp', 'A')
+
+    let resolveBatch: ((v: Response) => void) | undefined
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(() => new Promise<Response>((resolve) => {
+      resolveBatch = resolve
+    }))
+    try {
+      const p1 = store.ensureQuestionExplanation('q_exp')
+      const p2 = store.ensureQuestionExplanation('q_exp')
+      expect(fetchSpy).toHaveBeenCalledTimes(1)
+      resolveBatch!(new Response(JSON.stringify({
+        explanations: { q_exp: '四个必要条件缺一不可。' },
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+      const [e1, e2] = await Promise.all([p1, p2])
+      expect(e1).toBe('四个必要条件缺一不可。')
+      expect(e2).toBe('四个必要条件缺一不可。')
+    } finally {
+      fetchSpy.mockRestore()
+    }
+
+    // Requesting on-demand AI review refreshes reviewStats & mistakes alongside attempts
+    await store.submitQuiz()
+    vi.mocked(requestLanguageReview).mockResolvedValueOnce({
+      score: 100, summary: '正确', referenceAnswer: 'A', issues: [], model: 'm',
+    })
+    const callsStatsBefore = vi.mocked(listReviewStats).mock.calls.length
+    const callsMistakesBefore = vi.mocked(listMistakes).mock.calls.length
+    await store.requestReviewForResult('q_exp')
+    expect(reviseAttemptLanguageReviews).toHaveBeenCalled()
+    expect(vi.mocked(listReviewStats).mock.calls.length).toBeGreaterThan(callsStatsBefore)
+    expect(vi.mocked(listMistakes).mock.calls.length).toBeGreaterThan(callsMistakesBefore)
   })
 })
 

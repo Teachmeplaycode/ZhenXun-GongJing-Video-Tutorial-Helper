@@ -1,6 +1,7 @@
 import { READING_WRITING_QUESTION_TYPES, type ImportMode, type ParsedQuestion, type QuestionOption, type QuestionType, type ReadingWritingQuestionType } from '../../types'
 import { normalizeAnswer } from '../grading/normalize'
 import { isChoiceQuestion, isVisualOnlyQuestion } from './visualQuestion'
+import { normalizeRichQuestionText } from './richTextBlocks'
 
 export function isReadingWritingQuestionType(type: string | undefined): type is ReadingWritingQuestionType {
   return READING_WRITING_QUESTION_TYPES.some((candidate) => candidate === type)
@@ -242,13 +243,21 @@ export function resolveBlankAnswers(
   return question.answer.trim() ? [[question.answer.trim()]] : []
 }
 
-/** Repair glued choice options and unnormalized blank stems/answers on stored or imported questions. */
+/** Repair glued choice options, rich tables/code blocks, and unnormalized blank stems/answers on stored or imported questions. */
 export function repairQuestionStructure<T extends ParsedQuestion>(question: T): T {
   let updated: T = question
   if (isChoiceQuestion(updated) && updated.options.length) {
     const fixedOptions = splitGluedChoiceOptions(updated.options)
     if (fixedOptions.length !== updated.options.length) {
       updated = { ...updated, options: fixedOptions }
+    }
+  }
+  if (updated.type !== 'code') {
+    const richStem = normalizeRichQuestionText(updated.stem)
+    const richAnswer = normalizeRichQuestionText(updated.answer)
+    const richExplanation = updated.explanation ? normalizeRichQuestionText(updated.explanation) : updated.explanation
+    if (richStem !== updated.stem || richAnswer !== updated.answer || richExplanation !== updated.explanation) {
+      updated = { ...updated, stem: richStem, answer: richAnswer, explanation: richExplanation }
     }
   }
   if (updated.type === 'blank' && updated.stem) {

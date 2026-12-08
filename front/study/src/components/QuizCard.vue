@@ -6,6 +6,7 @@ import { languageAnswerGroups } from '../services/grading/language'
 import { splitExpectedAnswer } from '../services/grading/normalize'
 import { isChoiceQuestion, isVisualOnlyQuestion, visualQuestionTypeLabel } from '../services/questions/visualQuestion'
 import { countBlankSlots, normalizeBlankStem, resolveBlankAnswers } from '../services/questions/questionTypes'
+import { normalizeRichQuestionText } from '../services/questions/richTextBlocks'
 import { isMathQuestionType } from '../services/questions/mathResponse'
 import QuestionVisualImage from './QuestionVisualImage.vue'
 import QuestionFigures from './QuestionFigures.vue'
@@ -65,11 +66,11 @@ const assistEligible = computed(() => store.assist.enabled && !visualOnly.value 
   && ['blank', 'short', 'cloze', 'translation', 'writing', 'reading'].includes(props.question.type))
 const passageParts = computed(() => props.question.type === 'passage_cloze' && !choice.value ? props.question.stem.split(/(_{2,})/) : [])
 const passageBlankCount = computed(() => Math.floor(passageParts.value.length / 2))
-const displayStem = computed(() => (
-  props.question.type === 'blank'
-    ? normalizeBlankStem(props.question.stem, props.question.answer)
-    : props.question.stem
-))
+const displayStem = computed(() => {
+  if (props.question.type === 'blank') return normalizeBlankStem(props.question.stem, props.question.answer)
+  if (props.question.type === 'code') return props.question.stem
+  return normalizeRichQuestionText(props.question.stem)
+})
 const blankCount = computed(() => {
   if (props.question.type === 'vocabulary' || props.question.type === 'passage_cloze') {
     return Math.max(1, passageBlankCount.value, languageAnswerGroups(props.question).length)

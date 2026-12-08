@@ -12,6 +12,7 @@ import type {
   CodeLanguage,
   CodeReview,
   CodeSubmission,
+  LanguageReview,
   OcrPage,
   QuestionReviewStat,
   QuizConfig,
@@ -45,6 +46,10 @@ export type ReviewState = {
   quizQuestions: QuizQuestion[]
   activeQuestionIndex: number
   answers: Record<string, string | string[]>
+  instantChecks: Record<string, GradedQuestion>
+  checkingQuestions: Record<string, boolean>
+  prefetchedReviews: Record<string, { signature: string; review: LanguageReview }>
+  prefetchingCount: number
   codeSubmissions: Record<string, CodeSubmission>
   codeReviews: Record<string, CodeReview>
   reviewingCode: string | null
@@ -110,6 +115,10 @@ export function createReviewState(): ReviewState {
     quizQuestions: [],
     activeQuestionIndex: 0,
     answers: {},
+    instantChecks: {},
+    checkingQuestions: {},
+    prefetchedReviews: {},
+    prefetchingCount: 0,
     codeSubmissions: {},
     codeReviews: {},
     reviewingCode: null,

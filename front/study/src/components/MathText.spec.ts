@@ -1,6 +1,7 @@
 import { mount } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
 import MathText from './MathText.vue'
+import { reconstructFlattenedTables } from '../services/questions/richTextBlocks'
 import { studyMathParts } from '../services/questions/mathText'
 
 function render(text: string, mathOnly = false, infer = true) {
@@ -46,5 +47,36 @@ describe('study math rendering', () => {
     expect(render(text, false, false).find('math').exists()).toBe(false)
     expect(render('```js\nx=2\n``` 与 https://example.org/x=2').find('math').exists()).toBe(false)
     expect(render(text + ' 公式 $a=1$', false, false).findAll('math')).toHaveLength(1)
+  })
+
+  it('renders GFM Markdown tables and fenced code blocks cleanly alongside prose and math', () => {
+    const tableText = [
+      '假定在单 CPU 条件下有下列要执行的作业：',
+      '| 作业 | 运行时间 | 优先级 |',
+      '| --- | --- | --- |',
+      '| 1 | 10 | 2 |',
+      '| 2 | 4 | 3 |',
+      '| 3 | 3 | 0 |',
+    ].join('\n')
+    const tableWrapper = render(tableText, true, true)
+    expect(tableWrapper.find('table.study-rich-table').exists()).toBe(true)
+    expect(tableWrapper.findAll('table.study-rich-table thead th').map((el) => el.text())).toEqual(['作业', '运行时间', '优先级'])
+    expect(tableWrapper.findAll('table.study-rich-table tbody tr')).toHaveLength(3)
+    expect(tableWrapper.find('table.study-rich-table .katex-display').exists()).toBe(false)
+
+    const codeWrapper = render('用 PV 操作解决读者写者问题：\n```text\nbegin S, Sr: Semaphore;\nP(Sr);\nV(Sr);\n```', false, false)
+    expect(codeWrapper.find('pre.study-rich-code code').exists()).toBe(true)
+    expect(codeWrapper.find('pre.study-rich-code code').text()).toContain('begin S, Sr: Semaphore;')
+
+    const procTableText = reconstructFlattenedTables(
+      '某系统有三个进程：\n进程\n到达时间\n运行时间\nP1\n0\n5\nP2\n1\n3\nP3\n2\n4\n求平均周转时间。',
+    )
+    const procTableWrapper = render(procTableText, false, false)
+    expect(procTableWrapper.findAll('table.study-rich-table thead th').map((el) => el.text())).toEqual(['进程', '到达时间', '运行时间'])
+    expect(procTableWrapper.findAll('table.study-rich-table tbody tr').map((tr) => tr.findAll('td').map((td) => td.text()))).toEqual([
+      ['P1', '0', '5'],
+      ['P2', '1', '3'],
+      ['P3', '2', '4'],
+    ])
   })
 })

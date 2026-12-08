@@ -591,8 +591,20 @@ onBeforeUnmount(() => {
             </div>
             <label class="settings-field switch-row">
               <span>
+                <span class="settings-label">答一题判一题（即时判题）</span>
+                <span class="muted small">开启后每做一题即可立刻查看对错与解析；关闭则全部做完交卷，作答期间后台自动预判。</span>
+              </span>
+              <input
+                type="checkbox"
+                class="switch-input"
+                :checked="store.uiPrefs.gradingMode === 'instant'"
+                @change="store.setUiPrefs({ gradingMode: ($event.target as HTMLInputElement).checked ? 'instant' : 'submit' })"
+              />
+            </label>
+            <label class="settings-field switch-row">
+              <span>
                 <span class="settings-label">选完自动下一题</span>
-                <span class="muted small">单选题和判断题点选后自动跳到下一题；多选题、最后一题不会跳。</span>
+                <span class="muted small">单选题和判断题点选后自动跳到下一题；多选题、最后一题或逐题判模式不会跳。</span>
               </span>
               <input type="checkbox" class="switch-input" :checked="store.uiPrefs.autoAdvance" @change="store.setUiPrefs({ autoAdvance: ($event.target as HTMLInputElement).checked })" />
             </label>

@@ -26,20 +26,69 @@ MODEL_PATTERN = re.compile(r"^[\w./:@+-]{1,120}$")
 URL_PATTERN = re.compile(r"^https?://[^\s/$.?#][^\s]*$")
 
 
+def _frameseek_fallback() -> dict:
+    """Inherit cloud/Ollama credentials from FrameSeek's main settings when Recall has no explicit key."""
+    try:
+        from ... import settings as frameseek_settings
+        from ...llm.routing import local_ollama_config
+        from ...llm_protocol import PRESETS, preset_name
+    except ImportError:
+        return {}
+    env = frameseek_settings.settings()
+    out: dict = {}
+    is_ollama_primary = env.get("LLM_PROVIDER", "").strip().lower() == "ollama"
+    has_local_routing = bool(env.get("LOCAL_LLM_URL", "").strip() or env.get("LOCAL_LLM_MODEL", "").strip())
+    if is_ollama_primary or has_local_routing:
+        ollama_cfg = local_ollama_config(env)
+        if ollama_cfg.base_url and URL_PATTERN.match(ollama_cfg.base_url):
+            base_host = ollama_cfg.base_url.rstrip("/")
+            for suffix in ("/v1/chat/completions", "/chat/completions", "/v1"):
+                if base_host.endswith(suffix):
+                    base_host = base_host.removesuffix(suffix).rstrip("/")
+                    break
+            out["ollamaUrl"] = base_host
+        if ollama_cfg.model and MODEL_PATTERN.match(ollama_cfg.model):
+            out["ollamaModel"] = ollama_cfg.model
+    ollama_url = env.get("OLLAMA_HOST_URL", "").strip().rstrip("/")
+    if ollama_url and URL_PATTERN.match(ollama_url) and "ollamaUrl" not in out:
+        out["ollamaUrl"] = ollama_url
+    ollama_model = env.get("OLLAMA_MODEL", "").strip()
+    if ollama_model and MODEL_PATTERN.match(ollama_model) and "ollamaModel" not in out:
+        out["ollamaModel"] = ollama_model
+    api_key = env.get("LLM_API_KEY", "").strip() or env.get("DEEPSEEK_API_KEY", "").strip()
+    if not api_key:
+        if is_ollama_primary:
+            out["generator"] = "ollama"
+        return out
+    preset = preset_name(env)
+    preset_url, preset_model = PRESETS.get(preset, ("", "", ""))[1:3]
+    base_url = (env.get("LLM_BASE_URL", "").strip() or preset_url or "https://api.deepseek.com").rstrip("/")
+    if base_url.endswith("/chat/completions"):
+        base_url = base_url.removesuffix("/chat/completions")
+    model = env.get("LLM_MODEL", "").strip() or preset_model or "deepseek-flash"
+    provider = "deepseek" if (preset == "deepseek" or "deepseek.com" in base_url.lower()) else "openai"
+    out["apiKey"] = api_key
+    out["provider"] = provider
+    if URL_PATTERN.match(base_url):
+        out["baseUrl"] = base_url
+    if MODEL_PATTERN.match(model):
+        out["model"] = model
+    return out
+
+
 def defaults() -> dict:
-    # Separate Recall process defaults from FrameSeek provider and layered settings.
-    return {
+    base = {
         "provider": "deepseek",
-        "apiKey": os.environ.get("REVIEW_DEEPSEEK_API_KEY", ""),
-        "baseUrl": os.environ.get("REVIEW_DEEPSEEK_BASE_URL", "https://api.deepseek.com"),
-        "model": os.environ.get("REVIEW_DEEPSEEK_MODEL", "deepseek-flash"),
+        "apiKey": "",
+        "baseUrl": "https://api.deepseek.com",
+        "model": "deepseek-flash",
         "generator": "api",
         **dict.fromkeys(ROLE_PROVIDERS[1:], "api"),
         **dict.fromkeys(API_MODEL_OVERRIDES, ""),
         "localTypeReview": False,
-        "ollamaUrl": os.environ.get("REVIEW_OLLAMA_HOST_URL", "http://127.0.0.1:11434"),
-        "ollamaModel": os.environ.get("REVIEW_OLLAMA_MODEL", "qwen3.5:9b"),
-        "assistModel": os.environ.get("REVIEW_ASSIST_MODEL", "qwen3.5:9b"),
+        "ollamaUrl": "http://127.0.0.1:11434",
+        "ollamaModel": "qwen3.5:9b",
+        "assistModel": "qwen3.5:9b",
         "typeReviewModel": "qwen3.5:9b",
         "completionModel": "qwen2.5-coder:1.5b-base",
         "reasoningEffort": "none",
@@ -49,6 +98,22 @@ def defaults() -> dict:
         # Exam answers are handwritten without imports; add the ones the code needs when running it.
         "autoImports": True,
     }
+    base.update(_frameseek_fallback())
+    # Explicit Recall-scoped environment variables override inherited FrameSeek defaults.
+    env_overrides = {
+        "apiKey": os.environ.get("REVIEW_DEEPSEEK_API_KEY", "").strip(),
+        "baseUrl": os.environ.get("REVIEW_DEEPSEEK_BASE_URL", "").strip().rstrip("/"),
+        "model": os.environ.get("REVIEW_DEEPSEEK_MODEL", "").strip(),
+        "ollamaUrl": os.environ.get("REVIEW_OLLAMA_HOST_URL", "").strip().rstrip("/"),
+        "ollamaModel": os.environ.get("REVIEW_OLLAMA_MODEL", "").strip(),
+        "assistModel": os.environ.get("REVIEW_ASSIST_MODEL", "").strip(),
+    }
+    for key, value in env_overrides.items():
+        if value:
+            base[key] = value
+    if env_overrides["baseUrl"] and "deepseek.com" in env_overrides["baseUrl"].lower():
+        base["provider"] = "deepseek"
+    return base
 
 
 class SettingsStore:
@@ -64,7 +129,13 @@ class SettingsStore:
     def get(self, secret=False) -> dict:
         with self.connect() as db:
             row = db.execute("SELECT value FROM ai_settings WHERE id=1").fetchone()
-        settings = {**defaults(), **(json.loads(row[0]) if row else {})}
+        base = defaults()
+        stored = json.loads(row[0]) if row else {}
+        # If Recall saved non-credential preferences earlier without an API key, keep inheriting
+        # FrameSeek's main API key/endpoint/model instead of masking it with an empty apiKey.
+        if stored and not str(stored.get("apiKey") or "").strip() and base.get("apiKey"):
+            stored = {k: v for k, v in stored.items() if k not in {"apiKey", "baseUrl", "model", "provider"}}
+        settings = {**base, **stored}
         if settings["generator"] == "deepseek":  # Settings saved before providers were configurable.
             settings["generator"] = "api"
         if settings["provider"] not in PROVIDERS:
@@ -100,9 +171,11 @@ class SettingsStore:
             raise ValueError("推理强度只能是 none、low、high 或 max")
         if "provider" in clean and clean["provider"] not in PROVIDERS:
             raise ValueError("未知的服务类型")
-        settings = {**current, **clean}
         with self.connect() as db:
-            db.execute("INSERT OR REPLACE INTO ai_settings VALUES (1, ?)", (json.dumps(settings, ensure_ascii=False),))
+            row = db.execute("SELECT value FROM ai_settings WHERE id=1").fetchone()
+            stored = json.loads(row[0]) if row else {}
+            merged = {**stored, **clean}
+            db.execute("INSERT OR REPLACE INTO ai_settings VALUES (1, ?)", (json.dumps(merged, ensure_ascii=False),))
         return self.get()
 
 

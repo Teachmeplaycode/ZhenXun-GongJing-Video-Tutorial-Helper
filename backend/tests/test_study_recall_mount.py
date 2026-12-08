@@ -33,25 +33,82 @@ def test_recall_blocks_public_and_nonlocal_requests_before_loading_dependencies(
     assert response.status_code == status
 
 
-def test_recall_uses_own_provider_defaults_and_database(monkeypatch, tmp_path):
-    for key in ("REVIEW_DEEPSEEK_API_KEY", "REVIEW_DEEPSEEK_BASE_URL", "REVIEW_OLLAMA_HOST_URL"):
+def test_recall_inherits_frameseek_settings_and_keeps_own_database_isolated(monkeypatch, tmp_path):
+    for key in (
+        "REVIEW_DEEPSEEK_API_KEY", "REVIEW_DEEPSEEK_BASE_URL", "REVIEW_DEEPSEEK_MODEL",
+        "REVIEW_OLLAMA_HOST_URL", "LLM_API_KEY", "LLM_BASE_URL", "LLM_MODEL", "LLM_PRESET",
+        "LLM_PROVIDER", "DEEPSEEK_API_KEY", "OLLAMA_HOST_URL",
+    ):
         monkeypatch.delenv(key, raising=False)
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "frame-process-test-key")
-    monkeypatch.setenv("DEEPSEEK_BASE_URL", "https://frame.example")
-    monkeypatch.setenv("OLLAMA_HOST_URL", "http://127.0.0.1:11435")
+    monkeypatch.setattr(settings, "ENV_FILE", tmp_path / ".env")
+    monkeypatch.setattr(settings, "ACCOUNTS_FILE", tmp_path / ".env.accounts")
     local_config = tmp_path / ".env.local"
-    local_config.write_text("LLM_API_KEY=frame-layer-test-key\n")
+    local_config.write_text(
+        "LLM_PRESET=qwen\n"
+        "LLM_API_KEY=frame-layer-test-key\n"
+        "LLM_BASE_URL=https://maas.qianwenaiapi.com/compatible-mode/v1\n"
+        "LLM_MODEL=qwen3.5-plus\n"
+        "OLLAMA_HOST_URL=http://127.0.0.1:11435\n",
+        encoding="utf-8",
+    )
     monkeypatch.setattr(settings, "LOCAL_FILE", local_config)
     store = SettingsStore(tmp_path / "recall.sqlite")
-    assert store.get(secret=True)["apiKey"] == ""
-    assert store.get()["baseUrl"] == "https://api.deepseek.com"
-    assert store.get()["ollamaUrl"] == "http://127.0.0.1:11434"
+    # Inherits FrameSeek's saved API key, endpoint, model and Ollama URL automatically
+    assert store.get(secret=True)["apiKey"] == "frame-layer-test-key"
+    assert store.get()["hasApiKey"] is True
+    assert store.get()["provider"] == "openai"
+    assert store.get()["baseUrl"] == "https://maas.qianwenaiapi.com/compatible-mode/v1"
+    assert store.get()["model"] == "qwen3.5-plus"
+    assert store.get()["ollamaUrl"] == "http://127.0.0.1:11435"
 
+    # Saving non-key preferences in Recall keeps inheriting FrameSeek's key even after FrameSeek rotates it
+    store.save({"webSearch": False})
+    assert store.get(secret=True)["apiKey"] == "frame-layer-test-key"
+    local_config.write_text(
+        "LLM_PRESET=qwen\n"
+        "LLM_API_KEY=frame-layer-rotated-key\n"
+        "LLM_BASE_URL=https://maas.qianwenaiapi.com/compatible-mode/v1\n"
+        "LLM_MODEL=qwen3.5-max\n"
+        "OLLAMA_HOST_URL=http://127.0.0.1:11435\n",
+        encoding="utf-8",
+    )
+    assert store.get(secret=True)["apiKey"] == "frame-layer-rotated-key"
+    assert store.get()["model"] == "qwen3.5-max"
+
+    # Explicit REVIEW_* env vars override inherited FrameSeek defaults
     monkeypatch.setenv("REVIEW_DEEPSEEK_API_KEY", "recall-process-test-key")
     monkeypatch.setenv("REVIEW_DEEPSEEK_BASE_URL", "https://recall.example")
-    assert store.get(secret=True)["apiKey"] == "recall-process-test-key"
-    assert store.get()["baseUrl"] == "https://recall.example"
-    store.save({"apiKey": "recall-stored-test-key"})
-    assert store.get(secret=True)["apiKey"] == "recall-stored-test-key"
-    assert "apiKey" not in store.get()
-    assert local_config.read_text() == "LLM_API_KEY=frame-layer-test-key\n"
+    store_env = SettingsStore(tmp_path / "recall-env.sqlite")
+    assert store_env.get(secret=True)["apiKey"] == "recall-process-test-key"
+    assert store_env.get()["baseUrl"] == "https://recall.example"
+
+    # Explicit key saved in Recall SQLite overrides both and never mutates FrameSeek's .env.local
+    store_env.save({"apiKey": "recall-stored-test-key"})
+    assert store_env.get(secret=True)["apiKey"] == "recall-stored-test-key"
+    assert "apiKey" not in store_env.get()
+    assert "LLM_API_KEY=frame-layer-rotated-key" in local_config.read_text(encoding="utf-8")
+
+
+def test_recall_inherits_frameseek_ollama_url_and_model_from_local_llm_config(monkeypatch, tmp_path):
+    for key in (
+        "REVIEW_DEEPSEEK_API_KEY", "REVIEW_DEEPSEEK_BASE_URL", "REVIEW_DEEPSEEK_MODEL",
+        "REVIEW_OLLAMA_HOST_URL", "REVIEW_OLLAMA_MODEL", "LLM_API_KEY", "LLM_BASE_URL",
+        "LLM_MODEL", "LLM_PRESET", "LLM_PROVIDER", "LOCAL_LLM_URL", "LOCAL_LLM_MODEL",
+        "OLLAMA_HOST_URL", "OLLAMA_MODEL", "DEEPSEEK_API_KEY",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(settings, "ENV_FILE", tmp_path / ".env")
+    monkeypatch.setattr(settings, "ACCOUNTS_FILE", tmp_path / ".env.accounts")
+    local_config = tmp_path / ".env.local"
+    local_config.write_text(
+        "LLM_PROVIDER=ollama\n"
+        "LLM_BASE_URL=http://127.0.0.1:11439/v1\n"
+        "LLM_MODEL=qwen3:8b\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(settings, "LOCAL_FILE", local_config)
+    store = SettingsStore(tmp_path / "recall-ollama.sqlite")
+    data = store.get()
+    assert data["generator"] == "ollama"
+    assert data["ollamaUrl"] == "http://127.0.0.1:11439"
+    assert data["ollamaModel"] == "qwen3:8b"

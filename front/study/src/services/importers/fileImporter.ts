@@ -137,7 +137,42 @@ type MammothNode = {
 
 const UNDERLINED_SPACE_SEG_RE = /(?:[ \t\u00a0\u2000-\u200a\u3000]{2,}|[\t\u3000])/g
 
+function escapeMarkdownCell(text: string): string {
+  return text.trim().replace(/\s*\n\s*/g, ' ').replace(/\|/g, '\\|')
+}
+
+function formatMammothTable(tableNode: MammothNode): string {
+  const rows: string[][] = []
+  for (const rowNode of tableNode.children ?? []) {
+    if (rowNode.type !== 'tableRow') continue
+    const cells: string[] = []
+    for (const cellNode of rowNode.children ?? []) {
+      if (cellNode.type !== 'tableCell') continue
+      const cellText = (cellNode.children ?? [])
+        .map((child) => collectMammothText(child, { prevBlank: false }).trim())
+        .filter(Boolean)
+        .join(' ')
+      cells.push(cellText)
+    }
+    if (cells.some((cell) => cell.trim())) rows.push(cells)
+  }
+  if (!rows.length) return ''
+  const colCount = Math.max(...rows.map((row) => row.length))
+  if (colCount < 2) {
+    return `${rows.flat().filter(Boolean).join('\n\n')}\n\n`
+  }
+  const padded = rows.map((row) => [...row, ...Array.from({ length: colCount - row.length }, () => '')])
+  const header = `| ${padded[0].map(escapeMarkdownCell).join(' | ')} |`
+  const separator = `| ${Array.from({ length: colCount }, () => '---').join(' | ')} |`
+  const body = padded.slice(1).map((row) => `| ${row.map(escapeMarkdownCell).join(' | ')} |`)
+  return `${[header, separator, ...body].join('\n')}\n\n`
+}
+
 function collectMammothText(node: MammothNode, state: { prevBlank: boolean }): string {
+  if (node.type === 'table') {
+    state.prevBlank = false
+    return formatMammothTable(node)
+  }
   if (node.type === 'run') {
     const raw = (node.children ?? []).map((child) => {
       if (child.type === 'text') return child.value ?? ''

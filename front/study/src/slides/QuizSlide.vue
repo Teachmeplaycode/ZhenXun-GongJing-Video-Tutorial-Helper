@@ -1,16 +1,33 @@
 <script setup lang="ts">
-import { ArrowLeft, ArrowRight } from 'lucide-vue-next'
+import { ArrowLeft, ArrowRight, CheckCircle2, Sparkles, XCircle } from 'lucide-vue-next'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import QuizCard from '../components/QuizCard.vue'
 import ProgrammingWorkbench from '../components/ProgrammingWorkbench.vue'
 import QuestionStrip from '../components/QuestionStrip.vue'
 import QuestionNumbers from '../components/QuestionNumbers.vue'
+import MathText from '../components/MathText.vue'
+import QuestionFigures from '../components/QuestionFigures.vue'
 import { useReviewStore } from '../stores/review'
 import { isChoiceQuestion, isVisualOnlyQuestion } from '../services/questions/visualQuestion'
+import { isMathQuestionType } from '../services/questions/mathResponse'
+import { usesRuleBasedScore } from '../services/grading/grader'
+import { canRequestLanguageReview } from '../services/judge/languageReview'
+import { canGenerateQuestionExplanation } from '../services/importers/questionExplanation'
 import { hasQuestionAnswer } from '../stores/reviewHelpers'
+import type { QuizGradingMode } from '../services/db/uiPrefs'
 
 const store = useReviewStore()
 const currentQuestion = computed(() => store.quizQuestions[store.activeQuestionIndex])
+const liveCurrentQuestion = computed(() => {
+  const q = currentQuestion.value
+  if (!q) return undefined
+  const live = store.currentSet?.questions.find((item) => item.id === q.id)
+  if (!live) return q
+  if (!q.explanation?.trim() && live.explanation?.trim()) {
+    return { ...q, explanation: live.explanation, explanationSource: live.explanationSource, explanationFigureAssetIds: live.explanationFigureAssetIds ?? q.explanationFigureAssetIds }
+  }
+  return q
+})
 const showWorkbench = computed(() => currentQuestion.value?.type === 'code' && !isVisualOnlyQuestion(currentQuestion.value))
 const currentSource = computed(() => {
   const value = currentQuestion.value ? store.answers[currentQuestion.value.id] : ''
@@ -22,8 +39,45 @@ const editingAnswerImage = ref(false)
 const total = computed(() => store.quizQuestions.length)
 const unanswered = computed(() => total.value - store.answeredCount)
 const locked = computed(() => runningCode.value || editingAnswerImage.value || store.submitting)
+const gradingMode = computed(() => store.uiPrefs.gradingMode)
+const instantMode = computed(() => gradingMode.value === 'instant')
+const currentInstantResult = computed(() => currentQuestion.value ? store.instantChecks[currentQuestion.value.id] : undefined)
+const currentChecking = computed(() => Boolean(currentQuestion.value && store.checkingQuestions[currentQuestion.value.id]))
+const currentAnswered = computed(() => Boolean(currentQuestion.value && hasQuestionAnswer(currentQuestion.value, store.answers[currentQuestion.value.id])))
+const currentMath = computed(() => Boolean(currentQuestion.value && isMathQuestionType(currentQuestion.value.type)))
+const currentExpectedAnswer = computed(() => {
+  const res = currentInstantResult.value
+  if (!res) return ''
+  return res.expectedAnswer.trim() || res.languageReview?.referenceAnswer.trim() || ''
+})
+const currentExplanation = computed(() => liveCurrentQuestion.value?.explanation?.trim() || '')
+const currentExplanationSource = computed(() => liveCurrentQuestion.value?.explanationSource)
+const currentExplanationFigures = computed(() => liveCurrentQuestion.value?.explanationFigureAssetIds)
+const currentIsRuleScored = computed(() => Boolean(currentInstantResult.value && usesRuleBasedScore(currentInstantResult.value)))
+const canGenerateCurrentExplanation = computed(() => Boolean(
+  currentInstantResult.value
+  && !currentChecking.value
+  && currentIsRuleScored.value
+  && !currentExplanation.value
+  && liveCurrentQuestion.value
+  && canGenerateQuestionExplanation(liveCurrentQuestion.value, store.currentSet?.origin),
+))
+const canRequestInstantAi = computed(() => Boolean(
+  currentInstantResult.value
+  && !currentChecking.value
+  && !currentIsRuleScored.value
+  && canRequestLanguageReview(currentInstantResult.value),
+))
+const prefetchedCount = computed(() => Object.keys(store.prefetchedReviews).length)
 // "auto" keeps numbers while they still fit comfortably, and switches to the strip for long rounds.
 const numberNav = computed(() => store.uiPrefs.quizNav === 'numbers' || (store.uiPrefs.quizNav === 'auto' && total.value <= 40))
+
+function setGradingMode(mode: QuizGradingMode) {
+  store.setUiPrefs({ gradingMode: mode })
+  if (mode === 'submit' && currentQuestion.value && currentAnswered.value) {
+    void store.prefetchQuestionReview(currentQuestion.value.id)
+  }
+}
 
 function submit() {
   if (locked.value) return
@@ -36,8 +90,7 @@ function submit() {
 }
 
 function jump(index: number) {
-  store.activeQuestionIndex = index
-  store.persistQuizDraft()
+  store.jumpToQuestion(index)
 }
 
 function isDone(index: number): boolean {
@@ -47,19 +100,48 @@ function isDone(index: number): boolean {
 }
 
 let advanceTimer: ReturnType<typeof setTimeout> | undefined
+let prefetchTimer: ReturnType<typeof setTimeout> | undefined
 
-/** Single-answer questions move on by themselves after a short beat, so the choice is still visible. */
+/** Single-answer questions move on by themselves after a short beat (or grade immediately in instant mode). */
 function onAnswer(questionId: string, value: string | string[]) {
   store.setAnswer(questionId, value)
   clearTimeout(advanceTimer)
+  clearTimeout(prefetchTimer)
   const question = currentQuestion.value
-  if (!store.uiPrefs.autoAdvance || !question || question.id !== questionId || isVisualOnlyQuestion(question)) return
+  if (!question || question.id !== questionId || isVisualOnlyQuestion(question)) return
   const single = question.type === 'true_false' || (isChoiceQuestion(question) && !/^[A-H]{2,}$/.test(question.answer))
-  if (!single || store.activeQuestionIndex >= total.value - 1) return
+
+  if (instantMode.value) {
+    if (single) {
+      void store.checkQuestionNow(questionId)
+    }
+    return
+  }
+
+  // Submit mode: silently pre-grade answered subjective/incomplete-key questions in background.
+  if (hasQuestionAnswer(question, value)) {
+    const delay = single ? 200 : 1400
+    prefetchTimer = setTimeout(() => {
+      if (!store.submitting && store.uiPrefs.gradingMode === 'submit') {
+        void store.prefetchQuestionReview(questionId)
+      }
+    }, delay)
+  }
+
+  if (!store.uiPrefs.autoAdvance || !single || store.activeQuestionIndex >= total.value - 1) return
   const index = store.activeQuestionIndex
   advanceTimer = setTimeout(() => {
     if (store.activeQuestionIndex === index && !locked.value) store.nextQuestion()
   }, 320)
+}
+
+function instantStatusText(): string {
+  if (currentChecking.value) return currentIsRuleScored.value ? '生成解析中…' : 'AI 判题中…'
+  const status = currentInstantResult.value?.status
+  if (status === 'correct') return '回答正确'
+  if (status === 'partial') return '部分正确'
+  if (status === 'wrong') return '回答有误'
+  return '待核对'
 }
 
 function onKey(event: KeyboardEvent) {
@@ -74,6 +156,7 @@ onMounted(() => window.addEventListener('keydown', onKey))
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKey)
   clearTimeout(advanceTimer)
+  clearTimeout(prefetchTimer)
 })
 </script>
 
@@ -83,12 +166,41 @@ onBeforeUnmount(() => {
       <div class="quiz-bar__status">
         <strong class="num">{{ store.activeQuestionIndex + 1 }}<span> / {{ total }}</span></strong>
         <span class="muted small">已答 {{ store.answeredCount }}</span>
+        <span
+          v-if="!instantMode && (store.prefetchingCount > 0 || prefetchedCount > 0)"
+          class="quiz-bar__prefetch muted small"
+          role="status"
+        >
+          {{ store.prefetchingCount > 0 ? '后台预判中…' : `已预判 ${prefetchedCount} 题` }}
+        </span>
       </div>
       <QuestionNumbers v-if="numberNav" :count="total" :active="store.activeQuestionIndex" :done="isDone" :disabled="locked" @jump="jump" />
       <QuestionStrip v-else :count="total" :active="store.activeQuestionIndex" :done="isDone" :disabled="locked" @jump="jump" />
-      <button class="btn-dark" type="button" :disabled="!total || locked" @click="submit">
-        {{ store.answerReviewProgress ? `AI 判题 ${store.answerReviewProgress.completed}/${store.answerReviewProgress.total}` : store.submitting ? '判分中…' : confirmSubmit ? '确认交卷' : '交卷' }}
-      </button>
+      <div class="quiz-bar__actions">
+        <div class="quiz-mode-switch" role="radiogroup" aria-label="判题方式">
+          <button
+            type="button"
+            role="radio"
+            :aria-checked="instantMode"
+            :class="{ active: instantMode }"
+            :disabled="locked"
+            title="答完一题立刻判分并查看解析"
+            @click="setGradingMode('instant')"
+          >逐题判</button>
+          <button
+            type="button"
+            role="radio"
+            :aria-checked="!instantMode"
+            :class="{ active: !instantMode }"
+            :disabled="locked"
+            title="全部做完后统一交卷，作答时后台静默预判"
+            @click="setGradingMode('submit')"
+          >交卷判</button>
+        </div>
+        <button class="btn-dark" type="button" :disabled="!total || locked" @click="submit">
+          {{ store.answerReviewProgress ? `AI 判题 ${store.answerReviewProgress.completed}/${store.answerReviewProgress.total}` : store.submitting ? '判分中…' : confirmSubmit ? '确认交卷' : '交卷' }}
+        </button>
+      </div>
     </header>
 
     <div v-if="confirmSubmit" class="banner" role="alert">
@@ -115,18 +227,104 @@ onBeforeUnmount(() => {
         @submit="store.recordCodeSubmission"
         @busy="runningCode = $event"
       />
-      <QuizCard
-        v-else-if="currentQuestion"
-        :key="currentQuestion.id"
-        :question="currentQuestion"
-        :index="store.activeQuestionIndex"
-        :total="total"
-        :value="store.answers[currentQuestion.id]"
-        :asset-url="currentQuestion.visual ? store.assetUrls[currentQuestion.visual.assetId] : undefined"
-        :figure-urls="store.assetUrls"
-        @answer="onAnswer"
-        @busy="editingAnswerImage = $event"
-      />
+      <template v-else-if="currentQuestion">
+        <QuizCard
+          :key="currentQuestion.id"
+          :question="currentQuestion"
+          :index="store.activeQuestionIndex"
+          :total="total"
+          :value="store.answers[currentQuestion.id]"
+          :asset-url="currentQuestion.visual ? store.assetUrls[currentQuestion.visual.assetId] : undefined"
+          :figure-urls="store.assetUrls"
+          @answer="onAnswer"
+          @busy="editingAnswerImage = $event"
+        />
+
+        <div v-if="instantMode && !currentInstantResult && currentAnswered" class="instant-check-bar">
+          <button
+            type="button"
+            class="btn-dark"
+            :disabled="locked || currentChecking"
+            @click="store.checkQuestionNow(currentQuestion.id)"
+          >
+            {{ currentChecking ? 'AI 判题中…' : '判这一题' }}
+          </button>
+        </div>
+
+        <section
+          v-if="instantMode && currentInstantResult"
+          class="instant-feedback card"
+          :class="`instant-feedback--${currentInstantResult.status}`"
+          aria-live="polite"
+        >
+          <header class="instant-feedback__head">
+            <span class="instant-feedback__badge">
+              <CheckCircle2 v-if="currentInstantResult.status === 'correct'" :size="16" />
+              <XCircle v-else-if="currentInstantResult.status === 'wrong'" :size="16" />
+              <Sparkles v-else :size="16" />
+              {{ instantStatusText() }}
+            </span>
+            <span v-if="!currentChecking" class="instant-feedback__score">
+              {{ Math.round(currentInstantResult.score * 100) }} 分
+            </span>
+            <div class="instant-feedback__actions">
+              <button
+                v-if="canGenerateCurrentExplanation"
+                type="button"
+                class="btn-ghost btn-sm"
+                :disabled="locked || currentChecking"
+                @click="store.checkQuestionNow(currentQuestion.id, { includeAiFeedback: true })"
+              >
+                <Sparkles :size="14" /> 生成解析
+              </button>
+              <button
+                v-else-if="canRequestInstantAi"
+                type="button"
+                class="btn-ghost btn-sm"
+                :disabled="locked || currentChecking"
+                @click="store.checkQuestionNow(currentQuestion.id, { includeAiFeedback: true })"
+              >
+                <Sparkles :size="14" /> AI 点评
+              </button>
+              <button
+                v-if="store.activeQuestionIndex < total - 1"
+                type="button"
+                class="btn-outline btn-sm"
+                :disabled="locked"
+                @click="store.nextQuestion"
+              >
+                下一题 <ArrowRight :size="14" />
+              </button>
+            </div>
+          </header>
+
+          <div v-if="currentExpectedAnswer" class="instant-feedback__block">
+            <strong>标准答案</strong>
+            <p><MathText :text="currentExpectedAnswer" :infer="currentMath" :math-only="currentQuestion.type === 'calculation'" /></p>
+          </div>
+
+          <div v-if="currentExplanation || currentExplanationFigures?.length" class="instant-feedback__block">
+            <strong>{{ currentExplanationSource === 'ai' ? 'AI 解析' : '解析' }}</strong>
+            <p v-if="currentExplanation"><MathText :text="currentExplanation" :infer="currentMath" /></p>
+            <QuestionFigures :asset-ids="currentExplanationFigures" :asset-urls="store.assetUrls" label="解析图" />
+          </div>
+
+          <div v-if="currentInstantResult.languageReview && !currentIsRuleScored" class="instant-feedback__block">
+            <strong>AI 点评</strong>
+            <p><MathText :text="currentInstantResult.languageReview.summary" :infer="currentMath" /></p>
+            <ol v-if="currentInstantResult.languageReview.issues.length" class="instant-feedback__issues">
+              <li v-for="(issue, idx) in currentInstantResult.languageReview.issues" :key="idx">
+                <span v-if="issue.suggestion"><strong>建议：</strong><MathText :text="issue.suggestion" :infer="currentMath" /></span>
+                <span v-if="issue.reason" class="muted">（{{ issue.reason }}）</span>
+              </li>
+            </ol>
+          </div>
+
+          <p v-else-if="currentInstantResult.detail && (currentInstantResult.detail.startsWith('AI 判题未完成') || currentInstantResult.detail.startsWith('解析生成未完成'))" class="muted small">
+            {{ currentInstantResult.detail }}
+          </p>
+        </section>
+      </template>
       <div v-else class="empty-panel card">
         <p>这一轮没有可作答的题目。</p>
         <button class="btn-dark" type="button" @click="store.goTo(2)">调整练习设置</button>
@@ -144,3 +342,134 @@ onBeforeUnmount(() => {
     </footer>
   </section>
 </template>
+
+<style scoped>
+.quiz-bar__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  flex-shrink: 0;
+}
+
+.quiz-bar__prefetch {
+  padding: 2px 9px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--soft);
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.quiz-mode-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--soft);
+}
+
+.quiz-mode-switch button {
+  min-height: 28px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.quiz-mode-switch button:hover:not(.active):not(:disabled) {
+  color: var(--ink);
+  background: var(--study-hover, var(--blue-wash));
+}
+
+.quiz-mode-switch button.active {
+  background: var(--study-accent, var(--ink));
+  color: var(--study-accent-ink, var(--panel-solid));
+  box-shadow: inset 0 0 0 1px var(--study-control-edge, transparent);
+}
+
+.instant-check-bar {
+  display: flex;
+  justify-content: flex-end;
+  max-width: 820px;
+  width: 100%;
+  margin: 0.75rem auto 0;
+}
+
+.instant-feedback {
+  max-width: 820px;
+  width: 100%;
+  margin: 0.85rem auto 0;
+  padding: 1rem 1.25rem;
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--line-strong);
+  background: var(--panel);
+  color: var(--ink);
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+}
+
+.instant-feedback--correct {
+  border-left-color: var(--mint, #2f855a);
+}
+
+.instant-feedback--partial {
+  border-left-color: var(--amber, #b7791f);
+}
+
+.instant-feedback--wrong {
+  border-left-color: var(--alert, #c53030);
+}
+
+.instant-feedback__head {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+}
+
+.instant-feedback__badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-weight: 600;
+}
+
+.instant-feedback__score {
+  font-size: 0.9rem;
+  color: var(--muted);
+}
+
+.instant-feedback__actions {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.instant-feedback__block {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.instant-feedback__block p {
+  margin: 0;
+}
+
+.instant-feedback__issues {
+  margin: 0.25rem 0 0;
+  padding-left: 1.2rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+</style>

@@ -42,6 +42,7 @@ import {
   listSnapshots,
   saveMistakes,
   saveSnapshot,
+  updateBankSupplement,
 } from '../services/db/indexedDb'
 import { applyLanguageReview, canSelfAssessResult, gradeQuestion, gradeQuiz, isManualAssessment, isScoreIncluded, summarizeScore, usesRuleBasedScore } from '../services/grading/grader'
 import { canonicalChoiceKey, validateIntakeQuestion } from '../services/importers/intakeQuestion'
@@ -61,6 +62,7 @@ import { isChoiceQuestion } from '../services/questions/visualQuestion'
 import { restoreLegacyWriting } from '../services/questions/legacyWriting'
 import { buildQuizSession } from '../services/quiz/session'
 import { aiRequest, getAiSettings, PENDING_IMPORT_KEY, startAiImport, startKnowledgeImport, waitForAiImport } from '../services/importers/aiImporter'
+import { canGenerateQuestionExplanation, requestQuestionExplanations } from '../services/importers/questionExplanation'
 import { fetchAssistStatus, hintPenalty, writeAssistSettings, type AssistSettings } from '../services/assist/answerAssist'
 import { scheduleRecall } from '../services/knowledge/recall'
 import { ratingsFromRound } from '../services/knowledge/roundMemory'
@@ -78,8 +80,13 @@ import {
 import * as reviewGetters from './reviewGetters'
 import { createReviewState, type FileBatchSettings, type SettingsTab, type Station } from './reviewState'
 import { requestCodeReview } from '../services/judge/codeReview'
-import { needsLanguageReview, requestLanguageReview } from '../services/judge/languageReview'
+import { canRequestLanguageReview, needsLanguageReview, requestLanguageReview } from '../services/judge/languageReview'
 import { writeUiPrefs, type UiPrefs } from '../services/db/uiPrefs'
+
+function answerSignature(value: string | string[] | undefined): string {
+  if (Array.isArray(value)) return JSON.stringify(value)
+  return typeof value === 'string' ? value : ''
+}
 
 const PENDING_KNOWLEDGE_SET_KEY = 'review.pending-knowledge-set'
 
@@ -87,6 +94,7 @@ let ocrPollTimer: ReturnType<typeof setTimeout> | null = null
 let ocrPollGeneration = 0
 let fileImportController: AbortController | null = null
 const retryingOrganizations = new Set<string>()
+const pendingExplanations = new Map<string, Promise<string>>()
 
 export const useReviewStore = defineStore('review', {
   state: createReviewState,
@@ -1085,6 +1093,10 @@ export const useReviewStore = defineStore('review', {
       if (!quizQuestions.length) return
       this.quizQuestions = quizQuestions
       this.answers = {}
+      this.instantChecks = {}
+      this.checkingQuestions = {}
+      this.prefetchedReviews = {}
+      this.prefetchingCount = 0
       this.codeSubmissions = {}
       this.codeReviews = {}
       this.codeLanguages = {}
@@ -1101,6 +1113,9 @@ export const useReviewStore = defineStore('review', {
     setAnswer(questionId: string, value: string | string[]) {
       if (this.submitting) return
       this.answers[questionId] = value
+      delete this.instantChecks[questionId]
+      const sig = answerSignature(value)
+      if (this.prefetchedReviews[questionId]?.signature !== sig) delete this.prefetchedReviews[questionId]
       if (this.codeSubmissions[questionId]?.source !== value) delete this.codeSubmissions[questionId]
       this.persistQuizDraft()
     },
@@ -1122,14 +1137,258 @@ export const useReviewStore = defineStore('review', {
       this.persistQuizDraft()
     },
 
-    nextQuestion() {
-      this.activeQuestionIndex = Math.min(this.activeQuestionIndex + 1, this.quizQuestions.length - 1)
+    jumpToQuestion(index: number) {
+      const clamped = Math.max(0, Math.min(index, this.quizQuestions.length - 1))
+      const leaving = this.quizQuestions[this.activeQuestionIndex]
+      if (leaving && clamped !== this.activeQuestionIndex && this.uiPrefs.gradingMode === 'submit') {
+        void this.prefetchQuestionReview(leaving.id)
+      }
+      this.activeQuestionIndex = clamped
       this.persistQuizDraft()
     },
 
+    nextQuestion() {
+      this.jumpToQuestion(this.activeQuestionIndex + 1)
+    },
+
     previousQuestion() {
-      this.activeQuestionIndex = Math.max(this.activeQuestionIndex - 1, 0)
-      this.persistQuizDraft()
+      this.jumpToQuestion(this.activeQuestionIndex - 1)
+    },
+
+    syncLiveQuestion(question: QuizQuestion): QuizQuestion {
+      const live = this.currentSet?.questions.find((item) => item.id === question.id)
+      if (!live) return question
+      if (!question.explanation?.trim() && live.explanation?.trim()) {
+        question.explanation = live.explanation
+        question.explanationSource = live.explanationSource
+      }
+      if (!question.explanationFigureAssetIds?.length && live.explanationFigureAssetIds?.length) {
+        question.explanationFigureAssetIds = [...live.explanationFigureAssetIds]
+      }
+      return question
+    },
+
+    async ensureQuestionExplanation(questionId: string): Promise<string> {
+      const studySet = this.currentSet
+      const quizQuestion = this.quizQuestions.find((item) => item.id === questionId)
+      const bankQuestion = studySet?.questions.find((item) => item.id === questionId)
+      const target = bankQuestion ?? quizQuestion
+      if (!target) return ''
+      if (quizQuestion) this.syncLiveQuestion(quizQuestion)
+      const existing = target.explanation?.trim() || quizQuestion?.explanation?.trim() || ''
+      if (existing) return existing
+      if (!canGenerateQuestionExplanation(target, studySet?.origin)) return ''
+      const key = `${studySet?.id ?? ''}::${questionId}`
+      const inFlight = pendingExplanations.get(key)
+      if (inFlight) return inFlight
+      const task = (async () => {
+        const response = await requestQuestionExplanations([target])
+        const explanation = response.explanations[target.id]?.trim() ?? ''
+        if (!explanation) return ''
+        if (bankQuestion && !bankQuestion.explanation?.trim()) {
+          bankQuestion.explanation = explanation
+          bankQuestion.explanationSource = 'ai'
+        }
+        if (quizQuestion && !quizQuestion.explanation?.trim()) {
+          quizQuestion.explanation = explanation
+          quizQuestion.explanationSource = 'ai'
+        }
+        if (this.instantChecks[questionId] && !this.instantChecks[questionId].question.explanation?.trim()) {
+          this.instantChecks[questionId] = {
+            ...this.instantChecks[questionId],
+            question: { ...this.instantChecks[questionId].question, explanation, explanationSource: 'ai' },
+          }
+        }
+        const resIdx = this.results.findIndex((item) => item.question.id === questionId)
+        if (resIdx >= 0 && !this.results[resIdx].question.explanation?.trim()) {
+          this.results[resIdx] = {
+            ...this.results[resIdx],
+            question: { ...this.results[resIdx].question, explanation, explanationSource: 'ai' },
+          }
+          this.results = [...this.results]
+        }
+        if (studySet) {
+          await updateBankSupplement(studySet.id, (bank) => {
+            const item = bank.questions.find((q) => q.id === questionId)
+            if (item && !item.explanation?.trim()) {
+              item.explanation = explanation
+              item.explanationSource = 'ai'
+            }
+          }).catch(() => undefined)
+        }
+        return explanation
+      })().finally(() => {
+        if (pendingExplanations.get(key) === task) pendingExplanations.delete(key)
+      })
+      pendingExplanations.set(key, task)
+      return task
+    },
+
+    async prefetchQuestionReview(questionId: string) {
+      if (this.submitting || this.uiPrefs.gradingMode !== 'submit') return
+      const questions = this.quizQuestions
+      const question = questions.find((item) => item.id === questionId)
+      if (!question || question.type === 'code') return
+      this.syncLiveQuestion(question)
+      const userAnswer = this.answers[questionId]
+      if (userAnswer === undefined) return
+      const grade = gradeQuestion(question, userAnswer, this.codeSubmissions[questionId], this.codeReviews[questionId])
+      if (usesRuleBasedScore(grade)) {
+        if (!question.explanation?.trim() && canGenerateQuestionExplanation(question, this.currentSet?.origin)) {
+          this.prefetchingCount += 1
+          try {
+            await this.ensureQuestionExplanation(questionId)
+          } catch {
+            // Silent background explanation fill ignores transient errors.
+          } finally {
+            this.prefetchingCount = Math.max(0, this.prefetchingCount - 1)
+          }
+        }
+        return
+      }
+      if (!needsLanguageReview(grade)) return
+      const sig = answerSignature(userAnswer)
+      if (this.prefetchedReviews[questionId]?.signature === sig) return
+      this.prefetchingCount += 1
+      try {
+        const visual = question.visual
+        const review = await requestLanguageReview(grade, visual ? this.assetUrls[visual.assetId] : undefined)
+        if (this.quizQuestions !== questions) return
+        if (answerSignature(this.answers[questionId]) !== sig) return
+        this.prefetchedReviews[questionId] = { signature: sig, review }
+      } catch {
+        // Silent background pre-grading ignores transient failures; submit will retry if still needed.
+      } finally {
+        this.prefetchingCount = Math.max(0, this.prefetchingCount - 1)
+      }
+    },
+
+    async checkQuestionNow(questionId: string, options?: { includeAiFeedback?: boolean }) {
+      if (this.submitting) return
+      const questions = this.quizQuestions
+      const question = questions.find((item) => item.id === questionId)
+      if (!question) return
+      this.syncLiveQuestion(question)
+      const userAnswer = this.answers[questionId]
+      if (userAnswer === undefined) return
+      const sig = answerSignature(userAnswer)
+      const grade = gradeQuestion(question, userAnswer, this.codeSubmissions[questionId], this.codeReviews[questionId])
+      const prefetched = this.prefetchedReviews[questionId]
+      if (prefetched && prefetched.signature === sig) {
+        applyLanguageReview(grade, prefetched.review, usesRuleBasedScore(grade))
+      }
+      this.instantChecks[questionId] = { ...grade }
+
+      // Rule-scored objective questions directly reuse (or generate & cache) the bank's concept explanation
+      // instead of asking the grader model for a redundant "chose B, full marks" sentence.
+      if (usesRuleBasedScore(grade)) {
+        const hasExplanation = Boolean(question.explanation?.trim())
+        if (hasExplanation) return
+        if (!options?.includeAiFeedback && grade.status === 'correct') return
+        if (this.checkingQuestions[questionId]) return
+        this.checkingQuestions[questionId] = true
+        try {
+          if (canGenerateQuestionExplanation(question, this.currentSet?.origin)) {
+            await this.ensureQuestionExplanation(questionId)
+            return
+          }
+          if (options?.includeAiFeedback && canRequestLanguageReview(grade)) {
+            const visual = question.visual
+            const review = await requestLanguageReview(grade, visual ? this.assetUrls[visual.assetId] : undefined)
+            if (this.quizQuestions !== questions || answerSignature(this.answers[questionId]) !== sig) return
+            applyLanguageReview(grade, review, true)
+            this.prefetchedReviews[questionId] = { signature: sig, review }
+            this.instantChecks[questionId] = { ...grade }
+          }
+        } catch (error) {
+          if (this.quizQuestions !== questions || answerSignature(this.answers[questionId]) !== sig) return
+          const message = error instanceof Error ? error.message : '解析服务暂时不可用'
+          this.instantChecks[questionId] = { ...grade, detail: `解析生成未完成：${message}` }
+        } finally {
+          delete this.checkingQuestions[questionId]
+        }
+        return
+      }
+
+      const shouldRequestAi = needsLanguageReview(grade) || (Boolean(options?.includeAiFeedback) && canRequestLanguageReview(grade))
+      if (!shouldRequestAi) return
+      if (this.checkingQuestions[questionId]) return
+      this.checkingQuestions[questionId] = true
+      try {
+        const visual = question.visual
+        const review = await requestLanguageReview(grade, visual ? this.assetUrls[visual.assetId] : undefined)
+        if (this.quizQuestions !== questions || answerSignature(this.answers[questionId]) !== sig) return
+        applyLanguageReview(grade, review, usesRuleBasedScore(grade))
+        this.prefetchedReviews[questionId] = { signature: sig, review }
+        this.instantChecks[questionId] = { ...grade }
+      } catch (error) {
+        if (this.quizQuestions !== questions || answerSignature(this.answers[questionId]) !== sig) return
+        const message = error instanceof Error ? error.message : '判题服务暂时不可用'
+        this.instantChecks[questionId] = { ...grade, detail: `AI 判题未完成：${message}` }
+      } finally {
+        delete this.checkingQuestions[questionId]
+      }
+    },
+
+    async requestReviewForResult(questionId: string) {
+      if (this.submitting || this.checkingQuestions[questionId]) return
+      const index = this.results.findIndex((item) => item.question.id === questionId)
+      if (index < 0) return
+      const target = this.results[index]
+      this.syncLiveQuestion(target.question)
+      const currentAttemptId = this.attemptId
+      if (usesRuleBasedScore(target) && !target.question.explanation?.trim() && canGenerateQuestionExplanation(target.question, this.currentSet?.origin)) {
+        this.checkingQuestions[questionId] = true
+        try {
+          await this.ensureQuestionExplanation(questionId)
+        } catch (error) {
+          if (this.attemptId === currentAttemptId) {
+            const message = error instanceof Error ? error.message : '解析服务暂时不可用'
+            target.detail = `解析生成未完成：${message}`
+            this.results = [...this.results]
+          }
+        } finally {
+          delete this.checkingQuestions[questionId]
+        }
+        return
+      }
+      if (!canRequestLanguageReview(target)) return
+      this.checkingQuestions[questionId] = true
+      try {
+        const keepScore = usesRuleBasedScore(target) || (target.status !== 'review' && isScoreIncluded(target))
+        const savedScore = keepScore ? target.score / hintPenalty(target.hintsUsed ?? 0) : undefined
+        const visual = target.question.visual
+        const review = await requestLanguageReview(target, visual ? this.assetUrls[visual.assetId] : undefined, savedScore)
+        if (this.attemptId !== currentAttemptId) return
+        applyLanguageReview(target, review, keepScore)
+        if (!keepScore && target.hintsUsed) {
+          target.score *= hintPenalty(target.hintsUsed)
+          target.detail += ` · 使用 ${target.hintsUsed} 次提示`
+        }
+        this.results = [...this.results]
+        if (this.latestAttempt && this.latestAttempt.id === currentAttemptId) {
+          const studySetId = this.latestAttempt.studySetId
+          await reviseAttemptLanguageReviews({ ...this.latestAttempt, results: this.results })
+          const [attempts, stats, mistakes] = await Promise.all([
+            listAttempts(studySetId), listReviewStats(studySetId), listMistakes(studySetId),
+          ])
+          if (this.attemptId === currentAttemptId && this.currentSet?.id === studySetId) {
+            const saved = attempts.find((item) => item.id === currentAttemptId)
+            this.latestAttempt = saved ?? attempts[0] ?? { ...this.latestAttempt, results: this.results }
+            this.reviewStats = stats
+            this.mistakes = mistakes
+            if (saved) this.results = saved.results
+          }
+        }
+      } catch (error) {
+        if (this.attemptId === currentAttemptId) {
+          const message = error instanceof Error ? error.message : '判题服务暂时不可用'
+          target.detail = `AI 判题未完成：${message}`
+          this.results = [...this.results]
+        }
+      } finally {
+        delete this.checkingQuestions[questionId]
+      }
     },
 
     async submitQuiz() {
@@ -1141,6 +1400,7 @@ export const useReviewStore = defineStore('review', {
       const masteryBefore = new Map([...this.knowledgeMastery].map(([id, entry]) => [id, entry.mastery]))
       try {
         const createdAt = Date.now()
+        for (const question of questions) this.syncLiveQuestion(question)
         const answers = Object.entries(this.answers).map<UserAnswer>(([questionId, value]) => ({
           questionId,
           value,
@@ -1175,6 +1435,16 @@ export const useReviewStore = defineStore('review', {
           }
         }
         const isCurrent = () => this.quizQuestions === questions && this.currentSet?.id === studySetId
+        for (const grade of results) {
+          const sig = answerSignature(grade.userAnswer)
+          const instant = this.instantChecks[grade.question.id]
+          const prefetched = this.prefetchedReviews[grade.question.id]
+          const cachedReview = (instant?.languageReview && answerSignature(instant.userAnswer) === sig ? instant.languageReview : undefined)
+            ?? (prefetched && prefetched.signature === sig ? prefetched.review : undefined)
+          if (cachedReview && !grade.languageReview && !grade.codeReview) {
+            applyLanguageReview(grade, cachedReview, usesRuleBasedScore(grade))
+          }
+        }
         await this.reviewLanguageAnswers(results, isCurrent)
         if (!isCurrent()) return
         this.applyHintPenalty(results)

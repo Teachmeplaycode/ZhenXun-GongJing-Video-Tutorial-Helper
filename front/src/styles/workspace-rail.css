@@ -231,12 +231,14 @@ html[data-desktop='darwin'] .workspace-rail {
 }
 
 html[data-desktop] .workspace-rail,
-html[data-desktop] .topbar {
+html[data-desktop] .topbar,
+html[data-desktop] .desktop-sidebar__head {
   -webkit-app-region: drag;
 }
 
 html[data-desktop] .workspace-rail :is(button, a, input, [role='button']),
-html[data-desktop] .topbar :is(button, a, input, textarea, select, [role='button'], [role='tab']) {
+html[data-desktop] .topbar :is(button, a, input, textarea, select, [role='button'], [role='tab']),
+html[data-desktop] .desktop-sidebar__head :is(button, a, input, [role='button']) {
   -webkit-app-region: no-drag;
 }
 

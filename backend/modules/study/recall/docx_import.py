@@ -144,10 +144,83 @@ def _paragraph_text(paragraph):
     return "".join(value for kind, value in _iter_paragraph_tokens(paragraph) if kind == "text")
 
 
+def _iter_body_blocks(root):
+    """Yield ('p', elem) and ('tbl', elem) blocks in document order from word/document.xml."""
+    body = root.find(f"{{{WORD_NS}}}body")
+    if body is None:
+        return
+
+    def walk(container):
+        for child in container:
+            if child.tag == f"{{{WORD_NS}}}p":
+                yield ("p", child)
+            elif child.tag == f"{{{WORD_NS}}}tbl":
+                yield ("tbl", child)
+            elif child.tag in {f"{{{WORD_NS}}}sdt", f"{{{WORD_NS}}}sdtContent", f"{{{WORD_NS}}}ins"}:
+                yield from walk(child)
+
+    yield from walk(body)
+
+
+def _escape_md_cell(text: str) -> str:
+    cleaned = re.sub(r"\s*\n\s*", " ", text.strip())
+    return cleaned.replace("|", "\\|")
+
+
+def _table_rows_to_markdown(rows: list[list[str]]) -> list[str]:
+    if not rows:
+        return []
+    col_count = max((len(row) for row in rows), default=0)
+    if col_count < 2:
+        return [cell for row in rows for cell in row if cell.strip()]
+    padded = [row + [""] * (col_count - len(row)) for row in rows]
+    header = "| " + " | ".join(_escape_md_cell(c) for c in padded[0]) + " |"
+    separator = "| " + " | ".join("---" for _ in range(col_count)) + " |"
+    body_lines = ["| " + " | ".join(_escape_md_cell(c) for c in row) + " |" for row in padded[1:]]
+    return [header, separator, *body_lines]
+
+
+def _extract_cell_text(tc, render_paragraph) -> str:
+    parts: list[str] = []
+    for child in tc:
+        if child.tag == f"{{{WORD_NS}}}p":
+            text = render_paragraph(child).strip()
+            if text:
+                parts.append(text)
+        elif child.tag == f"{{{WORD_NS}}}tbl":
+            for nested_tr in child.findall(f"{{{WORD_NS}}}tr"):
+                nested_cells = [_extract_cell_text(nested_tc, render_paragraph) for nested_tc in nested_tr.findall(f"{{{WORD_NS}}}tc")]
+                nested_row = " / ".join(c for c in nested_cells if c)
+                if nested_row:
+                    parts.append(nested_row)
+        elif child.tag == f"{{{WORD_NS}}}sdt":
+            sdt_content = child.find(f"{{{WORD_NS}}}sdtContent")
+            if sdt_content is not None:
+                nested = _extract_cell_text(sdt_content, render_paragraph)
+                if nested:
+                    parts.append(nested)
+    return " ".join(parts)
+
+
+def _extract_table_lines(table, render_paragraph=_paragraph_text) -> list[str]:
+    rows: list[list[str]] = []
+    for tr in table.findall(f"{{{WORD_NS}}}tr"):
+        cells = [_extract_cell_text(tc, render_paragraph) for tc in tr.findall(f"{{{WORD_NS}}}tc")]
+        if any(cell.strip() for cell in cells):
+            rows.append(cells)
+    return _table_rows_to_markdown(rows)
+
+
 def extract_docx_text(content):
     try:
         with zipfile.ZipFile(io.BytesIO(content)) as archive:
-            return "\n".join(_paragraph_text(paragraph) for paragraph in _document(archive).findall(PARAGRAPHS))
+            lines: list[str] = []
+            for kind, elem in _iter_body_blocks(_document(archive)):
+                if kind == "p":
+                    lines.append(_paragraph_text(elem))
+                else:
+                    lines.extend(_extract_table_lines(elem))
+            return "\n".join(lines)
     except (zipfile.BadZipFile, KeyError, ElementTree.ParseError) as error:
         raise ValueError("无法读取 Word 文件，请确认文件为有效的 docx") from error
 
@@ -204,14 +277,16 @@ def _read_asset(archive, path, remaining):
 def extract_docx_figures(content):
     try:
         with zipfile.ZipFile(io.BytesIO(content)) as archive:
-            paragraphs = _document(archive).findall(PARAGRAPHS)
+            blocks = list(_iter_body_blocks(_document(archive)))
             relationships = _image_relationships(archive)
             assets_by_path, question_refs, explanation_refs = {}, {}, {}
             lines = []
             in_solution = answer_section = False
             previous_number = None
             missing = seen = total_bytes = 0
-            for paragraph in paragraphs:
+
+            def render_paragraph_with_figures(paragraph):
+                nonlocal missing, seen, total_bytes, in_solution, answer_section, previous_number
                 text = _paragraph_text(paragraph)
                 if REFERENCE_SECTION.fullmatch(text):
                     answer_section = True
@@ -227,8 +302,8 @@ def extract_docx_figures(content):
                 reference = REFERENCE_START.search(text)
                 fragments = []
                 offset = 0
-                for kind, value in _iter_paragraph_tokens(paragraph):
-                    if kind == "text":
+                for tok_kind, value in _iter_paragraph_tokens(paragraph):
+                    if tok_kind == "text":
                         fragments.append(value)
                         offset += len(value)
                         continue
@@ -252,7 +327,13 @@ def extract_docx_figures(content):
                         question_refs[ref] = asset["id"]
                 if reference:
                     in_solution = True
-                lines.append("".join(fragments))
+                return "".join(fragments)
+
+            for block_kind, elem in blocks:
+                if block_kind == "p":
+                    lines.append(render_paragraph_with_figures(elem))
+                else:
+                    lines.extend(_extract_table_lines(elem, render_paragraph_with_figures))
     except (zipfile.BadZipFile, KeyError, ElementTree.ParseError) as error:
         raise ValueError("无法读取 Word 文件，请确认文件为有效的 docx") from error
     assets = [asset for asset in assets_by_path.values() if asset]

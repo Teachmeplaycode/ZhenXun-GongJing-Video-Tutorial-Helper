@@ -626,11 +626,13 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
             post({ type: 'close-quiz-settings' })
             setSettings(null)
           }}>
-          {view === 'practice' && practiceFrameOpen ? (
-            <button className="btn btn--ghost study-workspace__back" type="button" onClick={backToPractice}>
-              <IconArrowLeft size={20} /> 返回练习对话
-            </button>
-          ) : null}
+          <div className="study-workspace__dragbar">
+            {view === 'practice' && practiceFrameOpen ? (
+              <button className="btn btn--ghost study-workspace__back" type="button" onClick={backToPractice}>
+                <IconArrowLeft size={20} /> 返回练习对话
+              </button>
+            ) : null}
+          </div>
           {(!ready || (settingsOpen && !settingsReady)) && showFrame ? (
             <div className="study-workspace__loading" role="status">
               {frameTimedOut ? (

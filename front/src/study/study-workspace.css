@@ -52,11 +52,49 @@
 .study-workspace__frame:modal iframe { background: transparent; }
 .study-workspace__frame iframe[data-opening] { visibility: hidden; }
 
-.study-workspace .study-workspace__back {
-  align-self: flex-start;
+.study-workspace__dragbar {
+  display: flex;
+  align-items: center;
   flex-shrink: 0;
+  width: 100%;
+  min-height: 0;
+  padding: 6px var(--sp-12);
+}
+
+.study-workspace__dragbar:empty {
+  display: none;
+  padding: 0;
+}
+
+.study-workspace__frame:modal .study-workspace__dragbar {
+  display: none;
+}
+
+html[data-desktop] .study-workspace__dragbar {
+  display: flex;
   min-height: 44px;
-  margin: var(--sp-8) var(--sp-12) 0;
+  -webkit-app-region: drag;
+}
+
+html[data-desktop='win32'] .study-workspace__dragbar,
+html[data-desktop='win32'] .study-chat__header {
+  padding-inline-end: 144px;
+}
+
+html[data-desktop] .study-workspace__dragbar :is(button, a, input, [role='button']),
+html[data-desktop] .study-chat__header :is(button, a, input, [role='button']) {
+  -webkit-app-region: no-drag;
+}
+
+html[data-desktop] .study-chat__header {
+  -webkit-app-region: drag;
+}
+
+.study-workspace .study-workspace__back {
+  align-self: center;
+  flex-shrink: 0;
+  min-height: 36px;
+  margin: 0;
   gap: var(--sp-8);
   padding-inline: var(--sp-12) var(--sp-16);
   border: 0;

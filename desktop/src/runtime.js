@@ -152,6 +152,69 @@ function buildBackendEnv({
   return env
 }
 
+const DEFAULT_DESKTOP_PORT = 41890
+
+function isPortAvailable(port, host = '127.0.0.1') {
+  return new Promise((resolve) => {
+    const server = net.createServer()
+    server.unref()
+    server.on('error', () => resolve(false))
+    server.listen(port, host, () => {
+      server.close(() => resolve(true))
+    })
+  })
+}
+
+async function findPreferredPort(preferredPorts = [DEFAULT_DESKTOP_PORT], host = '127.0.0.1') {
+  const seen = new Set()
+  const candidates = []
+  for (const raw of [...preferredPorts, ...Array.from({ length: 10 }, (_, i) => DEFAULT_DESKTOP_PORT + i)]) {
+    const port = Number(raw)
+    if (!Number.isInteger(port) || port < 1024 || port > 65535 || seen.has(port)) continue
+    seen.add(port)
+    candidates.push(port)
+  }
+  for (const port of candidates) {
+    if (await isPortAvailable(port, host)) return port
+  }
+  return findFreePort(host)
+}
+
+/**
+ * Older desktop builds opened on a random ephemeral port every launch, stranding Study IndexedDB
+ * question banks inside `IndexedDB/http_127.0.0.1_<port>.indexeddb.*`. On the first launch after
+ * upgrading to a stable port, pick the most recently active legacy port that has `.indexeddb.blob`
+ * data so existing imported banks reappear automatically.
+ */
+function findLegacyIndexedDbPort(userDataDir, { defaultPort = DEFAULT_DESKTOP_PORT } = {}) {
+  if (!userDataDir) return null
+  const idbDir = path.join(userDataDir, 'IndexedDB')
+  if (!fs.existsSync(idbDir)) return null
+  if (fs.existsSync(path.join(idbDir, `http_127.0.0.1_${defaultPort}.indexeddb.leveldb`))) {
+    return null
+  }
+  let best = null
+  try {
+    for (const entry of fs.readdirSync(idbDir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue
+      const match = /^http_127\.0\.0\.1_(\d+)\.indexeddb\.blob$/.exec(entry.name)
+      if (!match) continue
+      const port = Number(match[1])
+      if (!Number.isInteger(port) || port < 1024 || port > 65535) continue
+      const leveldb = path.join(idbDir, `http_127.0.0.1_${port}.indexeddb.leveldb`)
+      if (!fs.existsSync(leveldb)) continue
+      const mtime = Math.max(
+        fs.statSync(path.join(idbDir, entry.name)).mtimeMs,
+        fs.statSync(leveldb).mtimeMs,
+      )
+      if (!best || mtime > best.mtime) best = { port, mtime }
+    }
+  } catch {
+    return null
+  }
+  return best ? best.port : null
+}
+
 function findFreePort(host = '127.0.0.1') {
   return new Promise((resolve, reject) => {
     const server = net.createServer()
@@ -209,10 +272,13 @@ async function waitForBackendHealth(url, { timeoutMs = 45000, intervalMs = 250, 
 }
 
 module.exports = {
+  DEFAULT_DESKTOP_PORT,
   buildBackendEnv,
   buildRuntimePath,
   findExecutable,
   findFreePort,
+  findLegacyIndexedDbPort,
+  findPreferredPort,
   probeHealth,
   resolvePaths,
   resolvePythonCandidate,
