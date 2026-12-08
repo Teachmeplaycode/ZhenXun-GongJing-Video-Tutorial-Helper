@@ -25,6 +25,7 @@ import { QUIZ_COMMAND, quizCommandInput, quizQuestionCount } from '../lib/comman
 import { clipIntent, rangeIn } from '../lib/clipIntent'
 import ClipStudio from '../components/ClipStudio'
 import Workbench, { workbenchOverlayQuery } from '../components/Workbench'
+import TranscriptPanel from '../components/TranscriptPanel'
 import NotesTab from '../components/bench/NotesTab'
 import '../styles/markdown.css'
 import '../styles/chat-stage.css'
@@ -383,6 +384,7 @@ export default function ChatStage({
       }}
       onToNotes={() => { setStepsToNotes((n) => n + 1); setBenchTab('notes') }} />,
     compare: <CompareTab key={comparisonVideo?.jobId} video={comparisonVideo} activeId={jobId} sources={sources} onImportLinks={onImportLinks} onSeek={onSeek} onOpenSession={onOpenSession} onBusy={(b) => setBusyTabs((t) => ({ ...t, compare: b }))} />,
+    transcript: <TranscriptPanel key={jobId} jobId={jobId} transcript={transcript} onSeek={onSeek} />,
     notes: <NotesTab video={video} messages={primaryMessages} conversation={conversation} stepsToNotes={stepsToNotes} />,
   }
 
@@ -500,7 +502,7 @@ export default function ChatStage({
     </div>
     <Workbench open={benchIsOpen} onOpenChange={setBenchOpen} tab={bench.tab} onTab={setBenchTab} panels={panels}
       desktopLayout={desktop} evidence={workbenchEvidence}
-      hide={[...(pictures ? ['chapters', 'steps', 'compare'] : ['pictures']), ...(framesPanel ? [] : ['frames'])]}
+      hide={[...(pictures ? ['chapters', 'steps', 'compare', 'transcript'] : ['pictures']), ...(framesPanel ? [] : ['frames'])]}
       badges={{ chapters: chapters?.status === 'running' ? 'busy' : chapterList.length || null,
         steps: busyTabs.steps ? 'busy' : null, compare: busyTabs.compare ? 'busy' : null }} />
     </div>
