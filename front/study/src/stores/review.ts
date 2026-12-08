@@ -1316,7 +1316,7 @@ export const useReviewStore = defineStore('review', {
       if (prefetched && prefetched.signature === sig) {
         applyLanguageReview(grade, prefetched.review, usesRuleBasedScore(grade))
       }
-      this.instantChecks[questionId] = { ...grade }
+      this.instantChecks[questionId] = this.withHintPenalty({ ...grade })
 
       // Rule-scored objective questions directly reuse (or generate & cache) the bank's concept explanation
       // instead of asking the grader model for a redundant "chose B, full marks" sentence.
@@ -1337,12 +1337,12 @@ export const useReviewStore = defineStore('review', {
             if (this.quizQuestions !== questions || answerSignature(this.answers[questionId]) !== sig) return
             applyLanguageReview(grade, review, true)
             this.prefetchedReviews[questionId] = { signature: sig, review }
-            this.instantChecks[questionId] = { ...grade }
+            this.instantChecks[questionId] = this.withHintPenalty({ ...grade })
           }
         } catch (error) {
           if (this.quizQuestions !== questions || answerSignature(this.answers[questionId]) !== sig) return
           const message = error instanceof Error ? error.message : '解析服务暂时不可用'
-          this.instantChecks[questionId] = { ...grade, detail: `解析生成未完成：${message}` }
+          this.instantChecks[questionId] = this.withHintPenalty({ ...grade, detail: `解析生成未完成：${message}` })
         } finally {
           delete this.checkingQuestions[questionId]
         }
@@ -1359,11 +1359,11 @@ export const useReviewStore = defineStore('review', {
         if (this.quizQuestions !== questions || answerSignature(this.answers[questionId]) !== sig) return
         applyLanguageReview(grade, review, usesRuleBasedScore(grade))
         this.prefetchedReviews[questionId] = { signature: sig, review }
-        this.instantChecks[questionId] = { ...grade }
+        this.instantChecks[questionId] = this.withHintPenalty({ ...grade })
       } catch (error) {
         if (this.quizQuestions !== questions || answerSignature(this.answers[questionId]) !== sig) return
         const message = error instanceof Error ? error.message : '判题服务暂时不可用'
-        this.instantChecks[questionId] = { ...grade, detail: `AI 判题未完成：${message}` }
+        this.instantChecks[questionId] = this.withHintPenalty({ ...grade, detail: `AI 判题未完成：${message}` })
       } finally {
         delete this.checkingQuestions[questionId]
       }
@@ -1662,6 +1662,14 @@ export const useReviewStore = defineStore('review', {
     setUiPrefs(patch: Partial<UiPrefs>) {
       this.uiPrefs = { ...this.uiPrefs, ...patch }
       writeUiPrefs(this.uiPrefs)
+    },
+
+    /** A question checked on its own shows the same discounted score it will count for at submit
+     *  (submit grades afresh and applies the discount there, so this copy is never discounted twice). */
+    withHintPenalty(result: GradedQuestion): GradedQuestion {
+      const hints = this.hintUsage[result.question.id] ?? 0
+      if (!hints) return result
+      return { ...result, hintsUsed: hints, score: result.score * hintPenalty(hints), detail: `${result.detail} · 使用 ${hints} 次提示` }
     },
 
     applyHintPenalty(results: GradedQuestion[]) {
