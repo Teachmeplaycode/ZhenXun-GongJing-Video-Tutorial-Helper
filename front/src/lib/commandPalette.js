@@ -1,13 +1,19 @@
 import { fmtTime } from './format.js'
 
 const GROUP_ORDER = {
-  chapter: 0,
-  session: 1,
-  destination: 2,
-  action: 3,
+  message: 0,
+  note: 1,
+  mistake: 2,
+  chapter: 3,
+  session: 4,
+  destination: 5,
+  action: 6,
 }
 
 export const GROUP_LABELS = {
+  message: '消息命中',
+  note: '笔记',
+  mistake: '错题',
   chapter: '当前视频章节',
   session: '历史会话',
   destination: '工作区',
@@ -175,6 +181,173 @@ export function filterCommandItems(items, query = '', { limit = 40 } = {}) {
   return scored.slice(0, limit).map((entry) => entry.item)
 }
 
+export function buildRemoteCommandItems({ messages = [], notes = [], mistakes = [] } = {}) {
+  const items = []
+
+  for (const msg of messages) {
+    if (!msg?.session_id) continue
+    const roleLabel = msg.role === 'user' ? '提问' : '回答'
+    const timeLabel = Number.isFinite(msg.time) ? fmtTime(msg.time).replace(/\.\d+$/, '') : ''
+    items.push({
+      id: `message:${msg.session_id}:${msg.id}`,
+      group: 'message',
+      title: msg.session_title || '未命名会话',
+      subtitle: msg.snippet || '',
+      meta: timeLabel ? `${roleLabel} · ${timeLabel}` : roleLabel,
+      keywords: '',
+      payload: {
+        type: 'message',
+        sessionId: msg.session_id,
+        messageId: msg.id,
+        time: Number.isFinite(msg.time) ? msg.time : null,
+      },
+    })
+  }
+
+  notes.forEach((note, idx) => {
+    if (!note?.session_id) return
+    const timeLabel = Number.isFinite(note.time) ? fmtTime(note.time).replace(/\.\d+$/, '') : ''
+    const subtitleParts = []
+    if (note.section_title) subtitleParts.push(note.section_title)
+    if (note.snippet) subtitleParts.push(note.snippet)
+    items.push({
+      id: `note:${note.session_id}:${idx}`,
+      group: 'note',
+      title: note.note_title || note.session_title || '视频笔记',
+      subtitle: subtitleParts.join(' · '),
+      meta: timeLabel || '笔记',
+      keywords: '',
+      payload: {
+        type: 'note',
+        sessionId: note.session_id,
+        rootSessionId: note.root_session_id || note.session_id,
+        time: Number.isFinite(note.time) ? note.time : null,
+      },
+    })
+  })
+
+  for (const mistake of mistakes) {
+    if (!mistake?.questionId) continue
+    const subtitleParts = []
+    if (mistake.setTitle) subtitleParts.push(mistake.setTitle)
+    if (mistake.snippet && mistake.snippet !== mistake.stem) subtitleParts.push(mistake.snippet)
+    items.push({
+      id: `mistake:${mistake.id || mistake.questionId}`,
+      group: 'mistake',
+      title: mistake.stem || '错题记录',
+      subtitle: subtitleParts.join(' · '),
+      meta: mistake.wrongCount > 0 ? `错 ${mistake.wrongCount} 次` : '错题',
+      keywords: '',
+      payload: {
+        type: 'mistake',
+        studySetId: mistake.studySetId,
+        questionId: mistake.questionId,
+      },
+    })
+  }
+
+  return items
+}
+
+/**
+ * Split text into plain / matched segments for safe <mark> highlighting (no HTML injection).
+ */
+export function highlightSegments(text, query = '') {
+  const source = String(text || '')
+  const tokens = tokenize(query)
+  if (!source || !tokens.length) return source ? [{ text: source, match: false }] : []
+
+  const lower = source.toLowerCase()
+  const uniqueTokens = Array.from(new Set(tokens)).sort((a, b) => b.length - a.length)
+  const ranges = []
+  for (const tok of uniqueTokens) {
+    let pos = 0
+    while (pos < lower.length) {
+      const idx = lower.indexOf(tok, pos)
+      if (idx < 0) break
+      ranges.push([idx, idx + tok.length])
+      pos = idx + tok.length
+    }
+  }
+  if (!ranges.length) return [{ text: source, match: false }]
+
+  ranges.sort((a, b) => a[0] - b[0] || b[1] - a[1])
+  const merged = []
+  for (const [start, end] of ranges) {
+    const prev = merged[merged.length - 1]
+    if (prev && start <= prev[1]) {
+      prev[1] = Math.max(prev[1], end)
+    } else {
+      merged.push([start, end])
+    }
+  }
+
+  const out = []
+  let cursor = 0
+  for (const [start, end] of merged) {
+    if (start > cursor) out.push({ text: source.slice(cursor, start), match: false })
+    out.push({ text: source.slice(start, end), match: true })
+    cursor = end
+  }
+  if (cursor < source.length) out.push({ text: source.slice(cursor), match: false })
+  return out
+}
+
+/**
+ * Debounced async search controller with AbortController + monotonic sequence guard
+ * so rapid typing never lets a stale slower response overwrite a newer query's results.
+ */
+export function createDebouncedSearchRunner({ delay = 180, run, onLoading, onResult, onError } = {}) {
+  let timer = null
+  let controller = null
+  let seq = 0
+
+  const cancel = () => {
+    seq += 1
+    if (timer !== null) {
+      clearTimeout(timer)
+      timer = null
+    }
+    if (controller) {
+      controller.abort()
+      controller = null
+    }
+    onLoading?.(false)
+  }
+
+  const schedule = (rawQuery) => {
+    const q = String(rawQuery || '').trim()
+    cancel()
+    if (!q) {
+      onResult?.(null, '')
+      return
+    }
+    const currentSeq = seq
+    onLoading?.(true)
+    timer = setTimeout(async () => {
+      timer = null
+      if (currentSeq !== seq) return
+      const localController = new AbortController()
+      controller = localController
+      try {
+        const result = await run(q, { signal: localController.signal })
+        if (currentSeq !== seq || localController.signal.aborted) return
+        onResult?.(result, q)
+      } catch (err) {
+        if (currentSeq !== seq || localController.signal.aborted || err?.name === 'AbortError') return
+        onError?.(err, q)
+      } finally {
+        if (currentSeq === seq) {
+          controller = null
+          onLoading?.(false)
+        }
+      }
+    }, delay)
+  }
+
+  return { schedule, cancel }
+}
+
 export function groupCommandItems(items) {
   const groups = []
   const byKey = new Map()
@@ -187,5 +360,6 @@ export function groupCommandItems(items) {
     }
     bucket.items.push(item)
   }
+  groups.sort((a, b) => (GROUP_ORDER[a.id] ?? 99) - (GROUP_ORDER[b.id] ?? 99))
   return groups
 }

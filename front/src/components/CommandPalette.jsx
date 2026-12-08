@@ -1,8 +1,27 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { IconClose, IconSearch } from './Icons'
-import { buildCommandItems, filterCommandItems, groupCommandItems } from '../lib/commandPalette'
+import { searchGlobal } from '../api/client'
+import {
+  buildCommandItems,
+  buildRemoteCommandItems,
+  createDebouncedSearchRunner,
+  filterCommandItems,
+  groupCommandItems,
+  highlightSegments,
+} from '../lib/commandPalette'
+import { searchStudyMistakes } from '../lib/studySearch'
 import { THEME_LABEL } from '../lib/theme'
 import '../styles/command-palette.css'
+
+function HighlightText({ text, query }) {
+  const parts = useMemo(() => highlightSegments(text, query), [text, query])
+  if (!parts.length) return null
+  return parts.map((part, i) => (
+    part.match
+      ? <mark key={i} className="command-palette__mark">{part.text}</mark>
+      : <React.Fragment key={i}>{part.text}</React.Fragment>
+  ))
+}
 
 export default function CommandPalette({
   open,
@@ -22,6 +41,37 @@ export default function CommandPalette({
   const itemRefs = useRef(new Map())
   const [query, setQuery] = useState('')
   const [activeIndex, setActiveIndex] = useState(0)
+  const [remoteState, setRemoteState] = useState({ query: '', items: [] })
+  const [searching, setSearching] = useState(false)
+  const publicDemoRef = useRef(publicDemo)
+  publicDemoRef.current = publicDemo
+
+  const runnerRef = useRef(null)
+  if (!runnerRef.current) {
+    runnerRef.current = createDebouncedSearchRunner({
+      delay: 180,
+      run: async (q, { signal }) => {
+        const [remoteRes, mistakeRes] = await Promise.allSettled([
+          searchGlobal(q, { limit: 8, signal }),
+          publicDemoRef.current ? Promise.resolve([]) : searchStudyMistakes(q, { limit: 6 }),
+        ])
+        const data = remoteRes.status === 'fulfilled' && remoteRes.value ? remoteRes.value : {}
+        const mistakes = mistakeRes.status === 'fulfilled' && Array.isArray(mistakeRes.value) ? mistakeRes.value : []
+        return buildRemoteCommandItems({
+          messages: Array.isArray(data.messages) ? data.messages : [],
+          notes: Array.isArray(data.notes) ? data.notes : [],
+          mistakes,
+        })
+      },
+      onLoading: (busy) => setSearching(busy),
+      onResult: (items, q) => {
+        setRemoteState({ query: q || '', items: Array.isArray(items) ? items : [] })
+      },
+      onError: (_err, q) => {
+        setRemoteState({ query: q || '', items: [] })
+      },
+    })
+  }
 
   const allItems = useMemo(
     () => buildCommandItems({
@@ -36,8 +86,15 @@ export default function CommandPalette({
     [sessions, folders, chapters, activeSessionId, themeChoice, publicDemo, hideHome],
   )
 
-  const filtered = useMemo(() => filterCommandItems(allItems, query), [allItems, query])
-  const groups = useMemo(() => groupCommandItems(filtered), [filtered])
+  const trimmedQuery = query.trim()
+  const localFiltered = useMemo(() => filterCommandItems(allItems, query), [allItems, query])
+  const remoteItems = trimmedQuery && remoteState.query === trimmedQuery ? remoteState.items : []
+  const mergedItems = useMemo(
+    () => (trimmedQuery ? [...remoteItems, ...localFiltered] : localFiltered),
+    [trimmedQuery, remoteItems, localFiltered],
+  )
+  const groups = useMemo(() => groupCommandItems(mergedItems), [mergedItems])
+  const filtered = useMemo(() => groups.flatMap((group) => group.items), [groups])
   const indexById = useMemo(() => new Map(filtered.map((item, idx) => [item.id, idx])), [filtered])
 
   useEffect(() => {
@@ -46,13 +103,30 @@ export default function CommandPalette({
     if (open) {
       setQuery('')
       setActiveIndex(0)
+      setRemoteState({ query: '', items: [] })
+      setSearching(false)
       if (!dialog.open) dialog.showModal()
       requestAnimationFrame(() => inputRef.current?.focus())
-    } else if (dialog.open) {
-      dialog.close()
+    } else {
+      runnerRef.current?.cancel()
+      setRemoteState({ query: '', items: [] })
+      if (dialog.open) dialog.close()
     }
     return undefined
   }, [open])
+
+  useEffect(() => {
+    if (!open) return undefined
+    if (!trimmedQuery) {
+      runnerRef.current?.cancel()
+      setRemoteState({ query: '', items: [] })
+      return undefined
+    }
+    runnerRef.current?.schedule(trimmedQuery)
+    return () => {
+      runnerRef.current?.cancel()
+    }
+  }, [open, trimmedQuery])
 
   useEffect(() => {
     setActiveIndex(0)
@@ -75,6 +149,7 @@ export default function CommandPalette({
 
   const runItem = (item) => {
     if (!item) return
+    runnerRef.current?.cancel()
     onClose?.()
     onSelect?.(item.payload)
   }
@@ -121,11 +196,12 @@ export default function CommandPalette({
           aria-activedescendant={activeItemId ? `cmd-opt-${activeItemId}` : undefined}
           aria-autocomplete="list"
           className="command-palette__input"
-          placeholder="搜索历史会话、当前视频章节或工作区操作…"
+          placeholder="搜索会话、消息正文、笔记、错题、章节或操作…"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={handleKeyDown}
         />
+        {searching ? <span className="command-palette__status" role="status">检索中…</span> : null}
         {query ? (
           <button
             type="button"
@@ -167,8 +243,14 @@ export default function CommandPalette({
                     onClick={() => runItem(item)}
                   >
                     <span className="command-palette__item-main">
-                      <span className="command-palette__item-title">{item.title}</span>
-                      {item.subtitle ? <span className="command-palette__item-sub">{item.subtitle}</span> : null}
+                      <span className="command-palette__item-title">
+                        <HighlightText text={item.title} query={trimmedQuery} />
+                      </span>
+                      {item.subtitle ? (
+                        <span className="command-palette__item-sub">
+                          <HighlightText text={item.subtitle} query={trimmedQuery} />
+                        </span>
+                      ) : null}
                     </span>
                     {item.meta ? <span className="command-palette__item-meta">{item.meta}</span> : null}
                   </button>
@@ -176,8 +258,10 @@ export default function CommandPalette({
               })}
             </div>
           ))
+        ) : searching ? (
+          <div className="command-palette__empty">正在跨会话检索「{query}」…</div>
         ) : (
-          <div className="command-palette__empty">没有找到与「{query}」匹配的会话、章节或操作</div>
+          <div className="command-palette__empty">没有找到与「{query}」匹配的消息、笔记、错题、会话或操作</div>
         )}
       </div>
 

@@ -815,6 +815,14 @@ export default function App() {
     } else if (payload.type === 'session') {
       setStudyView(null)
       openSession(payload.sessionId)
+    } else if (payload.type === 'message') {
+      setStudyView(null)
+      openSession(payload.sessionId, payload.time ?? null)
+    } else if (payload.type === 'note') {
+      setStudyView(null)
+      openSession(payload.rootSessionId || payload.sessionId, payload.time ?? null)
+    } else if (payload.type === 'mistake') {
+      navigateWorkspace('mistakes')
     } else if (payload.type === 'chapter') {
       setStudyView(null)
       seekTimeline(payload.time)

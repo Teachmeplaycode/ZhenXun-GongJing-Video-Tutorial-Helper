@@ -364,6 +364,53 @@ export class MockApi {
       return json({ ok: true, user: this.member })
     }
     if (path === '/api/sessions' && req.method() === 'GET') return json({ sessions: this.sessions.map((s) => s.summary) })
+    if (path === '/api/search' && req.method() === 'GET') {
+      const q = (url.searchParams.get('q') || '').trim()
+      const limit = Number(url.searchParams.get('limit') || 8)
+      if (!q) return json({ query: '', messages: [], notes: [] })
+      const tokens = q.toLowerCase().split(/\s+/).filter(Boolean)
+      const messages = []
+      const notes = []
+      for (const s of this.sessions) {
+        for (const msg of s.detail.messages || []) {
+          const text = String(msg.content || '')
+          if (text && tokens.every((t) => text.toLowerCase().includes(t))) {
+            const tsMatch = text.match(/\[(\d{1,2}):(\d{2})\]/)
+            const time = tsMatch ? Number(tsMatch[1]) * 60 + Number(tsMatch[2]) : null
+            messages.push({
+              id: msg.id,
+              session_id: s.summary.id,
+              session_title: s.summary.title,
+              role: msg.role || 'assistant',
+              snippet: text,
+              created: s.summary.updated,
+              time,
+            })
+          }
+        }
+        if (s.note) {
+          const sections = s.note.sections || []
+          const hitSec = sections.find((sec) => {
+            const hay = `${s.note.title || ''} ${sec.title || ''} ${(sec.points || []).join(' ')}`.toLowerCase()
+            return tokens.every((t) => hay.includes(t))
+          })
+          const wholeHay = `${s.note.title || ''} ${s.note.summary || ''}`.toLowerCase()
+          if (hitSec || tokens.every((t) => wholeHay.includes(t))) {
+            notes.push({
+              session_id: s.summary.id,
+              root_session_id: s.summary.id,
+              session_title: s.summary.title,
+              note_title: s.note.title || s.summary.title,
+              section_title: hitSec?.title || '',
+              snippet: hitSec ? (hitSec.points || []).join(' · ') || hitSec.title : (s.note.summary || s.note.title || ''),
+              time: typeof hitSec?.start === 'number' ? hitSec.start : null,
+              updated: s.summary.updated,
+            })
+          }
+        }
+      }
+      return json({ query: q, messages: messages.slice(0, limit), notes: notes.slice(0, limit) })
+    }
     if (path === '/api/samples') return json({ samples: this.samples.map((id) => this.sessions.find((s) => s.summary.id === id).summary) })
     let m = path.match(/^\/api\/sessions\/(\w+)\/export$/)
     if (m) {
@@ -748,7 +795,7 @@ export class MockApi {
 
   /** A saved session as /api/sessions and /api/sessions/{id} return it. Message ids are assigned
    * like the backend's rows (from 1), so the export can name the turns to include. */
-  addSession(id, { title = '历史会话', messages = [] } = {}) {
+  addSession(id, { title = '历史会话', messages = [], note = null } = {}) {
     const v = video({ title, video_id: `BV1${id}` })
     this.sessions.push({
       summary: {
@@ -758,6 +805,7 @@ export class MockApi {
         last_question: [...messages].reverse().find((x) => x.role === 'user')?.content || '',
       },
       detail: { ...this.snapshot(id, { done: true, v }), task: '', messages: messages.map((m, i) => ({ id: i + 1, ...m })) },
+      note,
     })
   }
 }

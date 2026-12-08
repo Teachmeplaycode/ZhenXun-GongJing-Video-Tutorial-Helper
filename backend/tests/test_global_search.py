@@ -1,0 +1,228 @@
+"""Tests for global full-text search (SQLite FTS5 messages + saved notes + owner isolation)."""
+from __future__ import annotations
+
+import json
+import sqlite3
+from pathlib import Path
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from modules import search, session_routes, visitors
+from modules.frames import FrameJob
+from modules.store.sessions import SessionStore
+from modules.video_source import ResolvedVideo
+
+
+def _make_job(root: Path, session_id: str, title: str) -> FrameJob:
+    video = ResolvedVideo(
+        platform="bilibili",
+        video_id=f"BV{session_id}",
+        canonical_url=f"https://www.bilibili.com/video/BV{session_id}",
+        title=title,
+        duration=180.0,
+        streams=[],
+        author="主讲老师",
+    )
+    return FrameJob(session_id, video, None, root, count=0)
+
+
+def test_fts_search_supports_cjk_short_long_multitoken_special_chars_and_cascade_delete(tmp_path):
+    db_path = tmp_path / "sessions.sqlite"
+    store = SessionStore(db_path)
+    try:
+        job_a = _make_job(tmp_path, "sess_a", "操作系统：死锁与调度")
+        job_b = _make_job(tmp_path, "sess_b", "药理科普：柚子与药物")
+        store.create(job_a, "https://example.test/a")
+        store.create(job_b, "https://example.test/b")
+
+        store.add_message("sess_a", "user", "银行家算法如何避免死锁？")
+        store.add_message("sess_a", "assistant", "在 [01:15] 讲到银行家算法通过安全性检测避免系统进入不安全状态。")
+        store.add_message("sess_a", "assistant", "失败的临时回答包含银行家算法", status="error")
+        store.add_message("sess_b", "assistant", "视频在 [00:30] 提到西柚汁会抑制 CYP3A4 酶活性。")
+
+        # 3+ char CJK (FTS5 trigram path)
+        hits = search.search_messages(store, "银行家算法")
+        assert len(hits) == 2
+        assert all(hit["session_id"] == "sess_a" for hit in hits)
+        assert any(hit["time"] == 75.0 for hit in hits)
+
+        # 2-char CJK (short token substring path)
+        short_hits = search.search_messages(store, "死锁")
+        assert len(short_hits) == 1
+        assert "死锁" in short_hits[0]["snippet"]
+
+        # Case-insensitive English + multi-token
+        en_hits = search.search_messages(store, "cyp3a4 西柚")
+        assert len(en_hits) == 1
+        assert en_hits[0]["session_id"] == "sess_b"
+        assert en_hits[0]["time"] == 30.0
+
+        # FTS5 syntax-breaking punctuation must never raise OperationalError
+        assert search.search_messages(store, 'OR "NOT" (foo:bar*) -baz') == []
+
+        # Deleting a session removes its messages from both messages and FTS5 index
+        store.delete("sess_a")
+        assert search.search_messages(store, "银行家算法") == []
+        # Verify FTS5 integrity check passes cleanly after cascade delete
+        store.db.execute("INSERT INTO messages_fts(messages_fts) VALUES('integrity-check')")
+    finally:
+        store.close()
+
+
+def test_fts_backfills_preexisting_database_on_open(tmp_path):
+    db_path = tmp_path / "legacy.sqlite"
+    # Create a legacy database with sessions + messages but NO messages_fts table yet.
+    raw = sqlite3.connect(db_path)
+    try:
+        raw.executescript(
+            """
+            CREATE TABLE sessions (
+              id TEXT PRIMARY KEY, created REAL NOT NULL, updated REAL NOT NULL,
+              source TEXT NOT NULL, task TEXT NOT NULL DEFAULT '', video TEXT NOT NULL,
+              slots TEXT NOT NULL, owner TEXT NOT NULL DEFAULT ''
+            );
+            CREATE TABLE messages (
+              id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL,
+              created REAL NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL,
+              status TEXT NOT NULL DEFAULT 'done', data TEXT NOT NULL DEFAULT '{}'
+            );
+            """
+        )
+        video_json = json.dumps({"title": "旧版微积分课程", "author": "王老师", "platform": "local",
+                                 "video_id": "v1", "part": 1, "duration": 90})
+        raw.execute(
+            "INSERT INTO sessions (id, created, updated, source, video, slots) VALUES (?, 1, 2, 'u', ?, '[]')",
+            ("legacy1", video_json),
+        )
+        raw.execute(
+            "INSERT INTO messages (session_id, created, role, content, status, data) VALUES ('legacy1', 2, 'assistant', '洛必达法则适用条件详解', 'done', '{}')"
+        )
+        raw.commit()
+    finally:
+        raw.close()
+
+    store = SessionStore(db_path)
+    try:
+        hits = search.search_messages(store, "洛必达法则")
+        assert len(hits) == 1
+        assert hits[0]["session_id"] == "legacy1"
+        assert hits[0]["session_title"] == "旧版微积分课程"
+    finally:
+        store.close()
+
+
+def test_global_search_notes_and_strict_multitenant_owner_isolation(tmp_path, monkeypatch):
+    data_dir = tmp_path / "data"
+    store = SessionStore(tmp_path / "sessions.sqlite")
+    try:
+        job_alice = _make_job(data_dir, "alice_sess", "高等数学：多元微分")
+        job_bob = _make_job(data_dir, "bob_sess", "线性代数：特征值")
+        store.create(job_alice, "https://example.test/alice", owner="alice")
+        store.create(job_bob, "https://example.test/bob", owner="bob")
+
+        store.add_message("alice_sess", "assistant", "偏导数与全微分的充分条件在 [02:05] 给出。")
+        store.add_message("bob_sess", "assistant", "特征向量与偏导数无关，但这里也提到偏导数用于隔离测试。")
+
+        # Write saved notes + edited board for Alice and Bob
+        (data_dir / "alice_sess").mkdir(parents=True, exist_ok=True)
+        (data_dir / "alice_sess" / "notes.json").write_text(
+            json.dumps({
+                "status": "done",
+                "note": {
+                    "title": "多元微分笔记",
+                    "summary": "总结链式法则与方向导数。",
+                    "sections": [
+                        {
+                            "id": "s1",
+                            "title": "偏导数几何意义",
+                            "start": 125.0,
+                            "end": 210.0,
+                            "points": ["沿坐标轴切线斜率即为偏导数"],
+                            "formulas": [],
+                            "examples": [],
+                            "keywords": ["偏导数", "梯度"],
+                        }
+                    ],
+                },
+            }, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        (data_dir / "alice_sess" / "notes-board.json").write_text(
+            json.dumps({
+                "blocks": [
+                    {"id": "t1", "type": "title", "x": 0, "y": 0, "text": "多元微分笔记", "summary": "总结链式法则与方向导数。"},
+                    {"id": "sec-s1", "type": "section", "x": 0, "y": 200, "title": "偏导数几何意义", "start": 125.0, "end": 210.0,
+                     "points": ["沿坐标轴切线斜率即为偏导数"], "formulas": [], "examples": [], "keywords": ["偏导数", "梯度"]},
+                    {"id": "txt-1", "type": "text", "x": 0, "y": 500, "text": "手写补充：雅可比矩阵用于向量函数求导"},
+                ]
+            }, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        (data_dir / "bob_sess").mkdir(parents=True, exist_ok=True)
+        (data_dir / "bob_sess" / "notes.json").write_text(
+            json.dumps({
+                "status": "done",
+                "note": {
+                    "title": "特征值笔记",
+                    "summary": "包含偏导数与雅可比矩阵的隔离对照笔记。",
+                    "sections": [],
+                },
+            }, ensure_ascii=False),
+            encoding="utf-8",
+        )
+
+        # Mount session router and test HTTP GET /api/search under multi-tenant public demo mode
+        app = FastAPI()
+        app.include_router(session_routes.create_router(
+            get_store=lambda: store,
+            get_jobs=lambda: {},
+            get_data_dir=lambda: data_dir,
+            get_job=lambda _id: None,
+            find_job=lambda _id: None,
+            snapshot=lambda _job: {},
+            is_mine=lambda _id: True,
+            is_busy=lambda _job: False,
+            get_samples=lambda: [],
+            get_agent_runs=lambda: None,
+            get_chapter_service=lambda: None,
+            get_media_retrying=lambda: set(),
+            get_answering_sessions=lambda: {},
+        ))
+        monkeypatch.setattr(visitors, "enabled", lambda: True)
+        client = TestClient(app)
+
+        token = visitors.current.set("alice")
+        try:
+            resp = client.get("/api/search", params={"q": "偏导数"})
+            assert resp.status_code == 200
+            payload = resp.json()
+            assert [m["session_id"] for m in payload["messages"]] == ["alice_sess"]
+            assert [n["session_id"] for n in payload["notes"]] == ["alice_sess"]
+            assert payload["notes"][0]["section_title"] == "偏导数几何意义"
+            assert payload["notes"][0]["time"] == 125.0
+
+            # Free canvas annotation text in notes-board.json is also searchable
+            free_resp = client.get("/api/search", params={"q": "雅可比矩阵"})
+            assert free_resp.status_code == 200
+            assert [n["session_id"] for n in free_resp.json()["notes"]] == ["alice_sess"]
+        finally:
+            visitors.current.reset(token)
+
+        # Bob only sees Bob's data, never Alice's
+        token = visitors.current.set("bob")
+        try:
+            resp = client.get("/api/search", params={"q": "偏导数"})
+            assert resp.status_code == 200
+            payload = resp.json()
+            assert [m["session_id"] for m in payload["messages"]] == ["bob_sess"]
+            assert [n["session_id"] for n in payload["notes"]] == ["bob_sess"]
+        finally:
+            visitors.current.reset(token)
+
+        # Empty query short-circuits cleanly
+        empty_resp = client.get("/api/search", params={"q": "   "})
+        assert empty_resp.status_code == 200
+        assert empty_resp.json() == {"query": "", "messages": [], "notes": []}
+    finally:
+        store.close()
