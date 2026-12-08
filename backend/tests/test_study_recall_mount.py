@@ -61,9 +61,19 @@ def test_recall_inherits_frameseek_settings_and_keeps_own_database_isolated(monk
     assert store.get()["model"] == "qwen3.5-plus"
     assert store.get()["ollamaUrl"] == "http://127.0.0.1:11435"
 
-    # Saving non-key preferences in Recall keeps inheriting FrameSeek's key
+    # Saving non-key preferences in Recall keeps inheriting FrameSeek's key even after FrameSeek rotates it
     store.save({"webSearch": False})
     assert store.get(secret=True)["apiKey"] == "frame-layer-test-key"
+    local_config.write_text(
+        "LLM_PRESET=qwen\n"
+        "LLM_API_KEY=frame-layer-rotated-key\n"
+        "LLM_BASE_URL=https://maas.qianwenaiapi.com/compatible-mode/v1\n"
+        "LLM_MODEL=qwen3.5-max\n"
+        "OLLAMA_HOST_URL=http://127.0.0.1:11435\n",
+        encoding="utf-8",
+    )
+    assert store.get(secret=True)["apiKey"] == "frame-layer-rotated-key"
+    assert store.get()["model"] == "qwen3.5-max"
 
     # Explicit REVIEW_* env vars override inherited FrameSeek defaults
     monkeypatch.setenv("REVIEW_DEEPSEEK_API_KEY", "recall-process-test-key")
@@ -76,7 +86,7 @@ def test_recall_inherits_frameseek_settings_and_keeps_own_database_isolated(monk
     store_env.save({"apiKey": "recall-stored-test-key"})
     assert store_env.get(secret=True)["apiKey"] == "recall-stored-test-key"
     assert "apiKey" not in store_env.get()
-    assert "LLM_API_KEY=frame-layer-test-key" in local_config.read_text(encoding="utf-8")
+    assert "LLM_API_KEY=frame-layer-rotated-key" in local_config.read_text(encoding="utf-8")
 
 
 def test_recall_inherits_frameseek_ollama_url_and_model_from_local_llm_config(monkeypatch, tmp_path):

@@ -179,7 +179,7 @@ const FLAT_DATA_CELL_RE = /^(?:[+-]?\d+(?:\.\d+)?(?:\s*\/\s*\d+)?%?|P\d+|J\d+|T\
 function isFlatTableHeaderLine(line: string): boolean {
   const trimmed = line.trim()
   if (!trimmed || !FLAT_HEADER_RE.test(trimmed)) return false
-  if (/^[+-]?\d+(?:\.\d+)?$/.test(trimmed)) return false
+  if (FLAT_DATA_CELL_RE.test(trimmed)) return false
   if (/^\d+[.、)）]|^[（(]\d+[)）]|^[A-H][.、]/.test(trimmed)) return false
   return /[\u4e00-\u9fffA-Za-z]/.test(trimmed)
 }

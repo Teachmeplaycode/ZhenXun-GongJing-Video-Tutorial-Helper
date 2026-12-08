@@ -707,3 +707,25 @@ def test_docx_nested_table_and_sdt_inside_cell_are_preserved():
     assert "| 题目 | 嵌套信息 |" in fig_extracted
     assert "进程调度" in fig_extracted
     assert "子键" in fig_extracted and "子值" in fig_extracted
+
+
+def test_flat_table_header_detection_stops_before_process_identifiers():
+    from modules.study.recall.ai_import import normalize_question_row
+
+    row = normalize_question_row({
+        "type": "short",
+        "stem": (
+            "某系统有三个进程：\n"
+            "进程\n到达时间\n运行时间\n"
+            "P1\n0\n5\n"
+            "P2\n1\n3\n"
+            "P3\n2\n4\n"
+            "求平均周转时间。"
+        ),
+        "answer": "平均周转时间为 6。",
+        "answerSource": "source",
+    }, 0, generated=False, allow_figures=False)
+    assert "| 进程 | 到达时间 | 运行时间 |" in row["stem"]
+    assert "| P1 | 0 | 5 |" in row["stem"]
+    assert "| P2 | 1 | 3 |" in row["stem"]
+    assert "| P3 | 2 | 4 |" in row["stem"]

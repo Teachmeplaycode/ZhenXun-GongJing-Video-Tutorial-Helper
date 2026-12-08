@@ -247,15 +247,19 @@ async function bootBackend({ allowAutoInstallUv = false } = {}) {
 
     const envPort = Number(process.env.FRAMESEEK_PORT)
     const savedPort = Number(saved.preferredPort)
-    const legacyPort = !savedPort ? findLegacyIndexedDbPort(app.getPath('userData')) : null
+    const hasEnvPort = Number.isInteger(envPort) && envPort >= 1024 && envPort <= 65535
+    const hasSavedPort = Number.isInteger(savedPort) && savedPort >= 1024 && savedPort <= 65535
+    const legacyPort = !hasSavedPort ? findLegacyIndexedDbPort(app.getPath('userData')) : null
     const preferredCandidates = [
-      ...(Number.isInteger(envPort) && envPort >= 1024 && envPort <= 65535 ? [envPort] : []),
-      ...(Number.isInteger(savedPort) && savedPort >= 1024 && savedPort <= 65535 ? [savedPort] : []),
+      ...(hasEnvPort ? [envPort] : []),
+      ...(hasSavedPort ? [savedPort] : []),
       ...(legacyPort ? [legacyPort] : []),
       DEFAULT_DESKTOP_PORT,
     ]
     const port = await findPreferredPort(preferredCandidates, '127.0.0.1')
-    if (!(Number.isInteger(envPort) && envPort >= 1024 && envPort <= 65535) && saved.preferredPort !== port) {
+    // Only persist preferredPort on initial selection; never overwrite an existing data-bearing
+    // savedPort if it was only temporarily occupied by another process.
+    if (!hasEnvPort && !hasSavedPort) {
       writeDesktopConfig({ preferredPort: port })
     }
     backendUrl = `http://127.0.0.1:${port}`

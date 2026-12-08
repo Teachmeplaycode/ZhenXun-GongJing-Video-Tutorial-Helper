@@ -171,9 +171,11 @@ class SettingsStore:
             raise ValueError("推理强度只能是 none、low、high 或 max")
         if "provider" in clean and clean["provider"] not in PROVIDERS:
             raise ValueError("未知的服务类型")
-        settings = {**current, **clean}
         with self.connect() as db:
-            db.execute("INSERT OR REPLACE INTO ai_settings VALUES (1, ?)", (json.dumps(settings, ensure_ascii=False),))
+            row = db.execute("SELECT value FROM ai_settings WHERE id=1").fetchone()
+            stored = json.loads(row[0]) if row else {}
+            merged = {**stored, **clean}
+            db.execute("INSERT OR REPLACE INTO ai_settings VALUES (1, ?)", (json.dumps(merged, ensure_ascii=False),))
         return self.get()
 
 

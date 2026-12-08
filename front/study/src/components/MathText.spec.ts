@@ -1,6 +1,7 @@
 import { mount } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
 import MathText from './MathText.vue'
+import { reconstructFlattenedTables } from '../services/questions/richTextBlocks'
 import { studyMathParts } from '../services/questions/mathText'
 
 function render(text: string, mathOnly = false, infer = true) {
@@ -66,5 +67,16 @@ describe('study math rendering', () => {
     const codeWrapper = render('用 PV 操作解决读者写者问题：\n```text\nbegin S, Sr: Semaphore;\nP(Sr);\nV(Sr);\n```', false, false)
     expect(codeWrapper.find('pre.study-rich-code code').exists()).toBe(true)
     expect(codeWrapper.find('pre.study-rich-code code').text()).toContain('begin S, Sr: Semaphore;')
+
+    const procTableText = reconstructFlattenedTables(
+      '某系统有三个进程：\n进程\n到达时间\n运行时间\nP1\n0\n5\nP2\n1\n3\nP3\n2\n4\n求平均周转时间。',
+    )
+    const procTableWrapper = render(procTableText, false, false)
+    expect(procTableWrapper.findAll('table.study-rich-table thead th').map((el) => el.text())).toEqual(['进程', '到达时间', '运行时间'])
+    expect(procTableWrapper.findAll('table.study-rich-table tbody tr').map((tr) => tr.findAll('td').map((td) => td.text()))).toEqual([
+      ['P1', '0', '5'],
+      ['P2', '1', '3'],
+      ['P3', '2', '4'],
+    ])
   })
 })

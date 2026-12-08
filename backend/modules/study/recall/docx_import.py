@@ -286,8 +286,19 @@ def extract_docx_figures(content):
             missing = seen = total_bytes = 0
 
             def render_paragraph_with_figures(paragraph):
-                nonlocal missing, seen, total_bytes, in_solution
+                nonlocal missing, seen, total_bytes, in_solution, answer_section, previous_number
                 text = _paragraph_text(paragraph)
+                if REFERENCE_SECTION.fullmatch(text):
+                    answer_section = True
+                elif QUESTION_SECTION.fullmatch(text) or CHAPTER_HEADING.match(text):
+                    in_solution = answer_section = False
+                    previous_number = None
+                number = QUESTION_NUMBER.match(unicodedata.normalize("NFKC", text))
+                if number and not answer_section:
+                    candidate = int(number[1] or number[2])
+                    if not in_solution or previous_number is None or candidate == previous_number + 1 or QUESTION_CUE.search(text):
+                        previous_number = candidate
+                        in_solution = False
                 reference = REFERENCE_START.search(text)
                 fragments = []
                 offset = 0
@@ -320,18 +331,6 @@ def extract_docx_figures(content):
 
             for block_kind, elem in blocks:
                 if block_kind == "p":
-                    text = _paragraph_text(elem)
-                    if REFERENCE_SECTION.fullmatch(text):
-                        answer_section = True
-                    elif QUESTION_SECTION.fullmatch(text) or CHAPTER_HEADING.match(text):
-                        in_solution = answer_section = False
-                        previous_number = None
-                    number = QUESTION_NUMBER.match(unicodedata.normalize("NFKC", text))
-                    if number and not answer_section:
-                        candidate = int(number[1] or number[2])
-                        if not in_solution or previous_number is None or candidate == previous_number + 1 or QUESTION_CUE.search(text):
-                            previous_number = candidate
-                            in_solution = False
                     lines.append(render_paragraph_with_figures(elem))
                 else:
                     lines.extend(_extract_table_lines(elem, render_paragraph_with_figures))

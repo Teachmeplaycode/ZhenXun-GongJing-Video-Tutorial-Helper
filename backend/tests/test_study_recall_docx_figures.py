@@ -162,3 +162,34 @@ def test_docx_import_binds_original_images_in_order_and_keeps_uncertain_claims_u
     assert "figureRefs" not in first and "figureRefs" not in second
     assert any("1 张原图无法可靠定位" in warning for warning in result["importWarnings"])
     assert any("1 个内嵌图片引用无法读取" in warning for warning in result["importWarnings"])
+
+
+def test_extract_docx_tracks_question_boundaries_inside_table_cells():
+    images = [png("red"), png("blue")]
+    docx = io.BytesIO()
+    with zipfile.ZipFile(docx, "w") as archive:
+        archive.writestr("word/document.xml", (
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+            'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>'
+            '<w:tbl><w:tr><w:tc>'
+            '<w:p><w:r><w:t>1. 第一题题干。</w:t></w:r></w:p>'
+            '<w:p><w:r><w:t>答案：第一题解析</w:t></w:r><w:r><w:drawing><a:blip r:embed="rId1"/></w:drawing></w:r></w:p>'
+            '<w:p><w:r><w:t>2. 第二题题干。</w:t></w:r><w:r><w:drawing><a:blip r:embed="rId2"/></w:drawing></w:r></w:p>'
+            '</w:tc></w:tr></w:tbl>'
+            '</w:body></w:document>'
+        ))
+        rel_type = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"
+        archive.writestr(
+            "word/_rels/document.xml.rels",
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            f'<Relationship Id="rId1" Type="{rel_type}" Target="media/image1.png"/>'
+            f'<Relationship Id="rId2" Type="{rel_type}" Target="media/image2.png"/>'
+            '</Relationships>',
+        )
+        archive.writestr("word/media/image1.png", images[0])
+        archive.writestr("word/media/image2.png", images[1])
+
+    result = extract_docx_figures(docx.getvalue())
+    assert list(result.explanation_refs) == ["F001"]
+    assert list(result.question_refs) == ["F002"]

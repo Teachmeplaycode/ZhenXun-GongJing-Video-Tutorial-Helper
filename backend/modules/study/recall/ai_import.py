@@ -1182,7 +1182,7 @@ def reconstruct_flattened_tables(text: str) -> str:
 
     def is_header(line: str) -> bool:
         t = line.strip()
-        if not t or not _FLAT_HEADER_RE.match(t) or re.fullmatch(r"[+-]?\d+(?:\.\d+)?", t):
+        if not t or not _FLAT_HEADER_RE.match(t) or _FLAT_DATA_CELL_RE.match(t):
             return False
         if re.match(r"^\d+[.、)）]|^[（(]\d+[)）]|^[A-H][.、]", t):
             return False
