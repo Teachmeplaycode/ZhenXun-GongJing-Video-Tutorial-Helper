@@ -217,9 +217,11 @@
 .timeline--in-tray .timeline__head { gap: var(--sp-4) var(--sp-8); padding: var(--sp-2) var(--sp-4); }
 .timeline--in-tray .timeline__head > .eyebrow,
 .timeline--in-tray .timeline__head > .eyebrow + .mono-sm { display: none; }
-.timeline--in-tray :is(.muted, .timeline__legend) { color: var(--text-secondary); }
-.timeline--in-tray .link-btn { color: var(--text-primary); text-decoration-color: var(--border-strong); }
-.timeline--in-tray .link-btn:hover { text-decoration-color: currentColor; }
+/* `.timeline.` on purpose: timeline-dock.css gives the dark dock cream links with the same specificity,
+   and the views' CSS loads in chunk order, so the dock rule could win and leave 清除 / 输入区间 invisible. */
+.timeline.timeline--in-tray :is(.muted, .timeline__legend) { color: var(--text-secondary); }
+.timeline.timeline--in-tray .link-btn { color: var(--text-primary); text-decoration-color: var(--border-strong); }
+.timeline.timeline--in-tray .link-btn:hover { text-decoration-color: currentColor; }
 .timeline--in-tray .timeline__legend[data-kind='cite'] i { background: var(--timeline-accent); }
 .timeline--in-tray .timeline__body { grid-template-columns: minmax(0, 1fr); }
 .timeline--in-tray .timeline__fold-inner { min-width: 0; }
