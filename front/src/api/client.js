@@ -325,6 +325,12 @@ export const buildCompare = (ids) => linkRequest('/api/compare', {
 /** The video's chapter list: { status, chapters: [{ start, end, title, summary }], message }. */
 export const fetchChapters = (jobId, { signal } = {}) => linkRequest(`/api/link-jobs/${jobId}/chapters`, { signal })
 
+/** Global full-text search across the current owner's chat messages and saved notes. */
+export const searchGlobal = (q, { limit = 8, signal } = {}) => {
+  const params = new URLSearchParams({ q: String(q || ''), limit: String(limit) })
+  return linkRequest(`/api/search?${params.toString()}`, { signal })
+}
+
 /** Replay a stretch framed on the timeline, without the model. Returns { manual: 'replay', events } (saved in the session). */
 export const manualReplay = (jobId, start, end, { signal } = {}) => linkRequest(`/api/link-jobs/${jobId}/replay`, {
   method: 'POST',

@@ -264,3 +264,48 @@ it('forwards embedded general settings requests to the unified host settings dia
   expect(store.settingsOpen).toBe(false)
   expect(sent).toHaveBeenLastCalledWith({ channel, type: 'open-host-settings', tab: 'routing' }, window.location.origin)
 })
+
+it('loads the requested studySetId before opening mistakes from a global search hit', async () => {
+  const { send, store } = await setupBridge()
+  const firstSet = {
+    id: 'set-first', title: '第一套题库', sourceFile: 'a.txt', createdAt: 1, updatedAt: 1,
+    questions: [{ id: 'q1', type: 'choice' as const, stem: '题1', options: [{ label: 'A', text: '甲' }, { label: 'B', text: '乙' }], answer: 'A', raw: '', confidence: 1, warnings: [], enabled: true }],
+  }
+  const secondSet = {
+    id: 'set-second', title: '第二套题库', sourceFile: 'b.txt', createdAt: 2, updatedAt: 2,
+    questions: [{ id: 'q2', type: 'choice' as const, stem: '题2', options: [{ label: 'A', text: '甲' }, { label: 'B', text: '乙' }], answer: 'B', raw: '', confidence: 1, warnings: [], enabled: true }],
+  }
+  store.recentSets = [firstSet, secondSet]
+  store.currentSet = firstSet
+  store.quizQuestions = [{ ...firstSet.questions[0], sourceType: 'choice' }]
+  store.answers = { q1: 'A' }
+  store.unlockedIndex = 3
+  store.slideIndex = 3
+  const loadSpy = vi.spyOn(store, 'loadStudySet').mockImplementation(async (set) => {
+    store.currentSet = set
+    store.quizQuestions = []
+    store.answers = {}
+    store.unlockedIndex = 1
+    store.slideIndex = 1
+  })
+
+  send({ type: 'navigate', view: 'mistakes', studySetId: 'set-second', questionId: 'q2' })
+  await vi.waitFor(() => {
+    expect(loadSpy).toHaveBeenCalledWith(secondSet, true)
+    expect(store.currentSet?.id).toBe('set-second')
+    expect(store.focusMistakeQuestionId).toBe('q2')
+    expect(store.station).toBe('mistakes')
+  })
+
+  // Returning to practice restores the original set AND the unfinished quiz answers/slide
+  send({ type: 'navigate', view: 'practice' })
+  await vi.waitFor(() => {
+    expect(loadSpy).toHaveBeenLastCalledWith(firstSet, true)
+    expect(store.currentSet?.id).toBe('set-first')
+    expect(store.station).toBeNull()
+    expect(store.slideIndex).toBe(3)
+    expect(store.unlockedIndex).toBe(3)
+    expect(store.answers).toEqual({ q1: 'A' })
+    expect(store.quizQuestions).toHaveLength(1)
+  })
+})

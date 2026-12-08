@@ -31,7 +31,58 @@ type PracticeSnapshot = {
   station: ReviewStore['station']
   focusKnowledgeId: string | null
   slideIndex: number
+  unlockedIndex: number
   setId: string | null
+  quizConfig: ReviewStore['quizConfig']
+  quizQuestions: ReviewStore['quizQuestions']
+  activeQuestionIndex: number
+  answers: ReviewStore['answers']
+  instantChecks: ReviewStore['instantChecks']
+  results: ReviewStore['results']
+  latestAttempt: ReviewStore['latestAttempt']
+  attemptId: string
+  codeSubmissions: ReviewStore['codeSubmissions']
+  codeReviews: ReviewStore['codeReviews']
+  codeLanguages: ReviewStore['codeLanguages']
+  hintUsage: ReviewStore['hintUsage']
+}
+
+function capturePracticeSnapshot(store: ReviewStore): PracticeSnapshot {
+  return {
+    station: store.station,
+    focusKnowledgeId: store.focusKnowledgeId ?? null,
+    slideIndex: store.slideIndex,
+    unlockedIndex: store.unlockedIndex,
+    setId: store.currentSet?.id ?? null,
+    quizConfig: { ...store.quizConfig },
+    quizQuestions: [...store.quizQuestions],
+    activeQuestionIndex: store.activeQuestionIndex,
+    answers: { ...store.answers },
+    instantChecks: { ...store.instantChecks },
+    results: [...store.results],
+    latestAttempt: store.latestAttempt,
+    attemptId: store.attemptId,
+    codeSubmissions: { ...store.codeSubmissions },
+    codeReviews: { ...store.codeReviews },
+    codeLanguages: { ...store.codeLanguages },
+    hintUsage: { ...store.hintUsage },
+  }
+}
+
+function restorePracticeSnapshot(store: ReviewStore, snapshot: PracticeSnapshot) {
+  store.quizConfig = { ...snapshot.quizConfig }
+  store.quizQuestions = [...snapshot.quizQuestions]
+  store.activeQuestionIndex = snapshot.activeQuestionIndex
+  store.answers = { ...snapshot.answers }
+  store.instantChecks = { ...snapshot.instantChecks }
+  store.results = [...snapshot.results]
+  store.latestAttempt = snapshot.latestAttempt
+  store.attemptId = snapshot.attemptId
+  store.codeSubmissions = { ...snapshot.codeSubmissions }
+  store.codeReviews = { ...snapshot.codeReviews }
+  store.codeLanguages = { ...snapshot.codeLanguages }
+  store.hintUsage = { ...snapshot.hintUsage }
+  store.unlockedIndex = Math.max(store.unlockedIndex, snapshot.unlockedIndex)
 }
 
 export type StudySourceMode = 'material_only' | 'prefer_authoritative'
@@ -58,16 +109,23 @@ function currentMaterial(set: StudySet | null) {
   return { setId: set.id, title: set.title, text }
 }
 
-async function navigate(store: ReviewStore, view: StudyView) {
+async function navigate(store: ReviewStore, view: StudyView, studySetId?: string, questionId?: string) {
   if (view === 'practice') {
     store.goTo(store.slideIndex)
     return
+  }
+  if (studySetId && store.currentSet?.id !== studySetId && !store.importing && !store.submitting) {
+    const requested = store.recentSets.find((set) => set.id === studySetId) ?? await getStoredStudySet(studySetId)
+    if (requested) await store.loadStudySet(requested, true)
   }
   if (!store.currentSet) {
     const candidate = view === 'knowledge'
       ? store.recentSets.find((set) => Boolean(set.knowledge?.length))
       : (view === 'mistakes' && store.recentSets.find((set) => Boolean(store.setSummaries[set.id]?.mistakes))) || store.recentSets[0]
     if (candidate && !store.importing && !store.submitting) await store.loadStudySet(candidate)
+  }
+  if (view === 'mistakes') {
+    store.focusMistakeQuestionId = questionId ?? null
   }
   if (store.currentSet && (view !== 'knowledge' || store.hasKnowledge)) {
     store.openStation(view === 'knowledge' ? 'graph' : view)
@@ -236,10 +294,14 @@ export function useFrameSeekBridge(store: ReviewStore) {
             savedPractice = null
             inExternalView = false
             if (snapshot) {
-              if (snapshot.setId && store.currentSet?.id !== snapshot.setId && !store.importing && !store.submitting) {
+              const switchedSet = Boolean(snapshot.setId && store.currentSet?.id !== snapshot.setId)
+              if (switchedSet && snapshot.setId && !store.importing && !store.submitting) {
                 const target = store.recentSets.find((item) => item.id === snapshot.setId)
                   ?? await getStoredStudySet(snapshot.setId)
-                if (target) await store.loadStudySet(target)
+                if (target) await store.loadStudySet(target, true)
+              }
+              if (switchedSet && store.currentSet?.id === snapshot.setId) {
+                restorePracticeSnapshot(store, snapshot)
               }
               if (snapshot.station) {
                 store.openStation(snapshot.station, snapshot.focusKnowledgeId)
@@ -253,15 +315,16 @@ export function useFrameSeekBridge(store: ReviewStore) {
           return
         }
         if (!inExternalView) {
-          savedPractice = {
-            station: store.station,
-            focusKnowledgeId: store.focusKnowledgeId ?? null,
-            slideIndex: store.slideIndex,
-            setId: store.currentSet?.id ?? null,
-          }
+          savedPractice = capturePracticeSnapshot(store)
           inExternalView = true
         }
-        await navigate(store, message.view)
+        const requestedSetId = typeof message.studySetId === 'string' && message.studySetId.trim()
+          ? message.studySetId.trim()
+          : undefined
+        const requestedQuestionId = typeof message.questionId === 'string' && message.questionId.trim()
+          ? message.questionId.trim()
+          : undefined
+        await navigate(store, message.view, requestedSetId, requestedQuestionId)
         return
       }
       if (!requestId) return

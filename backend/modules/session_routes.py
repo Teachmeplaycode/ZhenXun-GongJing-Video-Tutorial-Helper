@@ -8,7 +8,7 @@ from typing import Any, Callable
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from modules import archive, visitors
+from modules import archive, search, visitors
 
 
 class FolderRequest(BaseModel):
@@ -59,6 +59,13 @@ def create_router(
         store = get_store()
         owner = visitors.current.get() if visitors.enabled() else None
         return {"sessions": store.list(limit, owner=owner), "folders": store.list_folders(owner=owner)}
+
+    @router.get("/api/search")
+    async def search_content(q: str = "", limit: int = 8):
+        """Full-text search across the current owner's chat messages and saved notes."""
+        store = get_store()
+        owner = visitors.current.get() if visitors.enabled() else None
+        return search.global_search(store, get_data_dir(), q, owner=owner, limit=limit)
 
     @router.get("/api/session-folders")
     async def list_session_folders():

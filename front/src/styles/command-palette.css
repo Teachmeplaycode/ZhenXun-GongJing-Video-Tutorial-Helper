@@ -77,6 +77,21 @@
   color: var(--text-primary);
 }
 
+.command-palette__status {
+  flex: none;
+  font-size: 11px;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+
+.command-palette__mark {
+  background: color-mix(in srgb, var(--accent, #b45309) 18%, transparent);
+  color: inherit;
+  border-radius: 3px;
+  padding: 0 2px;
+  font-weight: 600;
+}
+
 .command-palette__kbd {
   flex: none;
   display: inline-flex;

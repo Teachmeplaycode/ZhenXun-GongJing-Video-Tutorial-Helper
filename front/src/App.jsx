@@ -205,6 +205,7 @@ export default function App() {
   const [timelineOpen, setTimelineOpen] = useState(false)
   const [timelineTime, setTimelineTime] = useState(0)
   const [timelinePulse, setTimelinePulse] = useState(0)
+  const [studyTarget, setStudyTarget] = useState(null)
   const seekTimeline = (time) => {
     setTimelineOpen(true)
     setTimelineTime(time)
@@ -642,7 +643,8 @@ export default function App() {
     void openSession(next, null, false, { direct: true })
   }
 
-  const navigateWorkspace = (view) => {
+  const navigateWorkspace = (view, { target = null } = {}) => {
+    setStudyTarget(target)
     if (view === 'home') {
       if (desktopApp) {
         setStudyView(null)
@@ -815,6 +817,18 @@ export default function App() {
     } else if (payload.type === 'session') {
       setStudyView(null)
       openSession(payload.sessionId)
+    } else if (payload.type === 'message') {
+      setStudyView(null)
+      openSession(payload.sourceId || payload.sessionId, payload.time ?? null)
+    } else if (payload.type === 'note') {
+      setStudyView(null)
+      openSession(payload.sessionId, payload.time ?? null)
+    } else if (payload.type === 'mistake') {
+      navigateWorkspace('mistakes', {
+        target: payload.studySetId
+          ? { view: 'mistakes', studySetId: payload.studySetId, questionId: payload.questionId || null, nonce: Date.now() }
+          : null,
+      })
     } else if (payload.type === 'chapter') {
       setStudyView(null)
       seekTimeline(payload.time)
@@ -1102,7 +1116,7 @@ export default function App() {
     </div>
     {studyMounted ? (
       <Suspense fallback={null}>
-        <StudyWorkspace view={workspaceView} sessions={sessions} conversationId={studyConversation?.conversationId}
+        <StudyWorkspace view={workspaceView} studyTarget={studyTarget} sessions={sessions} conversationId={studyConversation?.conversationId}
           sourceId={studyConversation?.sourceId} theme={theme} publicDemo={publicDemo} onStartVideo={start}
           quizOpenerRef={quizOpenerRef} onQuizOpenerReady={flushPendingQuiz}
           onOpenPractice={() => navigateWorkspace('practice')}

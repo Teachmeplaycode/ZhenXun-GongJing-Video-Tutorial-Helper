@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { Check, ChevronDown, RotateCcw, Swords, Trash2, Undo2 } from 'lucide-vue-next'
 import { useReviewStore } from '../stores/review'
 import QuestionReferenceLink from '../components/QuestionReferenceLink.vue'
@@ -40,6 +40,25 @@ const enabledIds = computed(() => new Set(store.enabledQuestions.map((question) 
 const practiceIds = computed(() => visible.value.filter((entry) => !entry.resolved && enabledIds.value.has(entry.questionId)).map((entry) => entry.questionId))
 const openCount = computed(() => entries.value.filter((entry) => !entry.resolved).length)
 const resolvedCount = computed(() => entries.value.length - openCount.value)
+
+watch(
+  [() => store.focusMistakeQuestionId, entries],
+  ([targetId, list]) => {
+    if (!targetId) return
+    const match = list.find((entry) => entry.questionId === targetId)
+    if (!match) return
+    reason.value = ''
+    type.value = ''
+    knowledge.value = ''
+    if (match.resolved && status.value === 'open') {
+      status.value = 'all'
+    } else if (!match.resolved && status.value === 'resolved') {
+      status.value = 'open'
+    }
+    store.focusMistakeQuestionId = null
+  },
+  { immediate: true },
+)
 
 function countBy<T extends string>(pick: (entry: MistakeEntry, question: ParsedQuestion) => T[] | T | undefined) {
   const counts = new Map<T, number>()

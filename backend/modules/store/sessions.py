@@ -102,6 +102,49 @@ class SessionStore:
         self.db.execute("CREATE INDEX IF NOT EXISTS sessions_folder ON sessions(folder_id)")
         self.db.execute("CREATE INDEX IF NOT EXISTS sessions_owner_updated ON sessions(owner, updated DESC)")
         self.db.execute("CREATE INDEX IF NOT EXISTS sessions_parent_updated ON sessions(parent_id, updated DESC)")
+        self._fts_tokenizer: str | None = None
+        self._init_fts()
+
+    def _init_fts(self) -> None:
+        """Create and backfill SQLite FTS5 index over messages.content with trigram fallback."""
+        with self._lock, self.db:
+            existing_sql = self.db.execute(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'messages_fts'"
+            ).fetchone()
+            if existing_sql is not None:
+                ddl = (existing_sql["sql"] or "").lower()
+                self._fts_tokenizer = "trigram" if "trigram" in ddl else "unicode61"
+            else:
+                for tokenizer in ("trigram", "unicode61"):
+                    try:
+                        self.db.execute(
+                            f"CREATE VIRTUAL TABLE messages_fts USING fts5("
+                            f"content, content='messages', content_rowid='id', tokenize='{tokenizer}')"
+                        )
+                        self._fts_tokenizer = tokenizer
+                        break
+                    except sqlite3.OperationalError:
+                        continue
+            if not self._fts_tokenizer:
+                return
+            self.db.executescript(
+                """
+                CREATE TRIGGER IF NOT EXISTS messages_ai AFTER INSERT ON messages BEGIN
+                  INSERT INTO messages_fts(rowid, content) VALUES (new.id, new.content);
+                END;
+                CREATE TRIGGER IF NOT EXISTS messages_ad AFTER DELETE ON messages BEGIN
+                  INSERT INTO messages_fts(messages_fts, rowid, content) VALUES ('delete', old.id, old.content);
+                END;
+                CREATE TRIGGER IF NOT EXISTS messages_au AFTER UPDATE OF content ON messages BEGIN
+                  INSERT INTO messages_fts(messages_fts, rowid, content) VALUES ('delete', old.id, old.content);
+                  INSERT INTO messages_fts(rowid, content) VALUES (new.id, new.content);
+                END;
+                """
+            )
+            has_messages = self.db.execute("SELECT 1 FROM messages LIMIT 1").fetchone() is not None
+            has_indexed = self.db.execute("SELECT 1 FROM messages_fts_docsize LIMIT 1").fetchone() is not None
+            if has_messages and not has_indexed:
+                self.db.execute("INSERT INTO messages_fts(messages_fts) VALUES('rebuild')")
 
     def close(self) -> None:
         with self._lock:
@@ -426,6 +469,123 @@ class SessionStore:
                 pairs.append([{"role": "user", "content": content},
                               {"role": "assistant", "content": answer["content"]}])
         return [m for pair in pairs[-turns:] for m in pair]
+
+    # ---- full-text search ----------------------------------------------------------------
+    def search_messages(self, tokens: list[str], *, owner: str | None = None, limit: int = 10) -> list[dict]:
+        """Search completed chat messages with SQLite FTS5 + owner multi-tenant isolation."""
+        clean_tokens = [tok.strip() for tok in tokens if tok and tok.strip()][:6]
+        if not clean_tokens:
+            return []
+        capped = max(1, min(int(limit), 30))
+        fts_tokens = [tok for tok in clean_tokens if len(tok) >= 3] if self._fts_tokenizer == "trigram" else []
+        where: list[str] = ["m.status = 'done'", "m.content != ''"]
+        params: list[object] = []
+
+        if owner is not None:
+            where.append("COALESCE(root.owner, s.owner) = ?")
+            params.append(owner)
+
+        use_fts = bool(fts_tokens)
+        if use_fts:
+            fts_query = " ".join('"' + tok.replace('"', '""') + '"' for tok in fts_tokens)
+            where.append("messages_fts MATCH ?")
+            params.append(fts_query)
+        for tok in clean_tokens:
+            where.append("instr(lower(m.content), lower(?)) > 0")
+            params.append(tok)
+
+        from_clause = (
+            "FROM messages_fts "
+            "JOIN messages m ON m.id = messages_fts.rowid "
+            "JOIN sessions s ON s.id = m.session_id "
+            "LEFT JOIN sessions root ON root.id = s.parent_id"
+            if use_fts
+            else
+            "FROM messages m "
+            "JOIN sessions s ON s.id = m.session_id "
+            "LEFT JOIN sessions root ON root.id = s.parent_id"
+        )
+        order_clause = (
+            "ORDER BY bm25(messages_fts), m.created DESC, m.id DESC"
+            if use_fts
+            else "ORDER BY m.created DESC, m.id DESC"
+        )
+        params.append(capped)
+        sql = f"""
+            SELECT m.id,
+                   COALESCE(root.id, s.id) AS root_session_id,
+                   COALESCE(root.video, s.video) AS root_video,
+                   m.role,
+                   m.content,
+                   m.data,
+                   m.created
+            {from_clause}
+            WHERE {' AND '.join(where)}
+            {order_clause}
+            LIMIT ?
+        """
+        with self._lock:
+            rows = self.db.execute(sql, params).fetchall()
+        results: list[dict] = []
+        for row in rows:
+            try:
+                title = json.loads(row["root_video"]).get("title") or "未命名会话"
+            except (TypeError, ValueError):
+                title = "未命名会话"
+            try:
+                msg_data = json.loads(row["data"]) if row["data"] else {}
+            except (TypeError, ValueError):
+                msg_data = {}
+            source_id = message_source_id(msg_data if isinstance(msg_data, dict) else {}, row["root_session_id"])
+            results.append({
+                "id": row["id"],
+                "session_id": row["root_session_id"],
+                "source_id": source_id,
+                "session_title": title,
+                "role": row["role"],
+                "content": row["content"],
+                "created": row["created"],
+            })
+        return results
+
+    def list_searchable_sessions(self, *, owner: str | None = None, limit: int | None = None) -> list[dict]:
+        """List owner-visible sessions (most recently updated first) for note scanning."""
+        clauses: list[str] = []
+        params: list[object] = []
+        if owner is not None:
+            clauses.append("COALESCE(root.owner, s.owner) = ?")
+            params.append(owner)
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        limit_sql = ""
+        if limit is not None:
+            limit_sql = "LIMIT ?"
+            params.append(max(1, int(limit)))
+        with self._lock:
+            rows = self.db.execute(
+                f"""SELECT s.id,
+                           COALESCE(root.id, s.id) AS root_session_id,
+                           COALESCE(root.video, s.video) AS root_video,
+                           s.updated
+                    FROM sessions s
+                    LEFT JOIN sessions root ON root.id = s.parent_id
+                    {where_sql}
+                    ORDER BY s.updated DESC
+                    {limit_sql}""",
+                params,
+            ).fetchall()
+        out: list[dict] = []
+        for row in rows:
+            try:
+                title = json.loads(row["root_video"]).get("title") or "未命名会话"
+            except (TypeError, ValueError):
+                title = "未命名会话"
+            out.append({
+                "id": row["id"],
+                "session_id": row["root_session_id"],
+                "title": title,
+                "updated": row["updated"],
+            })
+        return out
 
 
 def message_source_id(message: dict, root_id: str) -> str:
