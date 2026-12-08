@@ -5,12 +5,12 @@ import re
 from pathlib import Path
 from typing import Any
 
+from modules.agent.evidence import parse as parse_citations
 from modules.notes.export import reading_order
 from modules.notes.revisions import effective_note
 from modules.notes.task import BOARD, FILE, load as load_note_file
 
 _WS_RE = re.compile(r"\s+")
-_TIMESTAMP_RE = re.compile(r"\[(\d{1,2}):(\d{2})(?::(\d{2}))?\]")
 
 
 def tokenize_query(query: str) -> list[str]:
@@ -46,14 +46,12 @@ def extract_snippet(text: str, tokens: list[str], *, radius: int = 44, max_len: 
 
 
 def extract_timestamp(text: str) -> float | None:
-    """Extract the first [MM:SS] or [HH:MM:SS] video timestamp in seconds, if present."""
-    match = _TIMESTAMP_RE.search(str(text or ""))
-    if not match:
-        return None
-    a, b, c = match.group(1), match.group(2), match.group(3)
-    if c is not None:
-        return float(int(a) * 3600 + int(b) * 60 + int(c))
-    return float(int(a) * 60 + int(b))
+    """Extract the first cited video timestamp ([01:23], [画面 01:19], [原声 01:13-01:24], [画面文字 01:26])."""
+    for citation in parse_citations(str(text or "")):
+        start = citation.get("start")
+        if isinstance(start, (int, float)) and not isinstance(start, bool):
+            return float(start)
+    return None
 
 
 def _matches_all(text: str, tokens: list[str]) -> bool:
@@ -87,14 +85,42 @@ def search_messages(store: Any, query: str, *, owner: str | None = None, limit: 
 
 
 def _full_board_text(board: dict | None) -> str:
-    """Read complete free canvas text annotations without revision-prompt truncation."""
+    """Read complete free canvas text annotations and standalone figure captions without truncation."""
     if not board or not isinstance(board.get("blocks"), list):
         return ""
     parts: list[str] = []
     for block in reading_order(board["blocks"]):
-        if isinstance(block, dict) and block.get("type") == "text" and block.get("text"):
+        if not isinstance(block, dict):
+            continue
+        kind = block.get("type")
+        if kind == "text" and block.get("text"):
             parts.append(str(block["text"]))
+        elif kind == "figure" and block.get("caption"):
+            parts.append(str(block["caption"]))
     return "\n\n".join(parts)
+
+
+def _mindmap_text(tree: Any) -> str:
+    """Recursively collect editable labels from a note's mindmap tree."""
+    labels: list[str] = []
+
+    def walk(node: Any) -> None:
+        if isinstance(node, dict):
+            for key in ("label", "title", "text"):
+                val = node.get(key)
+                if isinstance(val, str) and val.strip():
+                    labels.append(val.strip())
+                    break
+            children = node.get("children")
+            if isinstance(children, list):
+                for child in children:
+                    walk(child)
+        elif isinstance(node, list):
+            for item in node:
+                walk(item)
+
+    walk(tree)
+    return " · ".join(labels)
 
 
 def _section_text(section: dict) -> str:
@@ -107,6 +133,11 @@ def _section_text(section: dict) -> str:
             parts.extend(str(item) for item in val if item)
         elif isinstance(val, str) and val.strip():
             parts.append(val.strip())
+    figures = section.get("figures")
+    if isinstance(figures, list):
+        for fig in figures:
+            if isinstance(fig, dict) and fig.get("caption"):
+                parts.append(str(fig["caption"]))
     return " · ".join(parts)
 
 
@@ -184,12 +215,18 @@ def search_notes(
             ))
             continue
 
-        # Fallback: match across title + summary + free canvas annotations + all sections combined
-        whole_parts = [note_title, summary, free_text, *(_section_text(s) for s in sections if isinstance(s, dict))]
+        # Fallback: match across title + summary + free canvas annotations + mindmap + all sections combined
+        mindmap_text = _mindmap_text(note.get("mindmap"))
+        whole_parts = [note_title, summary, free_text, mindmap_text, *(_section_text(s) for s in sections if isinstance(s, dict))]
         whole_text = "\n".join(p for p in whole_parts if p)
         if _matches_all(whole_text, tokens):
             rank = 3 if _matches_all(note_title, tokens) else 1
-            excerpt_source = free_text if (free_text and _matches_all(free_text, tokens)) else (summary or whole_text)
+            if free_text and _matches_all(free_text, tokens):
+                excerpt_source = free_text
+            elif mindmap_text and _matches_all(mindmap_text, tokens):
+                excerpt_source = mindmap_text
+            else:
+                excerpt_source = summary or whole_text
             hits.append((
                 rank,
                 float(sess.get("updated") or 0),

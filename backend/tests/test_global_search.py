@@ -283,5 +283,33 @@ def test_search_preserves_child_source_id_and_finds_notes_beyond_200_sessions(tm
         long_hits = search.search_notes(store, data_dir, "莱斯定理")
         assert [hit["session_id"] for hit in long_hits] == ["oldest_note_sess"]
         assert "莱斯定理" in long_hits[0]["snippet"]
+
+        # 4. Typed citations ([画面 01:19], [原声 01:13-01:24], [画面文字 01:26]) extract seek start seconds
+        assert search.extract_timestamp("见 [画面 01:19] 演示") == 79.0
+        assert search.extract_timestamp("听 [原声 01:13-01:24] 讲解") == 73.0
+        assert search.extract_timestamp("黑板 [画面文字 01:26] 公式") == 86.0
+
+        # 5. Figure captions and edited mindmap labels are searchable
+        (data_dir / "oldest_note_sess" / "notes-board.json").write_text(
+            json.dumps({
+                "blocks": [
+                    {"id": "sec-s1", "type": "section", "x": 0, "y": 100, "title": "语法分析", "start": 60.0, "end": 120.0,
+                     "points": ["自顶向下解析"], "formulas": [], "examples": [], "keywords": []},
+                    {"id": "fig-1", "type": "figure", "x": 0, "y": 240, "section": "sec-s1", "time": 80.0,
+                     "caption": "SLR 状态转移图解", "src": "/f.jpg"},
+                    {"id": "mm-1", "type": "mindmap", "x": 0, "y": 500, "tree": {
+                        "label": "编译前端",
+                        "children": [{"label": "语义属性文法校验"}],
+                    }},
+                ]
+            }, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        fig_hits = search.search_notes(store, data_dir, "SLR 状态转移")
+        assert [hit["session_id"] for hit in fig_hits] == ["oldest_note_sess"]
+        assert fig_hits[0]["time"] == 60.0
+        mm_hits = search.search_notes(store, data_dir, "语义属性文法校验")
+        assert [hit["session_id"] for hit in mm_hits] == ["oldest_note_sess"]
+        assert "语义属性文法校验" in mm_hits[0]["snippet"]
     finally:
         store.close()
