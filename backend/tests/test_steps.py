@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 
 from modules import steps
 from modules.screentext import ScreenText
+from modules.store.sessions import SessionStore
 from modules.screentext.merge import Caption
 from modules.transcript import Transcript
 from tests.test_replay import job_for
@@ -72,6 +73,7 @@ def test_endpoints_build_on_post_and_serve_the_cache(tmp_path, monkeypatch):
 
     job = tutorial(tmp_path)
     monkeypatch.setitem(app.jobs, "job1", job)
+    monkeypatch.setattr(app, "store", SessionStore(tmp_path / "db.sqlite3"))
 
     class Model:
         async def stream(self, messages, usage, **kwargs):
