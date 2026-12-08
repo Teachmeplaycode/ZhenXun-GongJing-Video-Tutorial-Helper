@@ -262,6 +262,15 @@ async def sample_with_shots(job: FrameJob, cap: int = MAX_FRAMES) -> None:
         job.emit({"type": "status", "message": ""})  # wakes the event stream so it can close
 
 
+def learn_steps(job: FrameJob, record: dict) -> None:
+    """Feed finished step cards' control names back into the glossary (#168)."""
+    ctx = getattr(job, "context_terms", None)
+    if ctx is None or not (record or {}).get("steps"):
+        return
+    if ctx.apply_event("steps_done", record["steps"]):
+        store.save_context_terms(job)
+
+
 async def transcribe(job: FrameJob) -> None:
     timer = log.Timer()
     try:
@@ -272,6 +281,7 @@ async def transcribe(job: FrameJob) -> None:
         raise
     finally:
         store.save_transcript(job)
+        store.save_context_terms(job)  # transcript_done recorded terms and post-corrections (#168)
         t = job.transcript
         log.event("transcript", job_id=job.id, status=t.status if t else None, segments=len(t.segments) if t else 0,
                   message=(t.message if t and t.status != "done" else ""), ms=timer.ms,
@@ -332,6 +342,10 @@ async def read_screen(job: FrameJob) -> None:
         raise
     finally:
         store.save_screentext(job)
+        ctx = getattr(job, "context_terms", None)
+        if ctx is not None and job.screentext is not None:
+            ctx.apply_event("screentext", job.screentext.segments)  # high-confidence screen text feeds the glossary (#168)
+            store.save_context_terms(job)
         t = job.screentext
         log.event("screentext", job_id=job.id, status=t.status, segments=len(t.segments), skipped=t.skipped,
                   message=(t.message if t.status != "done" else ""), ms=timer.ms,
@@ -679,6 +693,7 @@ async def build_steps(job_id: str):
         raise HTTPException(502, f"整理步骤失败：{err.message}") from err
     finally:
         steps_building.discard(job.id)
+    learn_steps(job, record)
     log.event("steps", job_id=job.id, status=record["status"], count=len(record["steps"]))
     return record
 
@@ -776,6 +791,7 @@ async def start_steps_auto(job_id: str):
             record = await steps.build(j, complete, sharp=AgentTools(j).sharp, visual=vision_enabled())
         finally:
             steps_building.discard(j.id)
+        learn_steps(j, record)
         log.event("steps", job_id=j.id, status=record["status"], count=len(record["steps"]), auto=True)
         return record
 
@@ -943,7 +959,8 @@ async def build_compare(body: CompareRequest):
 
     try:
         for j in missing:
-            await steps.build(j, complete, sharp=AgentTools(j).sharp, visual=vision_enabled())
+            record = await steps.build(j, complete, sharp=AgentTools(j).sharp, visual=vision_enabled())
+            learn_steps(j, record)
         cards = [steps.load(j.root) or {} for j in jobs]
         empty = [j.video.title for j, c in zip(jobs, cards) if c.get("status") != "done" or c.get("kind") == "content"]
         if empty and len(jobs) - len(empty) < 2:
