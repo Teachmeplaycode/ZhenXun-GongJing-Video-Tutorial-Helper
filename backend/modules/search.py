@@ -5,7 +5,8 @@ import re
 from pathlib import Path
 from typing import Any
 
-from modules.notes.revisions import board_context, effective_note
+from modules.notes.export import reading_order
+from modules.notes.revisions import effective_note
 from modules.notes.task import BOARD, FILE, load as load_note_file
 
 _WS_RE = re.compile(r"\s+")
@@ -85,6 +86,17 @@ def search_messages(store: Any, query: str, *, owner: str | None = None, limit: 
     return out
 
 
+def _full_board_text(board: dict | None) -> str:
+    """Read complete free canvas text annotations without revision-prompt truncation."""
+    if not board or not isinstance(board.get("blocks"), list):
+        return ""
+    parts: list[str] = []
+    for block in reading_order(board["blocks"]):
+        if isinstance(block, dict) and block.get("type") == "text" and block.get("text"):
+            parts.append(str(block["text"]))
+    return "\n\n".join(parts)
+
+
 def _section_text(section: dict) -> str:
     parts: list[str] = []
     if section.get("title"):
@@ -135,7 +147,7 @@ def search_notes(
         note = effective_note(raw_note, board) or raw_note
         note_title = str(note.get("title") or sess["title"] or "视频笔记").strip()
         summary = str(note.get("summary") or "").strip()
-        free_text = board_context(board)
+        free_text = _full_board_text(board)
         sections = note.get("sections") if isinstance(note.get("sections"), list) else []
 
         # Prefer a specific section hit (with exact start timestamp) over whole-note fallback.

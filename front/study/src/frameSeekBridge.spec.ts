@@ -281,10 +281,11 @@ it('loads the requested studySetId before opening mistakes from a global search 
     store.currentSet = set
   })
 
-  send({ type: 'navigate', view: 'mistakes', studySetId: 'set-second' })
+  send({ type: 'navigate', view: 'mistakes', studySetId: 'set-second', questionId: 'q2' })
   await vi.waitFor(() => {
     expect(loadSpy).toHaveBeenCalledWith(secondSet)
     expect(store.currentSet?.id).toBe('set-second')
+    expect(store.focusMistakeQuestionId).toBe('q2')
     expect(store.station).toBe('mistakes')
   })
 })

@@ -270,5 +270,18 @@ def test_search_preserves_child_source_id_and_finds_notes_beyond_200_sessions(tm
 
         note_hits = search.search_notes(store, data_dir, "有穷自动机")
         assert [hit["session_id"] for hit in note_hits] == ["oldest_note_sess"]
+
+        # 3. Canvas text annotations beyond 4,000 characters remain fully searchable
+        (data_dir / "oldest_note_sess" / "notes-board.json").write_text(
+            json.dumps({
+                "blocks": [
+                    {"id": "txt-long", "type": "text", "x": 0, "y": 100, "text": ("填充文本" * 1200) + " 莱斯定理不可判定性结论"},
+                ]
+            }, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        long_hits = search.search_notes(store, data_dir, "莱斯定理")
+        assert [hit["session_id"] for hit in long_hits] == ["oldest_note_sess"]
+        assert "莱斯定理" in long_hits[0]["snippet"]
     finally:
         store.close()

@@ -58,7 +58,7 @@ function currentMaterial(set: StudySet | null) {
   return { setId: set.id, title: set.title, text }
 }
 
-async function navigate(store: ReviewStore, view: StudyView, studySetId?: string) {
+async function navigate(store: ReviewStore, view: StudyView, studySetId?: string, questionId?: string) {
   if (view === 'practice') {
     store.goTo(store.slideIndex)
     return
@@ -72,6 +72,9 @@ async function navigate(store: ReviewStore, view: StudyView, studySetId?: string
       ? store.recentSets.find((set) => Boolean(set.knowledge?.length))
       : (view === 'mistakes' && store.recentSets.find((set) => Boolean(store.setSummaries[set.id]?.mistakes))) || store.recentSets[0]
     if (candidate && !store.importing && !store.submitting) await store.loadStudySet(candidate)
+  }
+  if (view === 'mistakes') {
+    store.focusMistakeQuestionId = questionId ?? null
   }
   if (store.currentSet && (view !== 'knowledge' || store.hasKnowledge)) {
     store.openStation(view === 'knowledge' ? 'graph' : view)
@@ -268,7 +271,10 @@ export function useFrameSeekBridge(store: ReviewStore) {
         const requestedSetId = typeof message.studySetId === 'string' && message.studySetId.trim()
           ? message.studySetId.trim()
           : undefined
-        await navigate(store, message.view, requestedSetId)
+        const requestedQuestionId = typeof message.questionId === 'string' && message.questionId.trim()
+          ? message.questionId.trim()
+          : undefined
+        await navigate(store, message.view, requestedSetId, requestedQuestionId)
         return
       }
       if (!requestId) return

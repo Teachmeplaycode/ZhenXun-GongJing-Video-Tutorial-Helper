@@ -83,6 +83,7 @@ export type ReviewState = {
   materialOptions: MaterialOptions
   knowledgeStats: KnowledgeStat[]
   focusKnowledgeId: string | null
+  focusMistakeQuestionId: string | null
   hintUsage: Record<string, number>
   assist: AssistSettings
   assistStatus: AssistStatus | null
@@ -152,6 +153,7 @@ export function createReviewState(): ReviewState {
     materialOptions: { perPoint: 2, types: ['choice', 'true_false', 'blank', 'short'], search: false },
     knowledgeStats: [],
     focusKnowledgeId: null,
+    focusMistakeQuestionId: null,
     hintUsage: {},
     assist: readAssistSettings(),
     assistStatus: null,

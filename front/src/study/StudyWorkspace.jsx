@@ -371,7 +371,11 @@ export default function StudyWorkspace({ view, studyTarget = null, sessions = []
       if (view === 'knowledge' || view === 'mistakes') {
         const shouldUseTarget = studyTarget?.view === view && studyTarget?.studySetId && consumedTargetNonce.current !== studyTarget.nonce
         if (shouldUseTarget) consumedTargetNonce.current = studyTarget.nonce
-        post({ type: 'navigate', view, ...(shouldUseTarget ? { studySetId: studyTarget.studySetId } : {}) })
+        post({
+          type: 'navigate',
+          view,
+          ...(shouldUseTarget ? { studySetId: studyTarget.studySetId, ...(studyTarget.questionId ? { questionId: studyTarget.questionId } : {}) } : {}),
+        })
       } else if (view === 'practice' && practiceFrameOpen) {
         post({ type: 'navigate', view: 'practice' })
       }
