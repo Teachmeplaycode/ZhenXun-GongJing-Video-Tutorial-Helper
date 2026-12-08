@@ -214,6 +214,19 @@ def extract_deterministic(texts: list[str]) -> tuple[str, list[str], list[str]]:
     return software, list(terms_seen.values()), list(shortcuts_seen.keys())
 
 
+def imported_payload(video: Any) -> dict[str, Any]:
+    """The import stage's contribution: title, description, and platform tags (#168).
+
+    These arrive before transcription, so they are the first terms an ASR request can use.
+    """
+    extra = getattr(video, "extra", None) or {}
+    return {
+        "title": str(getattr(video, "title", "") or ""),
+        "description": str(getattr(video, "description", "") or ""),
+        "tags": [str(t).strip() for t in (extra.get("tags") or []) if str(t).strip()],
+    }
+
+
 def _event_fingerprint(event_type: str, payload: Any) -> str:
     serialized = json.dumps({"event": event_type, "payload": payload}, ensure_ascii=False, sort_keys=True, default=str)
     digest = hashlib.sha1(serialized.encode("utf-8")).hexdigest()[:16]

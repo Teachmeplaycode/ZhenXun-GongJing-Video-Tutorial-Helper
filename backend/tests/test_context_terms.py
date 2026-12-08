@@ -11,7 +11,7 @@ import httpx
 import numpy as np
 
 from modules import steps
-from modules.context_terms import ContextTerms, correct_segments, extract_deterministic
+from modules.context_terms import ContextTerms, correct_segments, extract_deterministic, imported_payload
 from modules.frames import FrameJob
 from modules.store.sessions import SessionStore
 from modules.transcript import asr, groq_asr, paraformer, qwen_asr, qwen_local, vad
@@ -227,6 +227,61 @@ def test_asr_adapters_pass_context_terms_or_skip_silently(tmp_path, monkeypatch)
     )
     asyncio.run(qwen_local.transcribe(wav_path, config={"QWEN_LOCAL_CONTEXT": "基础提示"}, context_terms=terms))
     assert captured_context == ["基础提示 Blender、Extrude"]
+
+
+def test_imported_payload_collects_title_description_and_tags():
+    video = SimpleNamespace(title="Blender 教程", description="按 Ctrl+B 倒角", extra={"tags": ["3D", "建模", "  "]})
+    payload = imported_payload(video)
+    assert payload == {"title": "Blender 教程", "description": "按 Ctrl+B 倒角", "tags": ["3D", "建模"]}
+
+
+def test_new_frame_job_owns_empty_context_terms(tmp_path):
+    video = ResolvedVideo(
+        platform="bilibili",
+        video_id="BVfresh",
+        title="新会话测试",
+        duration=30.0,
+        canonical_url="https://example.com/BVfresh",
+        streams=[],
+    )
+    job = FrameJob("fresh1", video, None, tmp_path / "fresh1", count=0)
+    assert job.context_terms is not None
+    assert job.context_terms.empty()
+
+
+def test_events_wired_through_app_persist_and_roundtrip(tmp_path, monkeypatch):
+    import app as app_module
+
+    store = SessionStore(tmp_path / "sessions.db")
+    monkeypatch.setattr(app_module, "store", store)
+    video = ResolvedVideo(
+        platform="bilibili",
+        video_id="BVmerge",
+        title="Blender 教程",
+        duration=60.0,
+        canonical_url="https://example.com/BVmerge",
+        streams=[],
+        description="按 Ctrl+B 倒角",
+    )
+    job = FrameJob("merge1", video, None, tmp_path / "merge1", count=0)
+    store.create(job, "https://example.com/BVmerge", "", "local")
+
+    # imported stage (what import_routes.seed_context does)
+    assert job.context_terms.apply_event("imported", imported_payload(video)) is True
+    store.save_context_terms(job)
+    # screentext stage (what app.read_screen's finally does)
+    assert job.context_terms.apply_event("screentext", [{"text": "BooleanModifier", "confidence": 0.97}]) is True
+    store.save_context_terms(job)
+    # steps_done stage (what app.learn_steps does)
+    app_module.learn_steps(job, {"status": "done", "steps": [{"action": "点击「修改器」里的「Extrude」"}]})
+
+    loaded = store.restore("merge1", None, tmp_path)
+    assert loaded is not None
+    assert loaded.context_terms.software == "Blender"
+    assert "Ctrl+B" in loaded.context_terms.shortcuts
+    names = {t.text for t in loaded.context_terms.terms}
+    assert "BooleanModifier" in names
+    assert "Extrude" in names
 
 
 def test_steps_messages_includes_context_terms_block():
