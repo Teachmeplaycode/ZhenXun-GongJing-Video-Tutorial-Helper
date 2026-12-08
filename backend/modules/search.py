@@ -75,6 +75,7 @@ def search_messages(store: Any, query: str, *, owner: str | None = None, limit: 
         out.append({
             "id": row["id"],
             "session_id": row["session_id"],
+            "source_id": row.get("source_id") or row["session_id"],
             "session_title": row["session_title"],
             "role": row["role"],
             "snippet": snippet,
@@ -110,7 +111,7 @@ def search_notes(
     if not tokens:
         return []
     capped = max(1, min(int(limit), 20))
-    sessions = store.list_searchable_sessions(owner=owner, limit=200)
+    sessions = store.list_searchable_sessions(owner=owner, limit=None)
     hits: list[tuple[int, float, dict]] = []
     seen_jobs: set[str] = set()
 

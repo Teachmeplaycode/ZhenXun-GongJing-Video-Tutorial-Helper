@@ -264,3 +264,27 @@ it('forwards embedded general settings requests to the unified host settings dia
   expect(store.settingsOpen).toBe(false)
   expect(sent).toHaveBeenLastCalledWith({ channel, type: 'open-host-settings', tab: 'routing' }, window.location.origin)
 })
+
+it('loads the requested studySetId before opening mistakes from a global search hit', async () => {
+  const { send, store } = await setupBridge()
+  const firstSet = {
+    id: 'set-first', title: '第一套题库', sourceFile: 'a.txt', createdAt: 1, updatedAt: 1,
+    questions: [{ id: 'q1', type: 'choice' as const, stem: '题1', options: [{ label: 'A', text: '甲' }, { label: 'B', text: '乙' }], answer: 'A', raw: '', confidence: 1, warnings: [], enabled: true }],
+  }
+  const secondSet = {
+    id: 'set-second', title: '第二套题库', sourceFile: 'b.txt', createdAt: 2, updatedAt: 2,
+    questions: [{ id: 'q2', type: 'choice' as const, stem: '题2', options: [{ label: 'A', text: '甲' }, { label: 'B', text: '乙' }], answer: 'B', raw: '', confidence: 1, warnings: [], enabled: true }],
+  }
+  store.recentSets = [firstSet, secondSet]
+  store.currentSet = firstSet
+  const loadSpy = vi.spyOn(store, 'loadStudySet').mockImplementation(async (set) => {
+    store.currentSet = set
+  })
+
+  send({ type: 'navigate', view: 'mistakes', studySetId: 'set-second' })
+  await vi.waitFor(() => {
+    expect(loadSpy).toHaveBeenCalledWith(secondSet)
+    expect(store.currentSet?.id).toBe('set-second')
+    expect(store.station).toBe('mistakes')
+  })
+})

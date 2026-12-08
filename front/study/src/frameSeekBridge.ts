@@ -58,10 +58,14 @@ function currentMaterial(set: StudySet | null) {
   return { setId: set.id, title: set.title, text }
 }
 
-async function navigate(store: ReviewStore, view: StudyView) {
+async function navigate(store: ReviewStore, view: StudyView, studySetId?: string) {
   if (view === 'practice') {
     store.goTo(store.slideIndex)
     return
+  }
+  if (studySetId && store.currentSet?.id !== studySetId && !store.importing && !store.submitting) {
+    const requested = store.recentSets.find((set) => set.id === studySetId) ?? await getStoredStudySet(studySetId)
+    if (requested) await store.loadStudySet(requested)
   }
   if (!store.currentSet) {
     const candidate = view === 'knowledge'
@@ -261,7 +265,10 @@ export function useFrameSeekBridge(store: ReviewStore) {
           }
           inExternalView = true
         }
-        await navigate(store, message.view)
+        const requestedSetId = typeof message.studySetId === 'string' && message.studySetId.trim()
+          ? message.studySetId.trim()
+          : undefined
+        await navigate(store, message.view, requestedSetId)
         return
       }
       if (!requestId) return

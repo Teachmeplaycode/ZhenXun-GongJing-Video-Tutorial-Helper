@@ -64,8 +64,8 @@ test('matches multi-token queries across title, folder name, and timestamps with
 
 test('builds and orders remote message, note, and mistake groups ahead of local results with safe highlighting', () => {
   const remote = buildRemoteCommandItems({
-    messages: [{ id: 7, session_id: 's1', session_title: '操作系统复习', role: 'assistant', snippet: '在 [01:15] 讲到银行家算法', time: 75 }],
-    notes: [{ session_id: 's1', root_session_id: 's1', session_title: '操作系统复习', note_title: '死锁笔记', section_title: '安全性算法', snippet: '安全序列检查', time: 90 }],
+    messages: [{ id: 7, session_id: 's1', source_id: 'child_s2', session_title: '操作系统复习', role: 'assistant', snippet: '在 [01:15] 讲到银行家算法', time: 75 }],
+    notes: [{ session_id: 'child_s2', root_session_id: 's1', session_title: '操作系统复习', note_title: '死锁笔记', section_title: '安全性算法', snippet: '安全序列检查', time: 90 }],
     mistakes: [{ id: 'set1::q1', studySetId: 'set1', questionId: 'q1', setTitle: 'OS 题库', stem: '银行家算法需要满足哪些条件？', snippet: '安全序列', wrongCount: 2 }],
   })
   const local = buildCommandItems({ sessions: [{ id: 's1', title: '操作系统复习', questions: 1 }] })
@@ -73,7 +73,9 @@ test('builds and orders remote message, note, and mistake groups ahead of local 
   assert.deepEqual(groups.map((g) => g.id), ['message', 'note', 'mistake', 'session', 'destination', 'action'])
   assert.equal(groups[0].items[0].meta, '回答 · 01:15')
   assert.equal(groups[0].items[0].payload.time, 75)
+  assert.equal(groups[0].items[0].payload.sourceId, 'child_s2')
   assert.equal(groups[1].items[0].meta, '01:30')
+  assert.equal(groups[1].items[0].payload.sessionId, 'child_s2')
   assert.equal(groups[2].items[0].meta, '错 2 次')
 
   const segs = highlightSegments('银行家算法与 CYP3A4 示例', '银行家 cyp3a4')

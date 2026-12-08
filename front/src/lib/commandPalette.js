@@ -198,6 +198,7 @@ export function buildRemoteCommandItems({ messages = [], notes = [], mistakes = 
       payload: {
         type: 'message',
         sessionId: msg.session_id,
+        sourceId: msg.source_id || msg.session_id,
         messageId: msg.id,
         time: Number.isFinite(msg.time) ? msg.time : null,
       },

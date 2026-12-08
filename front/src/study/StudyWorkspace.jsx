@@ -70,7 +70,7 @@ async function inspectDocument(material, modelSource, signal) {
   return result.kind
 }
 
-export default function StudyWorkspace({ view, sessions = [], conversationId, sourceId, theme, publicDemo, onOpenPractice, onOpenSettings, settingsVersion = 0, onStartVideo, quizOpenerRef, onQuizOpenerReady }) {
+export default function StudyWorkspace({ view, studyTarget = null, sessions = [], conversationId, sourceId, theme, publicDemo, onOpenPractice, onOpenSettings, settingsVersion = 0, onStartVideo, quizOpenerRef, onQuizOpenerReady }) {
   const active = Boolean(LABELS[view])
   const [mounted, setMounted] = useState(active)
   const [ready, setReady] = useState(false)
@@ -364,10 +364,14 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
     if (ready && settingsVersion > 0) post({ type: 'host-settings-updated' })
   }, [ready, settingsVersion, post])
 
+  const consumedTargetNonce = useRef(null)
+
   useEffect(() => {
     if (ready && active) {
       if (view === 'knowledge' || view === 'mistakes') {
-        post({ type: 'navigate', view })
+        const shouldUseTarget = studyTarget?.view === view && studyTarget?.studySetId && consumedTargetNonce.current !== studyTarget.nonce
+        if (shouldUseTarget) consumedTargetNonce.current = studyTarget.nonce
+        post({ type: 'navigate', view, ...(shouldUseTarget ? { studySetId: studyTarget.studySetId } : {}) })
       } else if (view === 'practice' && practiceFrameOpen) {
         post({ type: 'navigate', view: 'practice' })
       }
@@ -376,7 +380,7 @@ export default function StudyWorkspace({ view, sessions = [], conversationId, so
       post({ type: 'close-quiz-settings' })
       setSettings(null)
     }
-  }, [ready, active, view, practiceFrameOpen, post, settings])
+  }, [ready, active, view, studyTarget, practiceFrameOpen, post, settings])
 
   useLayoutEffect(() => {
     if (!turns.length) followEnd.current = true

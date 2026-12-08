@@ -226,3 +226,49 @@ def test_global_search_notes_and_strict_multitenant_owner_isolation(tmp_path, mo
         assert empty_resp.json() == {"query": "", "messages": [], "notes": []}
     finally:
         store.close()
+
+
+def test_search_preserves_child_source_id_and_finds_notes_beyond_200_sessions(tmp_path):
+    data_dir = tmp_path / "data"
+    store = SessionStore(tmp_path / "sessions.sqlite")
+    try:
+        # 1. Multi-source conversation: message persisted on root with data.source.id = child_src
+        root_job = _make_job(data_dir, "root_conv", "多视频对比主会话")
+        child_job = _make_job(data_dir, "child_src", "对比视频 B")
+        store.create(root_job, "https://example.test/root")
+        store.create(child_job, "https://example.test/child", parent_id="root_conv", source_order=1)
+        store.add_message(
+            "root_conv",
+            "assistant",
+            "在 [00:45] 对比视频 B 展示了虚拟内存页表结构。",
+            data={"source": {"id": "child_src", "title": "对比视频 B"}, "turn_id": "t1"},
+        )
+
+        msg_hits = search.search_messages(store, "虚拟内存页表")
+        assert len(msg_hits) == 1
+        assert msg_hits[0]["session_id"] == "root_conv"
+        assert msg_hits[0]["source_id"] == "child_src"
+        assert msg_hits[0]["time"] == 45.0
+
+        # 2. Oldest session beyond 200 newer sessions still has its note discovered
+        oldest_job = _make_job(data_dir, "oldest_note_sess", "最早的编译原理课")
+        store.create(oldest_job, "https://example.test/oldest")
+        (data_dir / "oldest_note_sess").mkdir(parents=True, exist_ok=True)
+        (data_dir / "oldest_note_sess" / "notes.json").write_text(
+            json.dumps({
+                "status": "done",
+                "note": {
+                    "title": "词法分析笔记",
+                    "summary": "有穷自动机与正则表达式等价性证明。",
+                    "sections": [],
+                },
+            }, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        for i in range(205):
+            store.create(_make_job(data_dir, f"filler_{i}", f"占位视频 {i}"), f"https://example.test/{i}")
+
+        note_hits = search.search_notes(store, data_dir, "有穷自动机")
+        assert [hit["session_id"] for hit in note_hits] == ["oldest_note_sess"]
+    finally:
+        store.close()

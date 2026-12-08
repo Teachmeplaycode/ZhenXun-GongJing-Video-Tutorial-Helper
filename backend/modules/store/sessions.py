@@ -517,6 +517,7 @@ class SessionStore:
                    COALESCE(root.video, s.video) AS root_video,
                    m.role,
                    m.content,
+                   m.data,
                    m.created
             {from_clause}
             WHERE {' AND '.join(where)}
@@ -531,9 +532,15 @@ class SessionStore:
                 title = json.loads(row["root_video"]).get("title") or "未命名会话"
             except (TypeError, ValueError):
                 title = "未命名会话"
+            try:
+                msg_data = json.loads(row["data"]) if row["data"] else {}
+            except (TypeError, ValueError):
+                msg_data = {}
+            source_id = message_source_id(msg_data if isinstance(msg_data, dict) else {}, row["root_session_id"])
             results.append({
                 "id": row["id"],
                 "session_id": row["root_session_id"],
+                "source_id": source_id,
                 "session_title": title,
                 "role": row["role"],
                 "content": row["content"],
@@ -541,16 +548,18 @@ class SessionStore:
             })
         return results
 
-    def list_searchable_sessions(self, *, owner: str | None = None, limit: int = 200) -> list[dict]:
+    def list_searchable_sessions(self, *, owner: str | None = None, limit: int | None = None) -> list[dict]:
         """List owner-visible sessions (most recently updated first) for note scanning."""
-        capped = max(1, min(int(limit), 500))
         clauses: list[str] = []
         params: list[object] = []
         if owner is not None:
             clauses.append("COALESCE(root.owner, s.owner) = ?")
             params.append(owner)
         where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-        params.append(capped)
+        limit_sql = ""
+        if limit is not None:
+            limit_sql = "LIMIT ?"
+            params.append(max(1, int(limit)))
         with self._lock:
             rows = self.db.execute(
                 f"""SELECT s.id,
@@ -561,7 +570,7 @@ class SessionStore:
                     LEFT JOIN sessions root ON root.id = s.parent_id
                     {where_sql}
                     ORDER BY s.updated DESC
-                    LIMIT ?""",
+                    {limit_sql}""",
                 params,
             ).fetchall()
         out: list[dict] = []
