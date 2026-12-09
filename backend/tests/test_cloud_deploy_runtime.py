@@ -26,7 +26,8 @@ def test_actual_bundle_includes_loadable_runtime_rules_but_no_private_files(tmp_
                      "front/public/ocr/LICENSE-PaddleOCR.txt"):
             assert f"gongjing/{need}" in names, need
         assert not any("/backend/data/" in n or "/node_modules/" in n or "/.git/" in n or "/.venv/" in n
-                       or Path(n).name.startswith(".env") or Path(n).name == "wechat.txt" for n in names)
+                       or (Path(n).name.startswith(".env") and Path(n).name != ".env.example")
+                       or Path(n).name == "wechat.txt" for n in names)
         assert not any(n.startswith(("gongjing/backend/tests/", "gongjing/front/e2e/")) for n in names)
         raw = archive.extractfile("gongjing/backend/modules/antifraud/rules.json").read()
     rules = tmp_path / "rules.json"

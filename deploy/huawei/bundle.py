@@ -25,7 +25,7 @@ def tracked(root: Path) -> list[str]:
 
 def wanted(path: str) -> bool:
     p = PurePosixPath(path)
-    if path.startswith(SKIP_DIRS) or p.name in PRIVATE_NAMES or p.name.startswith(".env"):
+    if path.startswith(SKIP_DIRS) or p.name in PRIVATE_NAMES or (p.name.startswith(".env") and p.name != ".env.example"):
         return False
     return not PRIVATE_PARTS.intersection(p.parts[:-1])
 

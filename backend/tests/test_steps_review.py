@@ -4,6 +4,7 @@ import asyncio
 from fastapi.testclient import TestClient
 
 from modules import steps, steps_review
+from modules.store.sessions import SessionStore
 from tests.test_steps import ANSWER, tutorial
 
 CARDS = [{"n": 1, "time": 12.0, "action": "点「数据」选项卡里的「数据验证」", "detail": ""},
@@ -66,6 +67,7 @@ def test_endpoints_need_cards_then_review_and_serve_the_cache(tmp_path, monkeypa
 
     job = tutorial(tmp_path)
     monkeypatch.setitem(app.jobs, "job1", job)
+    monkeypatch.setattr(app, "store", SessionStore(tmp_path / "db.sqlite3"))
     answers = iter([ANSWER, "漏步|00:20|1|勾选「忽略空值」\n顺序|00:30|2|先选序列再填来源"])
 
     class Model:
