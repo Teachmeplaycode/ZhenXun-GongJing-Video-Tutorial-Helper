@@ -133,9 +133,14 @@ def _gif_args(src: Path, fps: int, width: int, dither: str, out: Path, crop=None
     return ["ffmpeg", "-nostdin", "-hide_banner", "-v", "error", "-y", "-i", str(src), "-an", "-vf", graph, "-loop", "0", str(out)]
 
 
+from .subproc import no_window_kwargs
+
+
 async def _run(args: list[str], timeout: float) -> tuple[int, str]:
     try:
-        proc = await asyncio.create_subprocess_exec(*args, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
+        proc = await asyncio.create_subprocess_exec(
+            *args, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE, **no_window_kwargs(),
+        )
     except FileNotFoundError:
         return -1, "未安装 ffmpeg"
     try:

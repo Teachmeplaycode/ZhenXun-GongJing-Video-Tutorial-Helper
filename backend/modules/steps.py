@@ -256,15 +256,25 @@ async def take_shots(root: Path, steps: list[dict], sharp: Sharp, at_once: int =
     await asyncio.gather(*(one(s) for s in steps))
 
 
+async def _ask(job, complete: Completer, lines: list[str], duration: float, frames: list[VisualFrame]) -> tuple[list[dict], str]:
+    """One pass over the speech and screen text, or over the keyframes: the steps parsed and the video's kind."""
+    output = await complete(messages(job.video.title, lines, duration, frames=frames, context_terms=getattr(job, "context_terms", None)))
+    steps = parse(output, duration, ground_in_frames=bool(frames))
+    if not steps and output.strip() not in ("无", ""):
+        from modules import log  # a reply in a shape parse doesn't know: keep its start to see why
+        log.event("steps.unparsed", job_id=job.id, head=output.strip()[:300])
+    return steps, kind_of(output)
+
+
 async def build(job, complete: Completer, sharp: Sharp | None = None, recognize=None, *, visual: bool = True) -> dict:
     """Build cards from available video evidence, attach the supporting frames, and cache."""
     transcript = job.transcript.segments if job.transcript else []
     screentext = job.screentext.segments if job.screentext else []
     material = {"transcript": len(transcript), "screentext": len(screentext)}
     lines = timed_lines(transcript, screentext)
+    available_frames = sum(slot.status == "ok" for slot in job.slots)
     frames = []
     if not lines:
-        available_frames = sum(slot.status == "ok" for slot in job.slots)
         frames = await visual_inputs(job, visual)
         if not frames:
             message = "暂无可用的语音、画面文字或关键帧，无法整理步骤"
@@ -273,11 +283,13 @@ async def build(job, complete: Completer, sharp: Sharp | None = None, recognize=
             return save(job.root, {"status": "empty", "steps": [], "message": message})
         material["frames"] = available_frames
     duration = job.video.duration or 0
-    output = await complete(messages(job.video.title, lines, duration, frames=frames, context_terms=getattr(job, "context_terms", None)))
-    steps, kind = parse(output, duration, ground_in_frames=bool(frames)), kind_of(output)
-    if not steps and output.strip() not in ("无", ""):
-        from modules import log  # a reply in a shape parse doesn't know: keep its start to see why
-        log.event("steps.unparsed", job_id=job.id, head=output.strip()[:300])
+    steps, kind = await _ask(job, complete, lines, duration, frames)
+    if not steps and not frames and visual:
+        # the speech can carry nothing to list (a tutorial shown silently over a song, its captions burnt
+        # into the picture) while the keyframes still show every step: look at them before giving up
+        if frames := await visual_inputs(job, visual):
+            material["frames"] = available_frames
+            steps, kind = await _ask(job, complete, [], duration, frames)
     if frames:
         grounded = []
         for step in steps:

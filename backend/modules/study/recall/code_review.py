@@ -289,25 +289,40 @@ def runtime_packages() -> list[str]:
 
 
 def docker_status() -> dict:
+    from ...subproc import no_window_kwargs
+
     docker = shutil.which("docker")
     if not docker:
         return {"available": False, "error": "没有找到 docker 命令，请先安装 Docker Desktop"}
     try:
-        version = subprocess.run([docker, "version", "--format", "{{.Server.Version}}"], capture_output=True, text=True, timeout=6)
+        version = subprocess.run(
+            [docker, "version", "--format", "{{.Server.Version}}"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=6,
+            **no_window_kwargs(),
+        )
     except (OSError, subprocess.TimeoutExpired):
         return {"available": False, "error": "Docker 没有响应，请确认 Docker Desktop 已启动"}
     if version.returncode != 0:
         return {"available": False, "error": "Docker 已安装但没有运行，请先启动 Docker Desktop"}
-    image = subprocess.run([docker, "image", "inspect", code_judge.IMAGE, "--format", "{{.Created}}"], capture_output=True, text=True, timeout=6)
+    image = subprocess.run(
+        [docker, "image", "inspect", code_judge.IMAGE, "--format", "{{.Created}}"],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=6,
+        **no_window_kwargs(),
+    )
     return {"available": True, "version": version.stdout.strip(), "image": code_judge.IMAGE,
             "imageReady": image.returncode == 0, "imageCreated": image.stdout.strip()[:19] if image.returncode == 0 else ""}
 
 
 def build_image() -> None:
+    from ...subproc import no_window_kwargs
+
     docker = shutil.which("docker")
     try:
-        process = subprocess.Popen([docker, "build", "--progress=plain", "-t", code_judge.IMAGE, str(RUNTIME_DIR)],
-                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        process = subprocess.Popen(
+            [docker, "build", "--progress=plain", "-t", code_judge.IMAGE, str(RUNTIME_DIR)],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
+            **no_window_kwargs(),
+        )
         for line in process.stdout:
             Build.log.append(line.rstrip()[:240])
         process.wait()

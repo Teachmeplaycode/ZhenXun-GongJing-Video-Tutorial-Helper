@@ -16,7 +16,7 @@ function targetSpec() {
   const arch = process.env.ALCEDO_ARCH || process.arch
   if (plat === 'darwin' && arch === 'arm64') return { tag: 'darwin-arm64', exe: 'alcedo' }
   if (plat === 'darwin' && arch === 'x64') return { tag: 'darwin-x64', exe: 'alcedo' }
-  if (plat === 'win32' && arch === 'x64') return { tag: 'win32-x64', exe: 'alcedo.exe' }
+  if (plat === 'win32' && arch === 'x64') return { tag: 'windows-x64', exe: 'alcedo.exe' }
   if (plat === 'linux' && arch === 'x64') return { tag: 'linux-x64', exe: 'alcedo' }
   if (plat === 'linux' && arch === 'arm64') return { tag: 'linux-arm64', exe: 'alcedo' }
   throw new Error(`Unsupported platform for bundled alcedo: ${plat}-${arch}`)

@@ -26,7 +26,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from ..settings import parse_assignment, read_env_file, settings  # noqa: F401 (re-exported for tests)
-from .. import spend
+from .. import log, spend
 from ..llm_protocol import KEYLESS, PRESETS, endpoint_parts, preset_name
 
 DEFAULT_BASE_URL = "https://api.deepseek.com"
@@ -434,7 +434,11 @@ class ChatClient:
                                 for i, c in sorted(partial.items()) if c["name"]]
         except httpx.TimeoutException:
             raise LLMError("timeout", "模型响应超时，请重试", True)
-        except httpx.TransportError:
+        except httpx.TransportError as exc:
+            # Which transport failure it was (a refused connection, a stream cut mid-answer …) and where:
+            # the user only sees "check the network", the log keeps the detail.
+            log.event("llm.transport", host=urlsplit(str(self.http.base_url)).hostname or "",
+                      model=self.config.model, type=type(exc).__name__, message=str(exc)[:200])
             raise LLMError("network", "无法连接模型服务，请检查网络", True)
         except json.JSONDecodeError:
             raise LLMError("upstream", "模型返回了无法解析的数据", True)

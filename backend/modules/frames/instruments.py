@@ -172,10 +172,12 @@ async def decode(stream: Stream, start: float, end: float, fps: float, folder: P
     """Low-resolution frames at `fps` for [start, end), one seek."""
     folder.mkdir(parents=True, exist_ok=True)
     *before, i, url = input_args(stream)
+    from ..subproc import no_window_kwargs
+
     proc = await asyncio.create_subprocess_exec(
         "ffmpeg", "-nostdin", "-hide_banner", "-v", "error", "-y", *before, "-ss", f"{start:.3f}", i, url,
         "-t", f"{end - start:.3f}", "-an", "-vf", f"fps={fps},scale={WIDTH}:-2", "-q:v", "3", str(folder / "%04d.jpg"),
-        stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
+        stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE, **no_window_kwargs())
     try:
         await asyncio.wait_for(proc.communicate(), timeout)
     except asyncio.TimeoutError:

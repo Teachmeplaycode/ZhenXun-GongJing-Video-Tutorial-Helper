@@ -16,8 +16,12 @@ PLATFORM = "local"
 
 async def probe_file(path: Path, timeout: float = 30) -> dict:
     args = ["ffprobe", "-v", "error", "-show_entries", "format=duration:stream=codec_type", "-of", "json", str(path)]
+    from ..subproc import no_window_kwargs
+
     try:
-        proc = await asyncio.create_subprocess_exec(*args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        proc = await asyncio.create_subprocess_exec(
+            *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, **no_window_kwargs(),
+        )
         out, _ = await asyncio.wait_for(proc.communicate(), timeout)
     except FileNotFoundError:
         raise ResolveError("upstream", "未安装 ffmpeg（ffprobe），无法读取视频") from None

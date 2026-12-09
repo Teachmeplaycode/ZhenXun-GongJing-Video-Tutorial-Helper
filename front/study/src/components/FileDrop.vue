@@ -39,7 +39,7 @@ function onDrop(event: DragEvent) {
     <input
       type="file"
       aria-label="选择题库文件"
-      accept=".docx,.doc,.pptx,.ppt,.md,.markdown,.txt,.pdf,.png,.jpg,.jpeg,.webp,.gif,.bmp,.tif,.tiff"
+      accept=".docx,.doc,.pptx,.ppt,.md,.markdown,.txt,.pdf,.json,.png,.jpg,.jpeg,.webp,.gif,.bmp,.tif,.tiff"
       multiple
       :disabled="busy"
       @change="onInput"

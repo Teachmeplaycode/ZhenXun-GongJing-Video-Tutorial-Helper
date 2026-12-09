@@ -56,8 +56,12 @@ def plan(start: float, end: float, duration: float, fps: float | None = None) ->
 
 
 async def _ffmpeg(args: list[str], timeout: float) -> tuple[int, str]:
+    from ..subproc import no_window_kwargs
+
     try:
-        proc = await asyncio.create_subprocess_exec(*args, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
+        proc = await asyncio.create_subprocess_exec(
+            *args, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE, **no_window_kwargs(),
+        )
     except FileNotFoundError:
         return -1, "未安装 ffmpeg"
     try:

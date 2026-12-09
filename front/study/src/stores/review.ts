@@ -69,6 +69,7 @@ import { ratingsFromRound } from '../services/knowledge/roundMemory'
 import { applyResults, mistakeId } from '../services/mistakes/mistakeBook'
 import { computeMastery, graphMetrics as computeGraphMetrics, type GraphMetrics } from '../services/knowledge/mastery'
 import { clearQuizDraft, readQuizDraft, writeQuizDraft } from '../services/quiz/draft'
+import { downloadStudyBankArchive, isBankArchiveFileName, MAX_BANK_ARCHIVE_BYTES, parseStudyBankArchive } from '../services/db/bankArchive'
 import { readLocal, removeLocal, writeLocal } from '../services/db/browserStorage'
 import {
   clampBox,
@@ -224,6 +225,40 @@ export const useReviewStore = defineStore('review', {
       this.openStation('library')
     },
 
+    async exportStudySet(setId?: string): Promise<string> {
+      const targetId = setId || this.currentSet?.id
+      const target = targetId
+        ? (this.currentSet?.id === targetId ? this.currentSet : this.recentSets.find((s) => s.id === targetId))
+        : null
+      if (!target) throw new Error('未找到可导出的题库')
+      const assets = await listStudyAssets(target.id)
+      return downloadStudyBankArchive(target, assets)
+    },
+
+    async persistBankArchive(file: File): Promise<StudySet> {
+      const text = await file.text()
+      const { studySet, assets } = parseStudyBankArchive(text, file.name)
+      await saveImportedStudySet(studySet, assets)
+      this.recentSets = [studySet, ...this.recentSets.filter((s) => s.id !== studySet.id)]
+      return studySet
+    },
+
+    async importBankArchiveFile(file: File): Promise<StudySet> {
+      if (this.importing || this.submitting) throw new Error('请等待当前任务完成后再导入题库')
+      if (file.size > MAX_BANK_ARCHIVE_BYTES) throw new Error('题库文件不能超过 50MB')
+      this.importing = true
+      this.error = ''
+      try {
+        const studySet = await this.persistBankArchive(file)
+        this.quizConfig.reviewMode = 'random'
+        await this.loadStudySet(studySet)
+        void this.loadSetSummaries()
+        return studySet
+      } finally {
+        this.importing = false
+      }
+    },
+
     async importFiles(files: File[]) {
       if (!files.length || this.importing || this.submitting) return
       const batchId = createId('import')
@@ -277,9 +312,13 @@ export const useReviewStore = defineStore('review', {
           this.aiJob = null
           try {
             const file = this.importBatchFiles[item.id]
-            if (file.size > 25 * 1024 * 1024) throw new Error('文件不能超过 25MB')
+            const isArchive = isBankArchiveFileName(file.name)
+            const maxFileBytes = isArchive ? MAX_BANK_ARCHIVE_BYTES : 25 * 1024 * 1024
+            if (file.size > maxFileBytes) throw new Error(isArchive ? '题库文件不能超过 50MB' : '文件不能超过 25MB')
             let set: StudySet
-            if (settings.mode === 'questions' && settings.useAi) {
+            if (isArchive) {
+              set = await this.persistBankArchive(file)
+            } else if (settings.mode === 'questions' && settings.useAi) {
               set = await this.intakeQuestionBank(file, signal)
             } else if (settings.useAi) {
               if (!item.jobId) {
@@ -1277,7 +1316,7 @@ export const useReviewStore = defineStore('review', {
       if (prefetched && prefetched.signature === sig) {
         applyLanguageReview(grade, prefetched.review, usesRuleBasedScore(grade))
       }
-      this.instantChecks[questionId] = { ...grade }
+      this.instantChecks[questionId] = this.withHintPenalty({ ...grade })
 
       // Rule-scored objective questions directly reuse (or generate & cache) the bank's concept explanation
       // instead of asking the grader model for a redundant "chose B, full marks" sentence.
@@ -1298,12 +1337,12 @@ export const useReviewStore = defineStore('review', {
             if (this.quizQuestions !== questions || answerSignature(this.answers[questionId]) !== sig) return
             applyLanguageReview(grade, review, true)
             this.prefetchedReviews[questionId] = { signature: sig, review }
-            this.instantChecks[questionId] = { ...grade }
+            this.instantChecks[questionId] = this.withHintPenalty({ ...grade })
           }
         } catch (error) {
           if (this.quizQuestions !== questions || answerSignature(this.answers[questionId]) !== sig) return
           const message = error instanceof Error ? error.message : '解析服务暂时不可用'
-          this.instantChecks[questionId] = { ...grade, detail: `解析生成未完成：${message}` }
+          this.instantChecks[questionId] = this.withHintPenalty({ ...grade, detail: `解析生成未完成：${message}` })
         } finally {
           delete this.checkingQuestions[questionId]
         }
@@ -1320,11 +1359,11 @@ export const useReviewStore = defineStore('review', {
         if (this.quizQuestions !== questions || answerSignature(this.answers[questionId]) !== sig) return
         applyLanguageReview(grade, review, usesRuleBasedScore(grade))
         this.prefetchedReviews[questionId] = { signature: sig, review }
-        this.instantChecks[questionId] = { ...grade }
+        this.instantChecks[questionId] = this.withHintPenalty({ ...grade })
       } catch (error) {
         if (this.quizQuestions !== questions || answerSignature(this.answers[questionId]) !== sig) return
         const message = error instanceof Error ? error.message : '判题服务暂时不可用'
-        this.instantChecks[questionId] = { ...grade, detail: `AI 判题未完成：${message}` }
+        this.instantChecks[questionId] = this.withHintPenalty({ ...grade, detail: `AI 判题未完成：${message}` })
       } finally {
         delete this.checkingQuestions[questionId]
       }
@@ -1623,6 +1662,14 @@ export const useReviewStore = defineStore('review', {
     setUiPrefs(patch: Partial<UiPrefs>) {
       this.uiPrefs = { ...this.uiPrefs, ...patch }
       writeUiPrefs(this.uiPrefs)
+    },
+
+    /** A question checked on its own shows the same discounted score it will count for at submit
+     *  (submit grades afresh and applies the discount there, so this copy is never discounted twice). */
+    withHintPenalty(result: GradedQuestion): GradedQuestion {
+      const hints = this.hintUsage[result.question.id] ?? 0
+      if (!hints) return result
+      return { ...result, hintsUsed: hints, score: result.score * hintPenalty(hints), detail: `${result.detail} · 使用 ${hints} 次提示` }
     },
 
     applyHintPenalty(results: GradedQuestion[]) {

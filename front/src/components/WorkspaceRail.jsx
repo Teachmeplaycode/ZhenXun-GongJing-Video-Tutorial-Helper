@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import Glyph from './Glyph'
 import { IconBook, IconSearch, IconSettings, IconTheme, IconUser } from './Icons'
 import { THEME_LABEL } from '../lib/theme'
+import { formatShortcut } from '../lib/platform'
 import { animateWindowFrom, captureWindowOrigin } from '../lib/window-motion'
 import '../styles/workspace-rail.css'
 
@@ -154,7 +155,7 @@ export default function WorkspaceRail({
           <button
             type="button"
             className="workspace-rail__button workspace-rail__search"
-            title="快捷搜索 (⌘K)"
+            title={`快捷搜索 (${formatShortcut('K')})`}
             aria-label="快捷搜索"
             onClick={onOpenSearch}
           >

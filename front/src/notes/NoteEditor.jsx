@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { getNotes, notesExportUrl, notesImageUrl, saveNoteBoard } from '../api/client'
 import PreviewDialog from '../components/PreviewDialog'
+import { formatShortcut, modKeyLabel } from '../lib/platform'
 import { captureWindowOrigin } from '../lib/window-motion'
 import { BlockEdit, BlockView } from './blocks'
 import { bounds, defaultBoard, documentOrder, flow, readingOrder, reindexDocumentOrder, settleRevision } from './layout'
@@ -401,7 +402,7 @@ export default function NoteEditor({ jobId }) {
               <span className="nb-bar__divider" aria-hidden="true" />
               <span className="nb-zoom">
                 <button type="button" className="icon-btn" onClick={() => zoomCenter(1 / 1.2)} aria-label="缩小">−</button>
-                <button type="button" className="nb-zoom__value mono-sm" onClick={fit} title="适应宽度，回到顶部（⌘/Ctrl + 0）">{Math.round(v.zoom * 100)}%</button>
+                <button type="button" className="nb-zoom__value mono-sm" onClick={fit} title={`适应宽度，回到顶部（${formatShortcut('0')}）`}>{Math.round(v.zoom * 100)}%</button>
                 <button type="button" className="icon-btn" onClick={() => zoomCenter(1.2)} aria-label="放大">+</button>
               </span>
             </>
@@ -509,7 +510,7 @@ export default function NoteEditor({ jobId }) {
               </div>
             ))}
           </div>
-          <p className="nb-hint caption">拖动空白处移动画布 · ⌘/Ctrl + 滚轮缩放 · 拖动方块调整位置，拖右下角改宽度 · 双击编辑 · Delete 删除 · ⌘/Ctrl + Z 撤销</p>
+          <p className="nb-hint caption">拖动空白处移动画布 · {modKeyLabel()} + 滚轮缩放 · 拖动方块调整位置，拖右下角改宽度 · 双击编辑 · Delete 删除 · {formatShortcut('Z')} 撤销</p>
         </div>
       )}
 

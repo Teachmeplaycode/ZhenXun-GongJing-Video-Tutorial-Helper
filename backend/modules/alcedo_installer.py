@@ -30,7 +30,7 @@ def platform_tag(sys_platform: str | None = None, machine: str | None = None) ->
             return "darwin-x64"
     elif plat == "win32":
         if arch in ("x86_64", "amd64"):
-            return "win32-x64"
+            return "windows-x64"
     elif plat.startswith("linux"):
         if arch in ("x86_64", "amd64"):
             return "linux-x64"

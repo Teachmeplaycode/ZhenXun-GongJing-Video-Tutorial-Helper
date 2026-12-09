@@ -1474,6 +1474,9 @@ def normalize_question_row(item, index, generated, allow_figures):
             raise ValueError("blankAnswers 必须为按空位排序的同义答案数组")
         if kind == "blank":
             stem, blanks = normalize_blank_stem_and_answers(stem, answer, blanks)
+            # Models often key a blank only in blankAnswers: that is its answer, not a missing one.
+            if blanks and not answer.strip():
+                answer = "；".join(" / ".join(group) for group in blanks)
     source = source if answer.strip() else "missing"
     if source not in {"source", "ai", "missing"}:
         raise ValueError("answerSource 无效")

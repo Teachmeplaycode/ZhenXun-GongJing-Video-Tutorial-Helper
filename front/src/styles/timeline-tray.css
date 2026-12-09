@@ -217,9 +217,11 @@
 .timeline--in-tray .timeline__head { gap: var(--sp-4) var(--sp-8); padding: var(--sp-2) var(--sp-4); }
 .timeline--in-tray .timeline__head > .eyebrow,
 .timeline--in-tray .timeline__head > .eyebrow + .mono-sm { display: none; }
-.timeline--in-tray :is(.muted, .timeline__legend) { color: var(--text-secondary); }
-.timeline--in-tray .link-btn { color: var(--text-primary); text-decoration-color: var(--border-strong); }
-.timeline--in-tray .link-btn:hover { text-decoration-color: currentColor; }
+/* `.timeline.` on purpose: timeline-dock.css gives the dark dock cream links with the same specificity,
+   and the views' CSS loads in chunk order, so the dock rule could win and leave 清除 / 输入区间 invisible. */
+.timeline.timeline--in-tray :is(.muted, .timeline__legend) { color: var(--text-secondary); }
+.timeline.timeline--in-tray .link-btn { color: var(--text-primary); text-decoration-color: var(--border-strong); }
+.timeline.timeline--in-tray .link-btn:hover { text-decoration-color: currentColor; }
 .timeline--in-tray .timeline__legend[data-kind='cite'] i { background: var(--timeline-accent); }
 .timeline--in-tray .timeline__body { grid-template-columns: minmax(0, 1fr); }
 .timeline--in-tray .timeline__fold-inner { min-width: 0; }
@@ -266,6 +268,33 @@
   opacity: 1;
 }
 .timeline--in-tray .tl-sheet.is-extra .tl-card__face--front { border-color: var(--mark); }
+/* 补看 frames: a thick lime frame with an ink edge and a corner tag, popping in as the agent fetches them */
+.timeline--in-tray .tl-sheet.is-extra[data-kind='view'] .tl-card__face--front,
+.timeline--in-tray .tl-sheet.is-extra[data-kind='view']:is(:hover, :focus-visible, .is-seeking) .tl-card__face--front {
+  border: 3px solid var(--mark);
+  box-shadow: 0 0 0 1px var(--brand-accent-ink), 0 4px 12px color-mix(in srgb, var(--brand-accent) 45%, transparent);
+}
+/* the pop-in only plays when motion is welcome; hover and focus declare no animation, so they neither
+   start nor restart it */
+@media (prefers-reduced-motion: no-preference) {
+  .timeline--in-tray .tl-sheet.is-extra[data-kind='view'] .tl-card__face--front {
+    animation: tl-look-in 520ms var(--ease-enter) both, tl-look-glow 1800ms ease-out 520ms 1;
+  }
+}
+.timeline--in-tray .tl-sheet.is-extra[data-kind='view'] .tl-card__face--front::after {
+  content: '补看';
+  position: absolute; top: 0; left: 0;
+  padding: 0 4px 1px 3px; border-radius: 0 0 4px 0;
+  background: var(--brand-accent); color: var(--brand-accent-on);
+  font-size: 10px; font-weight: 700; line-height: 14px; letter-spacing: 0.02em;
+}
+@keyframes tl-look-in {
+  from { opacity: 0; transform: translateY(-12px) scale(0.72); }
+  70% { opacity: 1; transform: translateY(1px) scale(1.04); }
+}
+@keyframes tl-look-glow {
+  from { box-shadow: 0 0 0 1px var(--brand-accent-ink), 0 0 0 7px color-mix(in srgb, var(--brand-accent) 70%, transparent); }
+}
 .timeline--in-tray .tl-sheet:is(:hover, :focus-visible, .is-seeking) .tl-card__face--front {
   border-color: var(--timeline-accent);
 }
