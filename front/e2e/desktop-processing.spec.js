@@ -52,6 +52,25 @@ test('desktop: material, missing frames and retry update inside the same chat', 
   await expect(page.locator('.composer__input')).toBeVisible()
 })
 
+test('desktop: a pass that ends before its frames come says nothing about missing pictures yet', async ({ page }) => {
+  await openProcessing(page, { total: 20 })
+  const none = page.getByText('没有取到任何画面')
+  // a first pass over before any frame arrived: 0 read, 20 still on their way
+  await emit(page, [{ type: 'done', coverage: { ok: 0, missing: 0, total: 20, pending: 20, missing_ranges: [], reasons: {} } }, ...frames(0, 4)])
+  await expect(page.locator('.import-activity__source')).toContainText('画面 4/20')
+  await expect(none).toHaveCount(0)
+  await emit(page, [...frames(4, 16), done(20)], 0, true)
+  await expect(page.locator('.import-activity__source')).toContainText('画面 20/20')
+  await expect(none).toHaveCount(0)
+})
+
+test('desktop: a video whose frames all failed says so', async ({ page }) => {
+  await openProcessing(page, { total: 3 })
+  const failed = [0, 1, 2].map((index) => ({ type: 'missing', index, message: '读取超时', reason: 'timeout' }))
+  await emit(page, [...failed, { type: 'done', coverage: { ok: 0, missing: 3, total: 3, pending: 0, missing_ranges: [[0, 180]], reasons: { timeout: 3 } } }], 0, true)
+  await expect(page.getByText('没有取到任何画面').first()).toBeVisible()
+})
+
 test('desktop: the analysis card still receives SSE while the settings modal is open', async ({ page }) => {
   await openProcessing(page)
   await emit(page, frames(0, 24))

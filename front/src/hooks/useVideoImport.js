@@ -37,6 +37,7 @@ const MISSING_REASONS = {
 
 export function coverageNotice(coverage) {
   if (!coverage || !coverage.total) return ''
+  if (coverage.pending) return '' // frames still on their way (a first pass can end before they come): no verdict yet
   if (!coverage.ok) return '没有取到任何画面，仍可基于视频标题和简介对话，也可以稍后补抓'
   if (!coverage.missing) return ''
   const ranges = coverage.missing_ranges.slice(0, 3).map(([a, b]) => `${fmtTime(a)}–${fmtTime(b)}`).join('、')
