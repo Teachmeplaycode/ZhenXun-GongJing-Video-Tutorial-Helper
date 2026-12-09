@@ -80,7 +80,11 @@
 .tl-sheet:focus-visible { outline: none; }
 /* on-demand frames from the chat: tinted by kind, with a band under the stretch they cover */
 .tl-sheet[data-kind='replay'], .tl-band[data-kind='replay'], .timeline__legend[data-kind='replay'], .timeline__tag[data-kind='replay'], .lightbox__tag[data-kind='replay'] { --mark: var(--mark-replay); }
-.tl-sheet[data-kind='view'], .tl-band[data-kind='view'], .timeline__legend[data-kind='view'], .timeline__tag[data-kind='view'], .lightbox__tag[data-kind='view'] { --mark: var(--mark-view); }
+/* 补看 (the agent going back for a closer look) wears the brand lime of the scan box, so the frames
+   it fetched stand apart from the sampled ones at a glance; --mark-view stays the quiet text tone */
+.tl-sheet[data-kind='view'], .tl-band[data-kind='view'], .timeline__legend[data-kind='view'], .timeline__tag[data-kind='view'], .lightbox__tag[data-kind='view'] { --mark: var(--brand-accent); }
+.timeline__legend[data-kind='view'] i { box-shadow: 0 0 0 1px var(--brand-accent-ink); }
+.timeline__tag[data-kind='view'] { background: var(--brand-accent); color: var(--brand-accent-on); border-color: var(--brand-accent-ink); }
 .tl-sheet.is-extra { cursor: zoom-in; }
 .tl-sheet.is-extra .tl-card__face--front { border: 2px solid var(--mark); }
 .tl-sheet.is-extra .tl-card__face--front img { opacity: 0.85; filter: none; }

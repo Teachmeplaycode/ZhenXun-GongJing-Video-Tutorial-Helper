@@ -410,6 +410,18 @@ test('replayed and closer-look frames: on the timeline in their colours, enlarge
   // the timeline gains the 4 + 2 frames, each kind with its legend and band
   await expect(page.locator('.tl-sheet.is-extra[data-kind="replay"]')).toHaveCount(4)
   await expect(page.locator('.tl-sheet.is-extra[data-kind="view"]')).toHaveCount(2)
+  // closer-look frames wear the brand lime, so they stand apart from the sampled ones
+  const looks = await page.locator('.tl-sheet.is-extra[data-kind="view"] .tl-card__face--front').first().evaluate((face) => {
+    const probe = document.createElement('i')
+    probe.style.color = 'var(--brand-accent)'
+    face.appendChild(probe)
+    const lime = getComputedStyle(probe).color
+    probe.remove()
+    const plain = document.querySelector('.tl-sheet:not(.is-extra) .tl-card__face--front')
+    return { lime, border: getComputedStyle(face).borderTopColor, plain: getComputedStyle(plain).borderTopColor }
+  })
+  expect(looks.border).toBe(looks.lime)
+  expect(looks.plain).not.toBe(looks.lime)
   await expect(page.locator('.timeline__legend[data-kind="replay"], .timeline__legend[data-kind="view"]')).toHaveText(['慢放 4 帧清除', '补看 2 帧清除'])
   await expect(page.locator('.tl-band')).toHaveCount(2)
   await expect(page.locator('.timeline__head')).toContainText('8 帧') // the keyframe count is unchanged
