@@ -116,3 +116,40 @@ def test_retry_automatic_steps_replaces_legacy_empty_result_with_frame_cards(tmp
     assert state["review"]["status"] == "done"
     assert steps_review.load(job.root)["issues"][0]["time"] == 40.7
     assert len(calls) == 2
+
+
+def test_speech_with_no_steps_falls_back_to_the_keyframes(tmp_path, monkeypatch):
+    """A tutorial shown silently over a song: the lyrics hold no step, the frames do."""
+    from modules.transcript.asr import Segment
+
+    job = visual_job(tmp_path, monkeypatch)
+    job.transcript = Transcript("done", "已转写", [Segment(26, 33, "Once upon a younger year."),
+                                                Segment(200, 207, "I'm in a sweet spot. I'm feeling good.")])
+    asked = []
+
+    async def complete(messages):
+        parts = messages[1]["content"]
+        asked.append("frames" if isinstance(parts, list) else "text")
+        return ANSWER if isinstance(parts, list) else "无"
+
+    record = asyncio.run(steps.build(job, complete))
+    assert asked == ["text", "frames"]
+    assert record["status"] == "done"
+    assert [step["action"] for step in record["steps"]] == ["选择电视机外壳的面", "向内挤压屏幕边缘"]
+    assert record["material"] == {"transcript": 2, "screentext": 0, "frames": 2}
+
+
+def test_speech_with_no_steps_stays_empty_without_vision(tmp_path, monkeypatch):
+    from modules.transcript.asr import Segment
+
+    job = visual_job(tmp_path, monkeypatch)
+    job.transcript = Transcript("done", "已转写", [Segment(26, 33, "Once upon a younger year.")])
+    asked = []
+
+    async def complete(messages):
+        asked.append(messages[1]["content"])
+        return "无"
+
+    record = asyncio.run(steps.build(job, complete, visual=False))
+    assert len(asked) == 1 and isinstance(asked[0], str)
+    assert record["status"] == "empty"
