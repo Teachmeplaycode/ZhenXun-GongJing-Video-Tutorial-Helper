@@ -31,7 +31,7 @@
       height: 100%;
       background: var(--bg);
       color: var(--ink);
-      font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+      font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI Variable', 'Segoe UI', 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif;
       display: grid;
       place-items: center;
       user-select: none;
@@ -41,6 +41,9 @@
       inset: 0 0 auto 0;
       height: 44px;
       -webkit-app-region: drag;
+    }
+    html[data-desktop='win32'] .drag-region {
+      inset: 0 144px auto 0;
     }
     .card {
       width: min(460px, calc(100vw - 40px));

@@ -232,16 +232,26 @@ html[data-desktop='darwin'] .workspace-rail {
 
 html[data-desktop] .workspace-rail,
 html[data-desktop] .topbar,
-html[data-desktop] .desktop-sidebar__head {
+html[data-desktop] .desktop-sidebar__head,
+html[data-desktop] .nb-bar,
+html[data-desktop] .rc-bar {
   -webkit-app-region: drag;
 }
 
 html[data-desktop] .workspace-rail :is(button, a, input, [role='button']),
 html[data-desktop] .topbar :is(button, a, input, textarea, select, [role='button'], [role='tab']),
-html[data-desktop] .desktop-sidebar__head :is(button, a, input, [role='button']) {
+html[data-desktop] .desktop-sidebar__head :is(button, a, input, [role='button']),
+html[data-desktop] .nb-bar :is(button, a, input, select, [role='button']),
+html[data-desktop] .rc-bar :is(button, a, input, select, [role='button']) {
   -webkit-app-region: no-drag;
 }
 
-html[data-desktop='win32'] .topbar {
+html[data-desktop='win32'] .topbar,
+html[data-desktop='win32'] .nb-bar,
+html[data-desktop='win32'] .rc-bar {
   padding-inline-end: 144px;
+}
+
+html[data-desktop='win32'] .topbar {
+  min-height: 44px;
 }

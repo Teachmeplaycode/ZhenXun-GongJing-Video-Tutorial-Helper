@@ -80,17 +80,28 @@ def execute_case(docker, language, source, stdin, auto_imports=None):
 
 
 def clean_container(docker, name):
+    from ...subproc import no_window_kwargs
+
     try:
-        subprocess.run([docker, "rm", "-f", name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+        subprocess.run(
+            [docker, "rm", "-f", name],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5,
+            **no_window_kwargs(),
+        )
     except (OSError, subprocess.TimeoutExpired):
         pass
 
 
 def run_container(command, payload):
+    from ...subproc import no_window_kwargs
+
     with tempfile.TemporaryFile() as source_file:
         source_file.write(payload)
         source_file.seek(0)
-        with subprocess.Popen(command, stdin=source_file, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
+        with subprocess.Popen(
+            command, stdin=source_file, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            **no_window_kwargs(),
+        ) as process:
             output = []
 
             def read_output():

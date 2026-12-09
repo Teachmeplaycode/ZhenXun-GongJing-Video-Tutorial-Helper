@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react'
 import MathText, { MathFormula } from '../components/MathText'
 import { apiUrl } from '../api/client'
+import { formatShortcut } from '../lib/platform'
 import { layoutMindmap, outlineToTree, treeToOutline } from './layout'
 
 const clock = (s) => {
@@ -126,7 +127,7 @@ export function BlockEdit({ block: b, onDone, onCancel }) {
         <label>文字<textarea autoFocus rows={5} value={draft.text} onChange={set('text')} /></label>
       )}
       <div className="nb-edit__actions">
-        <span className="caption muted">⌘/Ctrl + Enter 完成 · Esc 取消</span>
+        <span className="caption muted">{formatShortcut('Enter')} 完成 · Esc 取消</span>
         <button type="button" className="btn btn--ghost" onClick={onCancel}>取消</button>
         <button type="button" className="btn btn--dark" onClick={done}>完成</button>
       </div>

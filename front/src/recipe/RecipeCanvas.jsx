@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { renderMarkdown } from '../lib/markdown'
 import { applyRecipe, blenderAddonUrl, blenderStatus, checkRecipe, fetchRecipeScript, getRecipe, recipeScriptUrl, reviseRecipe, saveRecipeLayout, undoRecipe } from '../api/client'
 import { fmtClock } from '../lib/format'
+import { modKeyLabel } from '../lib/platform'
 import { HEAD, PAD, ROW, W, asText, autoLayout, bounds, card, headerColor, rowY, socketColor, socketPoint } from './graph'
 import '../styles/markdown.css'
 import './recipe.css'
@@ -458,7 +459,7 @@ export default function RecipeCanvas({ jobId }) {
             </section>
           ) : null}
           {recipe.goal ? <p className="rc-goal">{recipe.goal}{recipe.software ? <small>{recipe.software} {recipe.version}</small> : null}</p> : null}
-          <p className="rc-hint">拖背景移动，⌘/Ctrl + 滚轮缩放，拖节点标题调整位置。绿色底的是教程改过的参数，橙色的「待确认」是改过但没看清的值，其余是 Blender 默认值。
+          <p className="rc-hint">拖背景移动，{modKeyLabel()} + 滚轮缩放，拖节点标题调整位置。绿色底的是教程改过的参数，橙色的「待确认」是改过但没看清的值，其余是 Blender 默认值。
             {unmatched ? ` 虚线框的 ${unmatched} 个节点不在 Blender ${recipe.catalog || ''} 节点目录里，按视频里的叫法画出。` : ''}
             {inferred ? ` ${inferred} 条虚线是视频里没直接看到、按常规用法推断的连线，鼠标停在线上看理由，照着连之前请核对。` : ''}</p>
           {recipe.source_height && recipe.source_height < 720 ? (

@@ -30,6 +30,7 @@ import { EvidenceContext } from './lib/evidence'
 import { restoreActiveAnswers, restoreMessages, useAgentChatSessions } from './api/useAgentChat'
 import { DUR, EASE, prefersReducedMotion } from './lib/motion'
 import { captureWindowOrigin } from './lib/window-motion'
+import { formatShortcut } from './lib/platform'
 import { BRAND } from './config/workspace'
 import './styles/desktop-workspace.css'
 
@@ -937,7 +938,7 @@ export default function App() {
             </>
           ) : (
             <>
-              <button type="button" className="btn btn--ghost btn--search" onClick={() => setPaletteOpen(true)} aria-label="快捷搜索" title="快捷搜索 (⌘K)" aria-haspopup="dialog">
+              <button type="button" className="btn btn--ghost btn--search" onClick={() => setPaletteOpen(true)} aria-label="快捷搜索" title={`快捷搜索 (${formatShortcut('K')})`} aria-haspopup="dialog">
                 <IconSearch size={14} />
               </button>
               <button type="button" className="btn btn--ghost btn--history" onClick={() => setHistoryOpen(true)} aria-haspopup="dialog">

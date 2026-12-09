@@ -16,6 +16,7 @@ const {
   findPreferredPort,
   resolvePaths,
   resolvePythonCandidate,
+  terminateProcessTree,
   waitForBackendHealth,
 } = runtime
 
@@ -166,4 +167,76 @@ test('findLegacyIndexedDbPort picks the latest legacy port with blob data until 
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true })
   }
+})
+
+test('win32 runtime paths, PATH deduplication, UTF-8 env, and process-tree termination', async () => {
+  const winPaths = resolvePaths({
+    isPackaged: true,
+    resourcesPath: 'C:\\Program Files\\FrameSeek\\resources',
+    userDataDir: 'C:\\Users\\Alice\\AppData\\Roaming\\FrameSeek',
+    env: {},
+    platform: 'win32',
+  })
+  assert.equal(winPaths.binDir, 'C:\\Program Files\\FrameSeek\\resources\\bin')
+  assert.equal(winPaths.alcedoBin, 'C:\\Program Files\\FrameSeek\\resources\\bin\\alcedo.exe')
+
+  const winPath = buildRuntimePath(
+    'C:\\Windows\\System32;c:\\users\\alice\\.local\\bin',
+    'win32',
+    'C:\\Users\\Alice',
+    {
+      extraDirs: [winPaths.binDir],
+      env: {
+        LOCALAPPDATA: 'C:\\Users\\Alice\\AppData\\Local',
+        ProgramData: 'C:\\ProgramData',
+      },
+    },
+  )
+  const parts = winPath.split(';')
+  assert.equal(parts[0], 'C:\\Program Files\\FrameSeek\\resources\\bin')
+  assert.ok(parts.includes('C:\\Users\\Alice\\AppData\\Local\\uv\\bin'))
+  assert.ok(parts.includes('C:\\Users\\Alice\\AppData\\Local\\Microsoft\\WinGet\\Links'))
+  assert.ok(parts.includes('C:\\Users\\Alice\\scoop\\shims'))
+  assert.ok(parts.includes('C:\\ProgramData\\chocolatey\\bin'))
+  assert.equal(parts.filter((p) => p.toLowerCase() === 'c:\\users\\alice\\.local\\bin').length, 1)
+
+  const foundUv = findExecutable(
+    'uv',
+    winPath,
+    'win32',
+    (p) => p === 'C:\\Users\\Alice\\AppData\\Local\\uv\\bin\\uv.exe',
+  )
+  assert.equal(foundUv, 'C:\\Users\\Alice\\AppData\\Local\\uv\\bin\\uv.exe')
+
+  const env = buildBackendEnv({
+    paths: winPaths,
+    port: 41890,
+    baseEnv: { PATH: 'C:\\Windows\\System32', LOCALAPPDATA: 'C:\\Users\\Alice\\AppData\\Local' },
+    platform: 'win32',
+    homeDir: 'C:\\Users\\Alice',
+    existsSync: (p) => p === winPaths.alcedoBin,
+  })
+  assert.equal(env.PYTHONUTF8, '1')
+  assert.equal(env.PYTHONIOENCODING, 'utf-8')
+  assert.equal(env.UV_LINK_MODE, 'copy')
+  assert.equal(env.ALCEDO_BIN, winPaths.alcedoBin)
+  assert.ok(env.PATH.startsWith(`${winPaths.binDir};`))
+
+  const calls = []
+  const fakeProc = { pid: 4321, exitCode: null, killed: false, kill() {} }
+  await terminateProcessTree(fakeProc, {
+    platform: 'win32',
+    spawnFn(cmd, args, opts) {
+      calls.push({ cmd, args, opts })
+      return {
+        once(event, cb) {
+          if (event === 'exit') setImmediate(() => cb(0))
+        },
+      }
+    },
+  })
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].cmd, 'taskkill')
+  assert.deepEqual(calls[0].args, ['/PID', '4321', '/T', '/F'])
+  assert.equal(calls[0].opts.windowsHide, true)
 })

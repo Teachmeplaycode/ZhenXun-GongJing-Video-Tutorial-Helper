@@ -293,7 +293,10 @@ class LocalModelService:
             [binary, "serve"], env={**os.environ, "OLLAMA_HOST": "127.0.0.1:11434"},
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             start_new_session=os.name != "nt",
-            creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
+            creationflags=(
+                (subprocess.CREATE_NEW_PROCESS_GROUP | getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000))
+                if os.name == "nt" else 0
+            ),
         )
         for _ in range(32):
             if (await ollama_status(LOCAL_URL, self.transport))["available"]:
@@ -402,8 +405,10 @@ def pull_error(message: str) -> str:
 
 
 async def run_installer(command: list[str], timeout: int) -> None:
+    from ...subproc import no_window_kwargs
+
     process = await asyncio.create_subprocess_exec(*command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                                   stderr=subprocess.DEVNULL)
+                                                   stderr=subprocess.DEVNULL, **no_window_kwargs())
     try:
         status = await asyncio.wait_for(process.wait(), timeout=timeout)
     except (asyncio.TimeoutError, asyncio.CancelledError):
