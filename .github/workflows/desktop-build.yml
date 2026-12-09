@@ -20,7 +20,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-14
+          - os: macos-15
             platform: mac
             dist_script: dist:mac
             artifact_name: FrameSeek-macOS-arm64
