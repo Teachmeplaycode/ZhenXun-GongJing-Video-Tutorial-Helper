@@ -23,7 +23,7 @@
   background: var(--mark, rgba(255, 255, 255, 0.2)); color: #FFFFFF;
 }
 .lightbox__tag[data-kind='replay'] { color: var(--text-on-replay); }
-.lightbox__tag[data-kind='view'] { background: #555; }
+.lightbox__tag[data-kind='view'] { background: var(--brand-accent); color: var(--brand-accent-on); }
 .lightbox__btn {
   display: inline-flex; align-items: center; gap: var(--sp-4); height: 30px; padding: 0 var(--sp-12);
   border: 1px solid rgba(255, 255, 255, 0.3); border-radius: var(--radius-pill); background: transparent; color: #FFFFFF;
