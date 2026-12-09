@@ -50,8 +50,11 @@ def key(config: dict[str, str] | None = None) -> str:
 
 def squeeze(wav: Path, out: Path) -> Path:
     """Mono 16 kHz Opus at 24 kb/s: a 10-minute video is under 2 MB to upload."""
+    from ..subproc import no_window_kwargs
+
     subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-threads", "1", "-i", str(wav), "-ac", "1", "-ar", "16000",
-                    "-c:a", "libopus", "-b:a", "24k", "-threads", "1", str(out)], check=True, timeout=300)
+                    "-c:a", "libopus", "-b:a", "24k", "-threads", "1", str(out)],
+                   check=True, timeout=300, **no_window_kwargs())
     return out
 
 

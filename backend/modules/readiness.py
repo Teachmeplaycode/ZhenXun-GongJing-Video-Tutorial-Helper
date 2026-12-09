@@ -58,8 +58,10 @@ def database(path: Path) -> str:
 
 
 def runs(tool: str) -> str:
+    from .subproc import no_window_kwargs
+
     try:
-        done = subprocess.run([tool, "-version"], capture_output=True, timeout=TIMEOUT)
+        done = subprocess.run([tool, "-version"], capture_output=True, timeout=TIMEOUT, **no_window_kwargs())
         return "" if done.returncode == 0 else f"exit {done.returncode}"
     except FileNotFoundError:
         return "not installed"

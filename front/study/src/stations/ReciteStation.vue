@@ -20,7 +20,10 @@ import {
   type SpiralLineSegment,
 } from '../services/knowledge/recitation'
 import { MASTERY_LABELS } from '../services/knowledge/mastery'
+import { modKeyLabel } from '../services/platform'
 import type { RecallRating } from '../types'
+
+const modKey = modKeyLabel()
 
 type Mode = 'spiral' | 'flash' | 'write'
 type Scope = 'due' | 'all'
@@ -741,7 +744,7 @@ onBeforeUnmount(() => {
         <template v-else><kbd>Enter</kbd> / <kbd>Space</kbd> 继续下一张</template>
       </template>
       <template v-else-if="!revealed">
-        <template v-if="mode === 'write'"><kbd>⌘</kbd><kbd>Enter</kbd> 核对原文</template>
+        <template v-if="mode === 'write'"><kbd>{{ modKey }}</kbd><kbd>Enter</kbd> 核对原文</template>
         <template v-else><kbd>Space</kbd> 翻开答案</template>
       </template>
       <template v-else><kbd>1</kbd>–<kbd>4</kbd> 评分</template>

@@ -48,8 +48,12 @@ async def probe_duration(url: str, headers: dict[str, str], timeout: float = 30)
     """Read the duration from the MP4 header (a few range requests, no download)."""
     args = ["ffprobe", "-v", "error", "-headers", "".join(f"{k}: {v}\r\n" for k, v in headers.items()),
             "-show_entries", "format=duration", "-of", "json", url]
+    from ..subproc import no_window_kwargs
+
     try:
-        proc = await asyncio.create_subprocess_exec(*args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+        proc = await asyncio.create_subprocess_exec(
+            *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, **no_window_kwargs(),
+        )
         out, _ = await asyncio.wait_for(proc.communicate(), timeout)
         return float(json.loads(out or b"{}").get("format", {}).get("duration") or 0)
     except (FileNotFoundError, asyncio.TimeoutError, ValueError):

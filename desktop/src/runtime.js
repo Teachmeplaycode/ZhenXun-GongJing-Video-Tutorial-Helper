@@ -1,5 +1,6 @@
 'use strict'
 
+const { spawn } = require('node:child_process')
 const fs = require('node:fs')
 const http = require('node:http')
 const net = require('node:net')
@@ -21,15 +22,32 @@ function venvPythonPath(venvDir, platform = process.platform) {
     : pathMod.join(venvDir, 'bin', 'python')
 }
 
-function buildRuntimePath(basePath = process.env.PATH || '', platform = process.platform, homeDir = os.homedir()) {
+function buildRuntimePath(
+  basePath = process.env.PATH || '',
+  platform = process.platform,
+  homeDir = os.homedir(),
+  { extraDirs = [], env = process.env } = {},
+) {
   const pathMod = pathForPlatform(platform)
   const sep = isWindows(platform) ? ';' : ':'
+  const localAppData = isWindows(platform)
+    ? (env.LOCALAPPDATA || pathMod.join(homeDir, 'AppData', 'Local'))
+    : ''
+  const programData = isWindows(platform)
+    ? (env.ProgramData || 'C:\\ProgramData')
+    : ''
   const extras = isWindows(platform)
     ? [
+        ...extraDirs,
         pathMod.join(homeDir, '.local', 'bin'),
+        pathMod.join(localAppData, 'uv', 'bin'),
         pathMod.join(homeDir, '.cargo', 'bin'),
+        pathMod.join(localAppData, 'Microsoft', 'WinGet', 'Links'),
+        pathMod.join(homeDir, 'scoop', 'shims'),
+        pathMod.join(programData, 'chocolatey', 'bin'),
       ]
     : [
+        ...extraDirs,
         '/opt/homebrew/bin',
         '/opt/homebrew/sbin',
         '/usr/local/bin',
@@ -41,9 +59,11 @@ function buildRuntimePath(basePath = process.env.PATH || '', platform = process.
   const seen = new Set()
   const merged = []
   for (const entry of [...extras, ...String(basePath).split(sep)]) {
-    const clean = entry.trim()
-    if (!clean || seen.has(clean)) continue
-    seen.add(clean)
+    const clean = String(entry || '').trim()
+    if (!clean) continue
+    const key = isWindows(platform) ? clean.toLowerCase() : clean
+    if (seen.has(key)) continue
+    seen.add(key)
     merged.push(clean)
   }
   return merged.join(sep)
@@ -69,26 +89,29 @@ function resolvePaths({
   repoRoot = '',
   userDataDir = '',
   env = process.env,
+  platform = process.platform,
 }) {
+  const pathMod = pathForPlatform(platform)
   const frontDistDir = env.FRAMESEEK_FRONT_DIST
-    || (isPackaged ? path.join(resourcesPath, 'front-dist') : path.join(repoRoot, 'front', 'dist'))
+    || (isPackaged ? pathMod.join(resourcesPath, 'front-dist') : pathMod.join(repoRoot, 'front', 'dist'))
 
   const backendDir = env.FRAMESEEK_BACKEND_DIR
-    || (isPackaged ? path.join(resourcesPath, 'backend') : path.join(repoRoot, 'backend'))
+    || (isPackaged ? pathMod.join(resourcesPath, 'backend') : pathMod.join(repoRoot, 'backend'))
 
   const dataDir = env.GONGJING_DATA_DIR
-    || (isPackaged ? path.join(userDataDir, 'data') : path.join(backendDir, 'data'))
+    || (isPackaged ? pathMod.join(userDataDir, 'data') : pathMod.join(backendDir, 'data'))
 
   const configDir = env.GONGJING_CONFIG_DIR
-    || (isPackaged ? path.join(userDataDir, 'config') : backendDir)
+    || (isPackaged ? pathMod.join(userDataDir, 'config') : backendDir)
 
-  const managedVenvDir = path.join(userDataDir || path.join(os.homedir(), '.frameseek'), 'backend-venv')
-  const logsDir = path.join(userDataDir || path.join(os.homedir(), '.frameseek'), 'logs')
-  const alcedoName = isWindows() ? 'alcedo.exe' : 'alcedo'
-  const alcedoBin = env.ALCEDO_BIN
-    || (isPackaged
-      ? path.join(resourcesPath, 'bin', alcedoName)
-      : path.join(repoRoot, 'desktop', 'build', 'bin', alcedoName))
+  const fallbackHome = pathMod.join(os.homedir(), '.frameseek')
+  const managedVenvDir = pathMod.join(userDataDir || fallbackHome, 'backend-venv')
+  const logsDir = pathMod.join(userDataDir || fallbackHome, 'logs')
+  const binDir = isPackaged
+    ? pathMod.join(resourcesPath, 'bin')
+    : pathMod.join(repoRoot, 'desktop', 'build', 'bin')
+  const alcedoName = isWindows(platform) ? 'alcedo.exe' : 'alcedo'
+  const alcedoBin = env.ALCEDO_BIN || pathMod.join(binDir, alcedoName)
 
   return {
     frontDistDir,
@@ -97,6 +120,7 @@ function resolvePaths({
     configDir,
     managedVenvDir,
     logsDir,
+    binDir,
     alcedoBin,
   }
 }
@@ -136,10 +160,17 @@ function buildBackendEnv({
   homeDir = os.homedir(),
   existsSync = fs.existsSync,
 }) {
+  const pathMod = pathForPlatform(platform)
+  const extraDirs = []
+  if (paths.binDir) extraDirs.push(paths.binDir)
+  else if (paths.alcedoBin) extraDirs.push(pathMod.dirname(paths.alcedoBin))
+
   const env = {
     ...baseEnv,
-    PATH: buildRuntimePath(baseEnv.PATH || '', platform, homeDir),
+    PATH: buildRuntimePath(baseEnv.PATH || '', platform, homeDir, { extraDirs, env: baseEnv }),
     PYTHONUNBUFFERED: '1',
+    PYTHONUTF8: '1',
+    PYTHONIOENCODING: 'utf-8',
     GONGJING_DATA_DIR: paths.dataDir,
     GONGJING_CONFIG_DIR: paths.configDir,
     FRAMESEEK_FRONT_DIST: paths.frontDistDir,
@@ -150,6 +181,67 @@ function buildBackendEnv({
     env.ALCEDO_BIN = paths.alcedoBin
   }
   return env
+}
+
+function terminateProcessTree(proc, { platform = process.platform, timeoutMs = 4000, spawnFn = spawn } = {}) {
+  return new Promise((resolve) => {
+    if (!proc || proc.exitCode !== null || proc.killed) {
+      resolve()
+      return
+    }
+    let finished = false
+    const done = () => {
+      if (finished) return
+      finished = true
+      resolve()
+    }
+    if (isWindows(platform) && proc.pid) {
+      const killer = spawnFn('taskkill', ['/PID', String(proc.pid), '/T', '/F'], {
+        stdio: 'ignore',
+        windowsHide: true,
+      })
+      const timer = setTimeout(() => {
+        try {
+          proc.kill()
+        } catch {
+          // Process already exited.
+        }
+        done()
+      }, timeoutMs)
+      const settle = () => {
+        clearTimeout(timer)
+        done()
+      }
+      killer.once('exit', settle)
+      killer.once('error', () => {
+        try {
+          proc.kill()
+        } catch {
+          // Process already exited.
+        }
+        settle()
+      })
+      return
+    }
+    const timer = setTimeout(() => {
+      try {
+        proc.kill('SIGKILL')
+      } catch {
+        // Process already exited.
+      }
+      done()
+    }, timeoutMs)
+    proc.once('exit', () => {
+      clearTimeout(timer)
+      done()
+    })
+    try {
+      proc.kill('SIGTERM')
+    } catch {
+      clearTimeout(timer)
+      done()
+    }
+  })
 }
 
 const DEFAULT_DESKTOP_PORT = 41890
@@ -282,6 +374,7 @@ module.exports = {
   probeHealth,
   resolvePaths,
   resolvePythonCandidate,
+  terminateProcessTree,
   venvPythonPath,
   waitForBackendHealth,
 }

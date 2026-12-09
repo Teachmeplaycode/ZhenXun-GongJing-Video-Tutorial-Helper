@@ -13,6 +13,7 @@ const {
   findPreferredPort,
   resolvePaths,
   resolvePythonCandidate,
+  terminateProcessTree,
   venvPythonPath,
   waitForBackendHealth,
 } = require('./runtime')
@@ -74,38 +75,9 @@ function appendLog(line) {
 }
 
 function stopBackend() {
-  return new Promise((resolve) => {
-    const proc = backendProc
-    backendProc = null
-    if (!proc || proc.exitCode !== null || proc.killed) {
-      resolve()
-      return
-    }
-    let finished = false
-    const done = () => {
-      if (finished) return
-      finished = true
-      resolve()
-    }
-    const timer = setTimeout(() => {
-      try {
-        proc.kill('SIGKILL')
-      } catch {
-        // Process already exited.
-      }
-      done()
-    }, 4000)
-    proc.once('exit', () => {
-      clearTimeout(timer)
-      done()
-    })
-    try {
-      proc.kill('SIGTERM')
-    } catch {
-      clearTimeout(timer)
-      done()
-    }
-  })
+  const proc = backendProc
+  backendProc = null
+  return terminateProcessTree(proc)
 }
 
 function runInstallUv() {
@@ -122,9 +94,17 @@ function runInstallUv() {
     })
     const cmd = isWin ? 'powershell' : 'sh'
     const args = isWin
-      ? ['-ExecutionPolicy', 'ByPass', '-NoProfile', '-Command', 'irm https://astral.sh/uv/install.ps1 | iex']
+      ? [
+          '-NoLogo',
+          '-NonInteractive',
+          '-ExecutionPolicy',
+          'ByPass',
+          '-NoProfile',
+          '-Command',
+          '[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; irm https://astral.sh/uv/install.ps1 | iex',
+        ]
       : ['-c', 'curl -LsSf https://astral.sh/uv/install.sh | sh']
-    const child = spawn(cmd, args, { env, stdio: ['ignore', 'pipe', 'pipe'] })
+    const child = spawn(cmd, args, { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
     const tail = []
     const onData = (chunk) => {
       const text = chunk.toString('utf8')
@@ -164,7 +144,7 @@ function runBootstrapVenv(uvBin, paths) {
       error: false,
     })
     const args = ['sync', '--project', paths.backendDir, '--frozen', '--no-dev', '--extra', 'study']
-    const child = spawn(uvBin, args, { cwd: paths.backendDir, env, stdio: ['ignore', 'pipe', 'pipe'] })
+    const child = spawn(uvBin, args, { cwd: paths.backendDir, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
     const tail = []
     const onData = (chunk) => {
       const text = chunk.toString('utf8')
@@ -269,7 +249,7 @@ async function bootBackend({ allowAutoInstallUv = false } = {}) {
     backendExited = false
     const stderrTail = []
     const args = ['-m', 'uvicorn', 'cloud_app:app', '--app-dir', paths.backendDir, '--host', '127.0.0.1', '--port', String(port)]
-    const proc = spawn(python, args, { cwd: paths.backendDir, env, stdio: ['ignore', 'pipe', 'pipe'] })
+    const proc = spawn(python, args, { cwd: paths.backendDir, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
     backendProc = proc
 
     const capture = (chunk) => {
@@ -371,6 +351,10 @@ function buildMenu() {
           click: () => currentPaths && shell.openPath(currentPaths.dataDir),
         },
         {
+          label: '打开配置目录',
+          click: () => currentPaths && shell.openPath(currentPaths.configDir),
+        },
+        {
           label: '打开日志目录',
           click: () => currentPaths && shell.openPath(currentPaths.logsDir),
         },
@@ -424,16 +408,18 @@ function syncWindowChromeTheme() {
     mainWindow.setTitleBarOverlay({
       color: '#00000000',
       symbolColor: nativeTheme.shouldUseDarkColors ? '#F2F0EC' : '#1A1A1A',
-      height: 36,
+      height: 44,
     })
   }
 }
 
 function createWindow() {
   const bounds = readWindowBounds()
-  const iconPath = path.join(__dirname, '..', 'build', 'icon.png')
   const isMac = process.platform === 'darwin'
   const isWin = process.platform === 'win32'
+  const icoPath = path.join(__dirname, '..', 'build', 'icon.ico')
+  const pngPath = path.join(__dirname, '..', 'build', 'icon.png')
+  const iconPath = isWin && fs.existsSync(icoPath) ? icoPath : pngPath
   mainWindow = new BrowserWindow({
     width: bounds.width,
     height: bounds.height,
@@ -449,11 +435,12 @@ function createWindow() {
         }
       : isWin
         ? {
+            autoHideMenuBar: true,
             titleBarStyle: 'hidden',
             titleBarOverlay: {
               color: '#00000000',
               symbolColor: nativeTheme.shouldUseDarkColors ? '#F2F0EC' : '#1A1A1A',
-              height: 36,
+              height: 44,
             },
           }
         : {}),
@@ -510,9 +497,13 @@ ipcMain.handle('desktop:auto-setup-backend', async () => {
 })
 
 ipcMain.handle('desktop:pick-python', async () => {
+  const isWin = process.platform === 'win32'
   const result = await dialog.showOpenDialog(mainWindow, {
-    title: '选择 Python 解释器（例如 backend/.venv/bin/python）',
+    title: isWin
+      ? '选择 Python 解释器（例如 backend\\.venv\\Scripts\\python.exe）'
+      : '选择 Python 解释器（例如 backend/.venv/bin/python）',
     properties: ['openFile', 'showHiddenFiles'],
+    ...(isWin ? { filters: [{ name: 'Python 解释器', extensions: ['exe'] }] } : {}),
   })
   if (result.canceled || !result.filePaths.length) return false
   writeDesktopConfig({ pythonPath: result.filePaths[0] })

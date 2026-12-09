@@ -76,7 +76,11 @@ async def _ffmpeg(stream: Stream, offset: float, out: Path, timeout: float) -> t
     """(exit code, stderr) of one read from `offset`; exit code None on timeout."""
     args = ["ffmpeg", "-nostdin", "-hide_banner", *resume.LOG_ARGS, "-y", "-threads", str(ffmpeg_threads()),
             *resume.seek_args(stream, offset), "-vn", "-ac", "1", "-ar", str(RATE), "-c:a", "pcm_s16le", str(out)]
-    proc = await asyncio.create_subprocess_exec(*args, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
+    from ..subproc import no_window_kwargs
+
+    proc = await asyncio.create_subprocess_exec(
+        *args, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE, **no_window_kwargs(),
+    )
     try:
         _, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
     except asyncio.TimeoutError:

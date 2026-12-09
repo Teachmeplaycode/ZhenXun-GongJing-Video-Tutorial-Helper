@@ -4,6 +4,7 @@ import { SessionItem } from './SessionList'
 import SnakeMark from './SnakeMark'
 import Wordmark from './Wordmark'
 import { useEscape } from '../lib/useEscape'
+import { formatShortcut } from '../lib/platform'
 import { groupSessionsByFolder, readCollapsedFolders, writeCollapsedFolders } from '../lib/sessionFolders'
 import '../styles/desktop-sidebar.css'
 
@@ -241,7 +242,7 @@ export default function ConversationSidebar({
             <input
               type="search"
               value={filter}
-              placeholder="筛选会话… (⌘K)"
+              placeholder={`筛选会话… (${formatShortcut('K')})`}
               aria-label="筛选历史会话"
               onChange={(e) => setFilter(e.target.value)}
             />

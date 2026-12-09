@@ -123,6 +123,8 @@ def _default_runner(cmd: list[str], cwd: Path, on_line: Callable[[str], None]) -
     env = dict(os.environ)
     if sys.prefix != sys.base_prefix and not env.get("UV_PROJECT_ENVIRONMENT"):
         env["UV_PROJECT_ENVIRONMENT"] = sys.prefix
+    from .subproc import no_window_kwargs
+
     proc = subprocess.Popen(
         cmd,
         cwd=str(cwd),
@@ -133,6 +135,7 @@ def _default_runner(cmd: list[str], cwd: Path, on_line: Callable[[str], None]) -
         encoding="utf-8",
         errors="replace",
         shell=False,
+        **no_window_kwargs(),
     )
     assert proc.stdout is not None
     for raw in proc.stdout:

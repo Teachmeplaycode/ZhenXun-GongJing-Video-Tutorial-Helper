@@ -669,10 +669,13 @@ def _docker_judge_ready() -> tuple[str | None, bool]:
     if not docker:
         return None, False
     if _CODE_IMAGE_AVAILABLE is None:
+        from ..subproc import no_window_kwargs
+
         try:
             proc = subprocess.run(
                 [docker, "image", "inspect", code_judge.IMAGE],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3,
+                **no_window_kwargs(),
             )
             _CODE_IMAGE_AVAILABLE = proc.returncode == 0
         except (OSError, subprocess.TimeoutExpired):

@@ -10,6 +10,7 @@ import QuestionReferenceLink from './QuestionReferenceLink.vue'
 import { useReviewStore } from '../stores/review'
 import { readLocal, writeLocal } from '../services/db/browserStorage'
 import { runCode } from '../services/judge/codeJudge'
+import { formatShortcut } from '../services/platform'
 import type { AssistStatus } from '../services/judge/inlineCodeCompletion'
 import type { CodeLanguage, CodeRunResult, CodeSubmission, QuizQuestion } from '../types'
 
@@ -52,8 +53,10 @@ async function aiReview() {
 }
 let formatTimer: ReturnType<typeof setTimeout> | undefined
 
+const undoShortcut = formatShortcut('Z')
+
 function onFormatted(changed: boolean) {
-  formatNote.value = changed ? '已整理格式，可以按 ⌘Z 撤销' : '格式已经很整齐了'
+  formatNote.value = changed ? `已整理格式，可以按 ${undoShortcut} 撤销` : '格式已经很整齐了'
   clearTimeout(formatTimer)
   formatTimer = setTimeout(() => { formatNote.value = '' }, 2400)
 }
