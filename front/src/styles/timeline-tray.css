@@ -273,7 +273,13 @@
 .timeline--in-tray .tl-sheet.is-extra[data-kind='view']:is(:hover, :focus-visible, .is-seeking) .tl-card__face--front {
   border: 3px solid var(--mark);
   box-shadow: 0 0 0 1px var(--brand-accent-ink), 0 4px 12px color-mix(in srgb, var(--brand-accent) 45%, transparent);
-  animation: tl-look-in 520ms var(--ease-enter) both, tl-look-glow 1800ms ease-out 520ms 1;
+}
+/* the pop-in only plays when motion is welcome; hover and focus declare no animation, so they neither
+   start nor restart it */
+@media (prefers-reduced-motion: no-preference) {
+  .timeline--in-tray .tl-sheet.is-extra[data-kind='view'] .tl-card__face--front {
+    animation: tl-look-in 520ms var(--ease-enter) both, tl-look-glow 1800ms ease-out 520ms 1;
+  }
 }
 .timeline--in-tray .tl-sheet.is-extra[data-kind='view'] .tl-card__face--front::after {
   content: '补看';
@@ -288,9 +294,6 @@
 }
 @keyframes tl-look-glow {
   from { box-shadow: 0 0 0 1px var(--brand-accent-ink), 0 0 0 7px color-mix(in srgb, var(--brand-accent) 70%, transparent); }
-}
-@media (prefers-reduced-motion: reduce) {
-  .timeline--in-tray .tl-sheet.is-extra[data-kind='view'] .tl-card__face--front { animation: none; }
 }
 .timeline--in-tray .tl-sheet:is(:hover, :focus-visible, .is-seeking) .tl-card__face--front {
   border-color: var(--timeline-accent);

@@ -422,6 +422,14 @@ test('replayed and closer-look frames: on the timeline in their colours, enlarge
   })
   expect(looks.border).toBe(looks.lime)
   expect(looks.plain).not.toBe(looks.lime)
+  // with reduced motion they appear still, and hovering one starts nothing either
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  const look = page.locator('.tl-sheet.is-extra[data-kind="view"]').first()
+  await look.hover({ force: true })
+  await expect(look.locator('.tl-card__face--front')).toHaveCSS('animation-name', 'none')
+  await page.mouse.move(0, 0)
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await expect(look.locator('.tl-card__face--front')).toHaveCSS('animation-name', 'tl-look-in, tl-look-glow') // they pop in otherwise
   await expect(page.locator('.timeline__legend[data-kind="replay"], .timeline__legend[data-kind="view"]')).toHaveText(['慢放 4 帧清除', '补看 2 帧清除'])
   await expect(page.locator('.tl-band')).toHaveCount(2)
   await expect(page.locator('.timeline__head')).toContainText('8 帧') // the keyframe count is unchanged
