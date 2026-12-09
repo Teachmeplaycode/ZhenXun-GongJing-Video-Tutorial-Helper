@@ -177,6 +177,9 @@ function buildBackendEnv({
     FRAMESEEK_DESKTOP: '1',
     FRAMESEEK_PORT: String(port),
   }
+  if (isWindows(platform) && !env.UV_LINK_MODE) {
+    env.UV_LINK_MODE = 'copy'
+  }
   if (!env.ALCEDO_BIN && paths.alcedoBin && existsSync(paths.alcedoBin)) {
     env.ALCEDO_BIN = paths.alcedoBin
   }

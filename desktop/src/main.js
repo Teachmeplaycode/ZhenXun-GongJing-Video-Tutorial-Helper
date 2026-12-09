@@ -137,6 +137,7 @@ function runBootstrapVenv(uvBin, paths) {
       ...process.env,
       PATH: buildRuntimePath(process.env.PATH || ''),
       UV_PROJECT_ENVIRONMENT: paths.managedVenvDir,
+      ...(process.platform === 'win32' && !process.env.UV_LINK_MODE ? { UV_LINK_MODE: 'copy' } : {}),
     }
     sendStatus({
       message: '首次启动：正在使用 uv 准备本地 Python 后端与学习组件（仅需一次）…',

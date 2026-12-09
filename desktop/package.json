@@ -14,7 +14,7 @@
     "prepare:web": "npm --prefix ../front run build",
     "pack": "npm run icons && npm run prepare:alcedo && npm run prepare:web && electron-builder --dir",
     "dist:mac": "npm run icons && npm run prepare:alcedo && npm run prepare:web && electron-builder --mac dmg zip",
-    "dist:win": "npm run icons && npm run prepare:alcedo && npm run prepare:web && electron-builder --win nsis"
+    "dist:win": "npm run icons && npm run prepare:alcedo && npm run prepare:web && electron-builder --win nsis zip"
   },
   "devDependencies": {
     "electron": "^35.1.5",
@@ -100,6 +100,12 @@
       "target": [
         {
           "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "zip",
           "arch": [
             "x64"
           ]

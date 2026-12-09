@@ -218,6 +218,7 @@ test('win32 runtime paths, PATH deduplication, UTF-8 env, and process-tree termi
   })
   assert.equal(env.PYTHONUTF8, '1')
   assert.equal(env.PYTHONIOENCODING, 'utf-8')
+  assert.equal(env.UV_LINK_MODE, 'copy')
   assert.equal(env.ALCEDO_BIN, winPaths.alcedoBin)
   assert.ok(env.PATH.startsWith(`${winPaths.binDir};`))
 
