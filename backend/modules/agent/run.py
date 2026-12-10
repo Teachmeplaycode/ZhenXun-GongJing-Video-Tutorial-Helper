@@ -539,15 +539,17 @@ async def wait_for_material(job: FrameJob, sleep=None, *, requested=None, images
 
 async def run_agent(job: FrameJob, client: ChatClient | OllamaClient, question: str, *,
                     frames: list[int] | None = None, history: list[dict] | None = None, decider=None,
-                    web: bool = True, papers: bool = True, framed: list[tuple[float, float]] | None = None,
+                    web: bool = True, papers: bool = True, swarm: bool | None = None,
+                    framed: list[tuple[float, float]] | None = None,
                     images: list | None = None, command: str | None = None) -> AsyncGenerator[dict, None]:
-    """`web` / `papers`: the composer's switches for this question (both still subject to LLM_WEB).
+    """`web` / `papers` / `swarm`: the composer's switches for this question (web/papers subject to LLM_WEB).
     `framed`: stretches the user replayed by hand on the timeline right before asking (oldest first)."""
     """Yield §9.2 events. Errors end the stream with `run.error` instead of raising."""
     from .active_run import active_mode, run_active_agent
 
     started = time.perf_counter()
-    mode = active_mode()
+    base_mode = active_mode()
+    mode = "swarm" if swarm is True else ("two_stage" if swarm is False and base_mode == "swarm" else base_mode)
     text_only = isinstance(client, VisionRouter) and client.vision is None
     rounds = tool_rounds() if getattr(client.config, "tools_supported", True) else 0
     pictures = picture_sets.is_images(job.video)
@@ -559,7 +561,7 @@ async def run_agent(job: FrameJob, client: ChatClient | OllamaClient, question: 
     summary = whole_video and response_plan.is_summary(question) and not RESEARCH_RE.search(question)
     route = None
     if (
-        mode in ("sequential", "two_stage")
+        mode in ("sequential", "two_stage", "swarm")
         and whole_video
         and command in (None, "总结", "时间线")
         and not text_only
@@ -573,11 +575,19 @@ async def run_agent(job: FrameJob, client: ChatClient | OllamaClient, question: 
             route = await intent.classify(question, decider, context=intent.context_for(
                 job.video.title, description=job.video.description, history=history or []))
         if route is None or route.kind in ("content", "tutorial"):
-            active_events = run_active_agent(
-                job, client, question, mode=mode, frames=frames, history=history,
-                decider=decider, web=web, papers=papers, framed=framed, images=images, command=command,
-                routing_usage=route.usage if route else None,
-            )
+            if mode == "swarm":
+                from .swarm_run import run_swarm_agent
+                active_events = run_swarm_agent(
+                    job, client, question, frames=frames, history=history,
+                    decider=decider, web=web, papers=papers, framed=framed, images=images, command=command,
+                    routing_usage=route.usage if route else None,
+                )
+            else:
+                active_events = run_active_agent(
+                    job, client, question, mode=mode, frames=frames, history=history,
+                    decider=decider, web=web, papers=papers, framed=framed, images=images, command=command,
+                    routing_usage=route.usage if route else None,
+                )
             async with aclosing(active_events):
                 async for event in active_events:
                     yield event

@@ -204,6 +204,7 @@ const SETTINGS_GROUPS = [
       { value: 'classic', label: '渐进观看' },
       { value: 'sequential', label: '顺序增量观看' },
       { value: 'two_stage', label: '顺序增量观看 + 独立复核（默认）' },
+      { value: 'swarm', label: '蜂群并行观看' },
     ] },
     { name: 'DECISION', label: '决策模块', type: 'select', options: [{ value: 'on', label: '开启' }, { value: 'off', label: '关闭' }], hint: '过滤搜索结果、拦截注入。' },
     { name: 'BROWSER', label: '浏览器操作', type: 'select', options: [{ value: 'on', label: '需要时启动' }, { value: 'off', label: '关闭' }], hint: '扫码登录和部分平台解析要用无头浏览器。' },
@@ -353,7 +354,7 @@ export class MockApi {
     const stream = (events) => route.fulfill({ status: 200, contentType: 'text/event-stream', body: sse(events) })
 
     if (path === '/api/health') return json({ ok: true, platforms: this.publicDemo ? ['bilibili', 'local'] : ['bilibili', 'wechat_channels', 'local'], ffmpeg: true, model: 'deepseek-flash', public: this.publicDemo,
-      ...(this.publicDemo ? { user: this.member, oauth: this.oauth } : (this.routing ? { routing: this.routing } : {})) })
+      ...(this.publicDemo ? { user: this.member, oauth: this.oauth } : { agent_mode: this.settingsValues.AGENT_MODE?.value || 'two_stage', ...(this.routing ? { routing: this.routing } : {}) }) })
     if (path === '/api/auth/register' || path === '/api/auth/login') {
       this.member = { name: body.name, plan: 'free', label: '免费', questions: { used: 0, limit: 10 }, imports: { used: 0, limit: 3 } }
       return json({ ok: true, user: this.member })
@@ -762,6 +763,7 @@ export class MockApi {
       const turn = body.turn_id ? { turn_id: body.turn_id } : {}
       if (messages && (!body.turn_id || !messages.some((message) => message.role === 'user' && message.turn_id === body.turn_id))) {
         messages.push({ id: messages.length + 1, role: 'user', content: body.question, status: 'done', frames: body.scope?.frames || [],
+          ...(typeof body.swarm === 'boolean' ? { swarm: body.swarm } : {}),
           ...turn })
       }
       const overview = body.question === VIDEO_IMPORT_OVERVIEW
