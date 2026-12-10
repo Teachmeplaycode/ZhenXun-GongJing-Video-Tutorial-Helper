@@ -539,15 +539,17 @@ async def wait_for_material(job: FrameJob, sleep=None, *, requested=None, images
 
 async def run_agent(job: FrameJob, client: ChatClient | OllamaClient, question: str, *,
                     frames: list[int] | None = None, history: list[dict] | None = None, decider=None,
-                    web: bool = True, papers: bool = True, framed: list[tuple[float, float]] | None = None,
+                    web: bool = True, papers: bool = True, swarm: bool | None = None,
+                    framed: list[tuple[float, float]] | None = None,
                     images: list | None = None, command: str | None = None) -> AsyncGenerator[dict, None]:
-    """`web` / `papers`: the composer's switches for this question (both still subject to LLM_WEB).
+    """`web` / `papers` / `swarm`: the composer's switches for this question (web/papers subject to LLM_WEB).
     `framed`: stretches the user replayed by hand on the timeline right before asking (oldest first)."""
     """Yield §9.2 events. Errors end the stream with `run.error` instead of raising."""
     from .active_run import active_mode, run_active_agent
 
     started = time.perf_counter()
-    mode = active_mode()
+    base_mode = active_mode()
+    mode = "swarm" if swarm is True else ("two_stage" if swarm is False and base_mode == "swarm" else base_mode)
     text_only = isinstance(client, VisionRouter) and client.vision is None
     rounds = tool_rounds() if getattr(client.config, "tools_supported", True) else 0
     pictures = picture_sets.is_images(job.video)

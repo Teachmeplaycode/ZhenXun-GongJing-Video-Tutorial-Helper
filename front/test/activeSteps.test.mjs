@@ -112,3 +112,24 @@ test('active playback, scout, calibration and review tools map to clean icons an
     meta: '复核 01:59–02:03',
   })
 })
+
+test('frontend swarm switch propagates to automatic import overview and restored chat turns', async () => {
+  const { videoImportOverview } = await import('../src/lib/importProgress.js')
+  const { restoreMessagesWithUrl } = await import('../src/lib/agentEvents.js')
+
+  const defaultOverview = videoImportOverview([{ id: 'job1', kind: 'video' }])
+  assert.equal('swarm' in defaultOverview.options, false)
+
+  const swarmedOverview = videoImportOverview([{ id: 'job1', kind: 'video' }], { swarm: true })
+  assert.equal(swarmedOverview.options.swarm, true)
+
+  const disabledOverview = videoImportOverview([{ id: 'job1', kind: 'video' }], { swarm: false })
+  assert.equal(disabledOverview.options.swarm, false)
+
+  const restored = restoreMessagesWithUrl([
+    { id: 1, role: 'user', content: '全片讲了什么？', web: true, papers: false, swarm: true, frames: [] },
+    { id: 2, role: 'assistant', content: '总结回答', status: 'done', events: [] },
+  ], [])
+  assert.equal(restored[0].options.swarm, true)
+  assert.equal(restored[0].options.papers, false)
+})

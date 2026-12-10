@@ -303,3 +303,42 @@ def test_swarm_parallel_steps_extraction_deduplicates_overlap(tmp_path: Path, mo
         (3, 198.0, "点「导出 FBX」"),
     ]
     assert record["steps"][1]["detail"] == "保留修改结果"
+
+
+def test_frontend_swarm_switch_overrides_default_mode_and_sampling(tmp_path: Path, monkeypatch):
+    from modules.frames import sampling
+
+    monkeypatch.setenv("AGENT_MODE", "two_stage")
+    monkeypatch.setenv("SWARM_SHARDS", "2")
+    plan_default = sampling.plan(None, 240.0).as_dict()
+    assert "swarm" not in plan_default
+    plan_swarm = sampling.plan({"preset": "auto", "swarm": True}, 240.0).as_dict()
+    assert plan_swarm["swarm"] is True
+
+    base_job = make_long_job(tmp_path / "base", duration=240.0, n_slots=16)
+    base_job.video.extra["sampling"] = plan_swarm
+
+    async def fake_grab(_stream, _ts, out: Path):
+        _write_jpg(out)
+        return GrabResult(ok=True)
+
+    sampled_job = FrameJob("swarmui_sample", base_job.video, None, tmp_path / "swarmui_sample", count=16, grab=fake_grab)
+    asyncio.run(sampled_job.run())
+    started_ev = next(e for e in sampled_job.events if e["type"] == "started")
+    assert started_ev["order"] == "coarse_first"
+
+    job = make_long_job(tmp_path / "chat", duration=200.0, n_slots=10)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        sys_prompt = body["messages"][0]["content"]
+        if "独立验证与汇总代理" in sys_prompt:
+            return httpx.Response(200, text=text_sse("全片先创建节点 [画面 00:12]，再导出模型 [画面 03:18]。"))
+        return httpx.Response(200, text=text_sse("- [画面 00:12] 本分片展示几何节点操作。"))
+
+    client = ChatClient(LLMConfig("https://api.deepseek.com", "deepseek-flash", "test"),
+                        transport=httpx.MockTransport(handler))
+    events = collect(run_agent(job, client, "总结全片主要操作步骤", web=False, papers=False, swarm=True))
+    tools_run = [e["tool_name"] for e in events if e["type"] == "tool_call.started"]
+    assert "swarm.plan" in tools_run and "swarm.verify" in tools_run
+    assert events[-1]["type"] == "run.completed"

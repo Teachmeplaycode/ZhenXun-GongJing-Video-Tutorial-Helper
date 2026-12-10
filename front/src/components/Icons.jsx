@@ -30,6 +30,7 @@ import {
   Lock,
   Maximize2,
   MessageSquare,
+  Network,
   PanelLeft,
   PanelRight,
   Pencil,
@@ -106,3 +107,4 @@ export const IconShield = wrap(ShieldCheck)
 export const IconHelpCircle = wrap(CircleHelp)
 export const IconQrCode = wrap(QrCode)
 export const IconPhone = wrap(Smartphone)
+export const IconSwarm = wrap(Network)

@@ -267,12 +267,14 @@ async def _ask(job, complete: Completer, lines: list[str], duration: float, fram
 
 
 async def _swarm_ask(job, complete: Completer, transcript, screentext, duration: float) -> tuple[list[dict], str] | None:
-    """Parallel shard step extraction when `AGENT_MODE=swarm`, deduplicating overlap boundaries."""
+    """Parallel shard step extraction when `AGENT_MODE=swarm` or imported with `swarm=True`, deduplicating overlap boundaries."""
     from .agent.state import observation_similarity
     from .agent.swarm_run import plan_shards, resolve_swarm_concurrency
+    from .frames import sampling
     from .settings import video_agent_mode
 
-    if video_agent_mode() != "swarm" or duration <= 0:
+    use_swarm = video_agent_mode() == "swarm" or bool(sampling.saved(job.video).get("swarm"))
+    if not use_swarm or duration <= 0:
         return None
     shards = plan_shards(job, duration)
     if len(shards) < 2:

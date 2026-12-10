@@ -60,6 +60,8 @@ test('本地运行默认使用独立复核，用户可改回渐进观看', async
   await page.goto('/#/settings/runtime')
   const mode = page.getByLabel('视频推理架构')
   await expect(mode).toHaveValue('two_stage')
+  await mode.selectOption({ label: '蜂群并行观看' })
+  await expect(mode).toHaveValue('swarm')
   await mode.selectOption({ label: '顺序增量观看' })
   await mode.selectOption({ label: '渐进观看' })
   await page.getByRole('button', { name: '保存', exact: true }).click()

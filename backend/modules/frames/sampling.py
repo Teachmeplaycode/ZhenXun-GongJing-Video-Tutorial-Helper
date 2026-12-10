@@ -31,9 +31,13 @@ class Plan:
     ocr_fps: float = 0  # on-screen text rate; 0 = not read
 
     ocr_mode: str = "server"  # old API clients retain server processing
+    swarm: bool = False       # frontend Swarm mode switch at import time
 
     def as_dict(self) -> dict:
-        return asdict(self)
+        out = asdict(self)
+        if not self.swarm:
+            out.pop("swarm", None)
+        return out
 
 
 def _preset(name: str, duration: float) -> Plan:
@@ -67,6 +71,8 @@ def plan(spec: dict | None, duration: float) -> Plan:
         rate = None
     if rate in OCR_RATES:
         p.ocr_fps = rate
+    if isinstance(spec.get("swarm"), bool):
+        p.swarm = spec["swarm"]
     p.cap = max(p.frames, p.cap) if p.shots else p.frames
     return p
 

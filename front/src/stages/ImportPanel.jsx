@@ -1,5 +1,6 @@
-import React, { useLayoutEffect, useRef, useState } from 'react'
-import { IconArrowRight, IconClose, IconFilm, IconImage, IconLink, IconPlus, IconSettings } from '../components/Icons'
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { IconArrowRight, IconClose, IconFilm, IconImage, IconLink, IconPlus, IconSettings, IconSwarm } from '../components/Icons'
+import { SWITCHES_EVENT, loadSwitches, setComposerSwitch } from '../components/Composer'
 import { extractLinks, withoutLinks, MAX_IMPORT_LINKS } from '../lib/links'
 import { normalizeOcrMode } from '../lib/ocrMode'
 import { fmtBytes } from '../lib/format'
@@ -33,7 +34,20 @@ export default function ImportPanel({ compact = false, showDesktopDetails = true
   const [draft, setDraft] = useState('')
   const [attachedLinks, setAttachedLinks] = useState([])
   const [sampling, setSamplingState] = useState(loadSampling)
+  const [swarm, setSwarmState] = useState(() => Boolean(loadSwitches().swarm))
   const [samplingOpen, setSamplingOpen] = useState(false)
+
+  useEffect(() => {
+    const onSync = (event) => setSwarmState(Boolean((event.detail || loadSwitches()).swarm))
+    window.addEventListener(SWITCHES_EVENT, onSync)
+    return () => window.removeEventListener(SWITCHES_EVENT, onSync)
+  }, [])
+
+  const toggleSwarm = () => {
+    const next = !swarm
+    setSwarmState(next)
+    setComposerSwitch('swarm', next)
+  }
   const [dragging, setDragging] = useState(false)
   const [error, setError] = useState('')
   const inputRef = useRef(null)
@@ -138,8 +152,8 @@ export default function ImportPanel({ compact = false, showDesktopDetails = true
     }
     const trigger = event?.currentTarget
     if (mode === 'images') onStart({ images: pics, task, trigger })
-    else if (mode === 'file') onStart({ file, task, sampling: samplingSpec(sampling), trigger })
-    else if (links.length) onStart({ links, task, sampling: samplingSpec(sampling), trigger })
+    else if (mode === 'file') onStart({ file, task, sampling: samplingSpec(sampling, { swarm }), trigger })
+    else if (links.length) onStart({ links, task, sampling: samplingSpec(sampling, { swarm }), trigger })
     else {
       setError('请先粘贴视频链接，或用「＋」上传视频或图片')
       draftRef.current?.focus()
@@ -244,13 +258,21 @@ export default function ImportPanel({ compact = false, showDesktopDetails = true
               <IconPlus size={18} /><span>上传</span>
             </button>
             {mode !== 'images' ? (
-              <button ref={samplingButtonRef} type="button" className="home-composer__tool import-entry__sampling"
-                onClick={(event) => {
-                  samplingOrigin.current = captureWindowOrigin(event.currentTarget)
-                  setSamplingOpen(true)
-                }} aria-haspopup="dialog" aria-expanded={samplingOpen} aria-controls="import-sampling-dialog">
-                <IconSettings size={16} /> <span>解析设置 <span className="import-chip__value">{presetLabel(sampling)}{customized(sampling) ? ' · 自定义' : ''}</span></span>
-              </button>
+              <>
+                <button ref={samplingButtonRef} type="button" className="home-composer__tool import-entry__sampling"
+                  onClick={(event) => {
+                    samplingOrigin.current = captureWindowOrigin(event.currentTarget)
+                    setSamplingOpen(true)
+                  }} aria-haspopup="dialog" aria-expanded={samplingOpen} aria-controls="import-sampling-dialog">
+                  <IconSettings size={16} /> <span>解析设置 <span className="import-chip__value">{presetLabel(sampling)}{customized(sampling) ? ' · 自定义' : ''}</span></span>
+                </button>
+                <button type="button" className="home-composer__tool import-entry__swarm"
+                  data-on={swarm || undefined} aria-pressed={swarm}
+                  onClick={toggleSwarm}
+                  title={`蜂群并行观看：派多个子代理并行切片预览与跨片核验，长视频更快（${swarm ? '已开启' : '已关闭'}）`}>
+                  <IconSwarm size={16} /> <span>蜂群</span>
+                </button>
+              </>
             ) : null}
             <button type="button" className="import-control__submit home-composer__send" data-idle={mode === 'empty' || undefined}
               aria-label={sendLabel} title={sendLabel} onClick={submit}>

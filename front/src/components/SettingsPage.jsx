@@ -4,6 +4,7 @@ import { THEME_LABEL } from '../lib/theme'
 import { apiUrl, getSettings, probeModel, saveSettings } from '../api/client'
 import { notifyStudyModelsUpdated } from '../lib/studyPrefs'
 import { AccountsList } from './AccountsDrawer'
+import { setComposerSwitch } from './Composer'
 import SettingsAsciiBackground from './SettingsAsciiBackground'
 import SettingsProvider, { modelService, OLLAMA_PROFILE } from './SettingsProvider'
 import FeatureRoutingCard from './FeatureRoutingCard'
@@ -490,6 +491,8 @@ export default function SettingsPage({
         data = await saveSettings(changed, clear)
         if (!alive.current) return
         apply(data)
+        if (Object.hasOwn(changed, 'AGENT_MODE')) setComposerSwitch('swarm', changed.AGENT_MODE === 'swarm')
+        else if (clear.includes('AGENT_MODE')) setComposerSwitch('swarm', (data?.values?.AGENT_MODE?.value || 'two_stage') === 'swarm')
         onModelChange?.(data.vision !== false)
       }
       if (effectiveTab === 'routing') {
