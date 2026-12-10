@@ -386,8 +386,12 @@ export default function SettingsPage({
     clearProbe()
   }
 
+  const agentMode = form.AGENT_MODE || values.AGENT_MODE?.value || 'two_stage'
+  const recipeEnabled = (form.RECIPE_ENABLED || values.RECIPE_ENABLED?.value || '0') === '1'
   const fieldApplies = ({ name }) => {
     if (name.startsWith('VISION_') && name !== 'VISION_MODE') return visionMode === 'separate'
+    if (name.startsWith('SWARM_')) return agentMode === 'swarm'
+    if (['RECIPE_MODEL', 'RECIPE_THINKING', 'BLENDER_BRIDGE_PORT'].includes(name)) return recipeEnabled
     return !ASR_FIELDS[name] || ASR_FIELDS[name] === form.ASR_BACKEND
   }
   const edits = (includes = () => true) => {
@@ -912,9 +916,27 @@ export default function SettingsPage({
                   </details>
                 ) : null}
               </>
-            ) : activeGroup ? (
-              <ul className="settings-fields settings-fields--rows">{activeGroup.fields.filter(fieldApplies).map((f) => drawField(f))}</ul>
-            ) : null}
+            ) : activeGroup ? (() => {
+              const visible = activeGroup.fields.filter(fieldApplies)
+              const primary = visible.filter((f) => !f.advanced)
+              const advanced = visible.filter((f) => f.advanced)
+              return (
+                <>
+                  <ul className="settings-fields settings-fields--rows">{primary.map((f) => drawField(f))}</ul>
+                  {advanced.length ? (
+                    <details className="settings-drawer">
+                      <summary>
+                        <span>高级推理与系统开关</span>
+                        <small className="study-summary-tag">联网、OCR、经验库、预算与并发槽位</small>
+                      </summary>
+                      <div className="settings-drawer__body">
+                        <ul className="settings-fields settings-fields--rows">{advanced.map((f) => drawField(f))}</ul>
+                      </div>
+                    </details>
+                  ) : null}
+                </>
+              )
+            })() : null}
           </div>
 
           {needsSaveBar ? (

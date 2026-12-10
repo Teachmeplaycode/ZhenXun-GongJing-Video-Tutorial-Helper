@@ -995,6 +995,7 @@ export default function App() {
             showDesktopDetails={!mobile}
             active={(stage === 'idle' || chatLobby) && !settingsTab}
             onStart={start}
+            onOpenSample={(id) => openSession(id)}
             slideRef={slideRef}
             externalError={importError}
             onClearError={() => setImportError('')}

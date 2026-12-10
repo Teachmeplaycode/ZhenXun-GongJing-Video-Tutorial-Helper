@@ -1,7 +1,6 @@
 import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import gsap from 'gsap'
-import { IconBook, IconClose, IconGlobe, IconImage, IconPlus, IconSend, IconStop, IconSwarm } from './Icons'
-import Glyph from './Glyph'
+import { CommandIcon, IconBook, IconClose, IconGlobe, IconImage, IconPlus, IconSend, IconSlashCommand, IconStop, IconSwarm } from './Icons'
 import { fmtTime, frameNo } from '../lib/format'
 import { prefersReducedMotion } from '../lib/motion'
 import { COMMANDS, commandFor, QUIZ_COMMAND, quizCommandInput } from '../lib/commands'
@@ -69,7 +68,7 @@ function SelectedCommand({ command, onRemove }) {
     <section className="composer__command" data-command={command.key} aria-label="已选任务">
       <div className="composer__command-head">
         <span className="command-chip">
-          <Glyph name={command.glyph} className="command-glyph" />
+          <CommandIcon name={command.icon} size={14} />
           <span className="command-chip__kind">{command.kind === 'skill' ? '技能' : '任务'}</span>
           <strong>/{command.key}</strong>
           <button type="button" className="command-chip__remove" aria-label="移除任务" title={`移除${command.key}`} onClick={onRemove}>
@@ -292,7 +291,7 @@ export default function Composer({ draft, setDraft, command = null, setCommand, 
               <li key={c.key} role="option" aria-selected={i === active}>
                 <button type="button" className="slash-menu__item" data-active={i === active || undefined}
                   onPointerMove={() => setActive(i)} onMouseDown={(e) => e.preventDefault()} onClick={() => pick(c)}>
-                  <span className="slash-menu__key mono-sm"><Glyph name={c.glyph} className="command-glyph" />/{c.key}</span>
+                  <span className="slash-menu__key mono-sm"><CommandIcon name={c.icon} size={14} />/{c.key}</span>
                   <span className="slash-menu__hint">{c.hint}</span>
                 </button>
               </li>
@@ -345,7 +344,7 @@ export default function Composer({ draft, setDraft, command = null, setCommand, 
           })}
           <button type="button" className="chip-btn chip-btn--ghost" aria-label="常用任务" aria-expanded={menuOpen} aria-controls="composer-task-menu"
             onClick={() => { setManualMenu(!menuOpen); setDismissed(menuOpen); setActive(0); setGhost(''); inputRef.current?.focus() }} title="常用任务">
-            <Glyph name="pinwheel" className="command-glyph" /> 命令
+            <IconSlashCommand size={13} /> 命令
           </button>
           {scopeNote ? <span className="composer__scope" title={scopeNote}>{scopeNote}</span> : null}
           {running ? (
