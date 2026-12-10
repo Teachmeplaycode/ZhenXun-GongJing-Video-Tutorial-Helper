@@ -559,7 +559,7 @@ async def run_agent(job: FrameJob, client: ChatClient | OllamaClient, question: 
     summary = whole_video and response_plan.is_summary(question) and not RESEARCH_RE.search(question)
     route = None
     if (
-        mode in ("sequential", "two_stage")
+        mode in ("sequential", "two_stage", "swarm")
         and whole_video
         and command in (None, "总结", "时间线")
         and not text_only
@@ -573,11 +573,19 @@ async def run_agent(job: FrameJob, client: ChatClient | OllamaClient, question: 
             route = await intent.classify(question, decider, context=intent.context_for(
                 job.video.title, description=job.video.description, history=history or []))
         if route is None or route.kind in ("content", "tutorial"):
-            active_events = run_active_agent(
-                job, client, question, mode=mode, frames=frames, history=history,
-                decider=decider, web=web, papers=papers, framed=framed, images=images, command=command,
-                routing_usage=route.usage if route else None,
-            )
+            if mode == "swarm":
+                from .swarm_run import run_swarm_agent
+                active_events = run_swarm_agent(
+                    job, client, question, frames=frames, history=history,
+                    decider=decider, web=web, papers=papers, framed=framed, images=images, command=command,
+                    routing_usage=route.usage if route else None,
+                )
+            else:
+                active_events = run_active_agent(
+                    job, client, question, mode=mode, frames=frames, history=history,
+                    decider=decider, web=web, papers=papers, framed=framed, images=images, command=command,
+                    routing_usage=route.usage if route else None,
+                )
             async with aclosing(active_events):
                 async for event in active_events:
                     yield event

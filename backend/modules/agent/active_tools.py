@@ -337,12 +337,20 @@ def _chapters_in_window(root: Path, a: float, b: float) -> list[str]:
 class ActiveVideoTools:
     """Stateful wrapper binding `AgentTools` to a `VideoAgentState` instance."""
 
-    def __init__(self, base: "AgentTools", state: VideoAgentState, *, allow_unwatched: bool = False):
+    def __init__(self, base: "AgentTools", state: VideoAgentState, *,
+                 allow_unwatched: bool = False, window_bounds: tuple[float, float] | None = None):
         self.base = base
         self.job = base.job
         self.state = state
         self.allow_unwatched = allow_unwatched
+        self.window_bounds = window_bounds
         self._stream_unreachable = False
+
+    def _window_end(self) -> float:
+        vid_dur = float(self.job.video.duration or 0.0)
+        if self.window_bounds is not None:
+            return min(vid_dur, self.window_bounds[1]) if vid_dur > 0 else self.window_bounds[1]
+        return vid_dur
 
     def definitions(self, *, include_transcript_search: bool = False, include_web: bool = False,
                     papers: bool = False, audience: tuple[str, ...] = ()) -> list[dict]:
@@ -388,6 +396,13 @@ class ActiveVideoTools:
         return res if isinstance(res, ToolResult) else ToolResult(str(res), "完成")
 
     def _check_causal_range(self, start_sec: float, end_sec: float, tool_label: str) -> str | None:
+        if self.window_bounds is not None:
+            w_a, w_b = self.window_bounds
+            if end_sec < w_a - 0.75 or start_sec > w_b + 0.75:
+                return (
+                    f"无法在 {fine_clock(start_sec)}–{fine_clock(end_sec)} 调用 {tool_label}："
+                    f"超出当前子代理负责的时间分片 {fine_clock(w_a)}–{fine_clock(w_b)}。"
+                )
         if self.allow_unwatched:
             return None
         limit = self.state.watched_until_sec + 0.75
@@ -525,7 +540,7 @@ class ActiveVideoTools:
                            uncertainties=None, next_reason: str = "") -> "ToolResult":
         from .tools import ToolResult
 
-        vid_dur = float(self.job.video.duration or 0.0)
+        vid_dur = self._window_end()
         committed_note = self._commit_previous_step_window(
             observation, confidence, impression, uncertainties=uncertainties, next_reason=next_reason
         )
@@ -715,7 +730,7 @@ class ActiveVideoTools:
         """Fast-forward playhead past irrelevant stretches while returning a skim digest + landing frame."""
         from .tools import ToolResult, parse_time
 
-        vid_dur = float(self.job.video.duration or 0.0)
+        vid_dur = self._window_end()
         committed_note = self._commit_previous_step_window(
             observation, 0.8, impression, uncertainties=uncertainties, next_reason=next_reason or reason
         )

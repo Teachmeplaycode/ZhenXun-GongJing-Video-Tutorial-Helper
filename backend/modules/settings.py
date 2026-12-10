@@ -79,6 +79,8 @@ def video_agent_mode(config: dict[str, str] | None = None) -> str:
         return "sequential"
     if mode in ("two_stage", "twostage", "active", "blind_review"):
         return "two_stage"
+    if mode in ("swarm", "parallel"):
+        return "swarm"
     return "classic"
 
 
@@ -239,9 +241,10 @@ SETTINGS_GROUPS: list[dict] = [
              {"value": "classic", "label": "渐进观看"},
              {"value": "sequential", "label": "顺序增量观看"},
              {"value": "two_stage", "label": "顺序增量观看 + 独立复核（默认）"},
+             {"value": "swarm", "label": "蜂群并行观看"},
          ],
-         "hint": "保存后对下一次问答生效。顺序模式沿时间轴分段看，独立复核会再核对一遍全片。"
-                 "顺序模式需要开启视觉，并使用支持工具调用的文本模型。"},
+         "hint": "保存后对下一次问答生效。顺序模式沿时间轴分段看，独立复核会再核对一遍全片，蜂群模式派出多个子代理并行预览各时间片并由独立验证代理汇总。"
+                 "顺序与蜂群模式需要开启视觉，并使用支持工具调用的文本模型。"},
         {"name": "DECISION", "label": "本机决策模型", "type": "select", "default": "on",
          "options": [{"value": "on", "label": "开启"}, {"value": "off", "label": "关闭"}],
          "hint": "过滤搜索结果、拦截注入、判断是否查资料；关闭后退回简单规则。"},

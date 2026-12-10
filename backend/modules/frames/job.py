@@ -95,7 +95,7 @@ def use_sequential_sampling(explicit: bool | None = None) -> bool:
         return True
     if order_pref in ("coarse", "coarse_first", "binary"):
         return False
-    return video_agent_mode(env) != "classic"
+    return video_agent_mode(env) in ("sequential", "two_stage")
 
 
 @dataclass
