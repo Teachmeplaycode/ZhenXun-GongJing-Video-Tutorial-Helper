@@ -98,13 +98,15 @@ class VisionRouter:
             pass
         return done
 
-    async def stream(self, messages, usage, max_tokens=2048, tools=None):
-        async with aclosing(self.stream_with_progress(messages, usage, max_tokens=max_tokens, tools=tools)) as events:
+    async def stream(self, messages, usage, max_tokens=2048, tools=None, tool_choice=None):
+        async with aclosing(
+            self.stream_with_progress(messages, usage, max_tokens=max_tokens, tools=tools, tool_choice=tool_choice)
+        ) as events:
             async for item in events:
                 if isinstance(item, str):
                     yield item
 
-    async def stream_with_progress(self, messages, usage, max_tokens=2048, tools=None):
+    async def stream_with_progress(self, messages, usage, max_tokens=2048, tools=None, tool_choice=None):
         """Yield only factual description counts before the answer's text deltas."""
         images = {}
         transformed = []
@@ -136,7 +138,10 @@ class VisionRouter:
                         if isinstance(part, str) else part
                         for part in message["content"]
                     ]
-        async with aclosing(self.text.stream(transformed, usage, max_tokens=max_tokens, tools=tools)) as deltas:
+        extra = {"tool_choice": tool_choice} if tool_choice is not None else {}
+        async with aclosing(
+            self.text.stream(transformed, usage, max_tokens=max_tokens, tools=tools, **extra)
+        ) as deltas:
             async for delta in deltas:
                 yield delta
 

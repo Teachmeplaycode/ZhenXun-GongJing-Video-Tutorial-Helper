@@ -342,3 +342,137 @@ def test_frontend_swarm_switch_overrides_default_mode_and_sampling(tmp_path: Pat
     tools_run = [e["tool_name"] for e in events if e["type"] == "tool_call.started"]
     assert "swarm.plan" in tools_run and "swarm.verify" in tools_run
     assert events[-1]["type"] == "run.completed"
+
+
+def test_swarm_zero_pixel_verifier_prefix_cache_and_1280p_pause(tmp_path: Path, monkeypatch):
+    from modules.agent.active_tools import ActiveVideoTools
+    from modules.agent.state import VideoAgentState
+    from modules.agent.swarm_run import build_worker_tool_defs, swarm_worker_rounds
+    from modules.agent.tools import AgentTools
+    from modules.frames.grabber import DETAIL_WIDTH, PAUSE_WIDTH
+
+    monkeypatch.setenv("AGENT_MODE", "swarm")
+    monkeypatch.setenv("SWARM_SHARDS", "2")
+    monkeypatch.delenv("SWARM_WORKER_ROUNDS", raising=False)
+    assert swarm_worker_rounds() == 1
+
+    lean_defs = build_worker_tool_defs(include_calibration=False)
+    assert [d["function"]["name"] for d in lean_defs] == ["pause_at", "rewind_and_slowmo", "crop_and_zoom"]
+    schema_blob = json.dumps(lean_defs, ensure_ascii=False)
+    assert "observation" not in schema_blob and "target_uncertainty" not in schema_blob
+
+    job = make_long_job(tmp_path, duration=240.0, n_slots=16)
+    grabbed_widths: list[tuple[str, int]] = []
+
+    async def fake_sharp(self_tools, timestamp: float, out: Path, width: int = DETAIL_WIDTH) -> bool:
+        grabbed_widths.append((out.name, width))
+        _write_jpg(out, size=(720, 1280) if width <= PAUSE_WIDTH else (1080, 1920))
+        return True
+
+    monkeypatch.setattr(AgentTools, "sharp", fake_sharp)
+
+    # Verify crop_and_zoom still grabs 3840px (-hd.jpg) even after a 1280px (-md.jpg) pause_at
+    t_state = VideoAgentState(video_id=job.id, video_duration=240.0, cursor_sec=240.0, watched_until_sec=240.0)
+    tiered_tools = ActiveVideoTools(AgentTools(job), t_state, allow_unwatched=True, pause_width=PAUSE_WIDTH)
+    p_res = asyncio.run(tiered_tools.pause_at(timestamp=15.0))
+    c_res = asyncio.run(tiered_tools.crop_and_zoom(timestamp=15.0, bbox=[0.1, 0.1, 0.5, 0.5]))
+    assert not p_res.error and not c_res.error
+    assert ("00001500-md.jpg", PAUSE_WIDTH) in grabbed_widths
+    assert ("00001500-hd.jpg", DETAIL_WIDTH) in grabbed_widths
+    grabbed_widths.clear()
+
+    worker_requests: list[dict] = []
+    verifier_requests: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        sys_prompt = body["messages"][0]["content"]
+        user_blob = json.dumps(body["messages"][1:], ensure_ascii=False)
+        if "独立验证与汇总代理" in sys_prompt:
+            verifier_requests.append(body)
+            return httpx.Response(200, text=text_sse(
+                "全片先在 Blender 5.0 打开几何节点 [画面 00:12]，最后导出 FBX 文件 [原声 03:18]。"
+            ))
+        worker_requests.append(body)
+        has_tool_reply = any(m.get("role") == "tool" for m in body["messages"])
+        if "你负责的分片：1/2" in user_blob and not has_tool_reply:
+            return httpx.Response(200, text=tool_call_sse(
+                "p1", "pause_at", {"timestamp": 12.0},
+                content="- [全局线索 00:12] 软件版本确认为 Blender 5.0",
+            ))
+        if "你负责的分片：1/2" in user_blob:
+            # Simulate cloud Prefix Cache hit on Round 1 when `tools` stays identical + `tool_choice="none"`
+            return httpx.Response(200, text=sse_body(
+                {"choices": [{"delta": {"content": "- [画面 00:12] 定格确认打开几何节点编辑器。"}, "finish_reason": "stop"}]},
+                {"choices": [], "usage": {"prompt_tokens": 900, "completion_tokens": 24, "prompt_cache_hit_tokens": 760}},
+            ))
+        return httpx.Response(200, text=text_sse("- [原声 03:18] 完成导出 FBX 模型文件。"))
+
+    client = ChatClient(LLMConfig("https://api.deepseek.com", "deepseek-flash", "test"),
+                        transport=httpx.MockTransport(handler))
+    events = collect(run_agent(job, client, "总结整个教程的操作流程", web=False, papers=False))
+
+    assert events[-1]["type"] == "run.completed"
+    assert events[-1]["usage"]["cached"] == 760
+    assert ("00001200-md.jpg", PAUSE_WIDTH) in grabbed_widths
+    # Inspected pause_at visual auto-promoted to evidence_pool without a `save_evidence` round
+    assert events[-1]["agent_state"]["evidence_count"] == 1
+
+    # Shard 1 Round 0 and Round 1 keep byte-for-byte identical `tools` list with `tool_choice="none"` on Round 1
+    s1_reqs = [r for r in worker_requests if "你负责的分片：1/2" in json.dumps(r["messages"][1:], ensure_ascii=False)]
+    assert len(s1_reqs) == 2
+    assert s1_reqs[0].get("tool_choice") is None
+    assert s1_reqs[1].get("tool_choice") == "none"
+    assert s1_reqs[0]["tools"] == s1_reqs[1]["tools"]
+
+    # Conflict-free @verifier fast-path sends ZERO images and ZERO raw full-video transcript dumps
+    assert len(verifier_requests) == 1
+    v_blob = json.dumps(verifier_requests[0], ensure_ascii=False)
+    assert "image_url" not in v_blob
+    assert "全片语音转写时间轴" not in v_blob
+    assert "Blender 5.0" in v_blob
+
+
+def test_swarm_prefilter_skips_irrelevant_shards_and_preserves_silent_shards(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("AGENT_MODE", "swarm")
+    monkeypatch.setenv("SWARM_SHARDS", "4")
+    job = make_long_job(tmp_path, duration=360.0, n_slots=24)
+    # Shards (~90s each):
+    #   Shard 1 (0–90s): rich unrelated speech
+    #   Shard 2 (90–180s): rich unrelated speech
+    #   Shard 3 (180–270s): silent visual-only demo (< 24 chars text -> MUST NOT be skipped!)
+    #   Shard 4 (270–360s): matches localized query "导出 FBX"
+    job.transcript = Transcript(status="done", segments=[
+        SpeechSeg(15.0, 35.0, "第一部分先讲解软件下载安装、界面主题配色以及基础视图旋转平移快捷键配置"),
+        SpeechSeg(110.0, 140.0, "第二部分讲解循环切割工具、倒角修改器参数调节以及环境光遮蔽材质节点连接"),
+        SpeechSeg(305.0, 325.0, "最后打开文件菜单选择导出 FBX 模型格式，在右侧面板勾选仅选定物体与应用变换"),
+    ])
+    job.screentext = ScreenText(status="done", segments=[
+        ScreenSeg(20.0, 25.0, "Preferences > Themes", "top"),
+        ScreenSeg(120.0, 125.0, "Bevel Segments: 4", "top"),
+        ScreenSeg(310.0, 315.0, "Export FBX: Selected Objects", "bottom"),
+    ])
+
+    called_shards: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        sys_prompt = body["messages"][0]["content"]
+        user_blob = json.dumps(body["messages"][1:], ensure_ascii=False)
+        if "独立验证与汇总代理" in sys_prompt:
+            return httpx.Response(200, text=text_sse("导出 FBX 时勾选了仅选定物体与应用变换 [原声 05:05] [画面文字 05:10]。"))
+        for k in range(1, 5):
+            if f"你负责的分片：{k}/4" in user_blob:
+                called_shards.append(f"{k}/4")
+        return httpx.Response(200, text=text_sse("- [原声 05:05] 导出 FBX 勾选仅选定物体与应用变换。"))
+
+    client = ChatClient(LLMConfig("https://api.deepseek.com", "deepseek-flash", "test"),
+                        transport=httpx.MockTransport(handler))
+    events = collect(run_agent(job, client, "导出 FBX 格式时右侧勾选了哪两个选项？", web=False, papers=False))
+
+    assert events[-1]["type"] == "run.completed"
+    plan_out = next(e for e in events if e["type"] == "tool_call.output" and e.get("call_id") == "swarm_plan")
+    assert plan_out["data"]["active_shards"] == 2
+    assert plan_out["data"]["skipped_shards"] == 2
+    # Shards 1 & 2 skipped; silent Shard 3 and matching Shard 4 executed!
+    assert sorted(called_shards) == ["3/4", "4/4"]

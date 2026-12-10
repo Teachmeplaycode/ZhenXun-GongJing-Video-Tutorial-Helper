@@ -1,15 +1,17 @@
 """Swarm parallel video preview & verification (`AGENT_MODE=swarm`).
 
-Adapts Antigravity's `/swarm` multi-agent architecture to long-video perception:
-  1. `@coordinator` (`plan_shards`): slices medium/long videos along chapter or shot-cut boundaries
-     with overlap padding (`OVERLAP_PAD`), falling back to sequential mode on short clips;
-  2. `@worker_1..N` (`_run_shard_worker`): isolated-context subagents inspect non-colliding shards in
-     parallel with calibrated tools (`pause_at`, `crop_and_zoom`, `rewind_and_slowmo`,
-     `run_perception_calibration`, `save_evidence`), discarding raw frame pixels upon completion;
-  3. `SwarmBoard`: append-only shared message board for cross-shard `ANCHOR` cues and `span_iou`
-     overlap deduplication;
-  4. `@verifier`: checks cross-shard consistency, runs a targeted tie-breaker tool on any disputed
-     boundary window, and streams the final grounded answer.
+Adapts Antigravity's `/swarm` multi-agent architecture to long-video perception with strict token discipline:
+  1. `@coordinator` (`plan_shards` + `select_active_shards`): slices medium/long videos along chapter or
+     shot-cut boundaries with overlap padding, skipping irrelevant text-rich shards on localized queries
+     and falling back to sequential mode on short clips;
+  2. `@worker_1..N` (`_run_shard_worker`): isolated-context subagents inspect active shards in parallel
+     with a 1-round lean visual toolset (`pause_at` at 1280px, `crop_and_zoom` at 3840px,
+     `rewind_and_slowmo`, and conditional `run_perception_calibration`), keeping `tools` prefix-constant
+     via `tool_choice="none"` on summary turns to preserve Prompt Prefix Cache;
+  3. `SwarmBoard`: append-only shared message board parsing `[全局线索 mm:ss]` / `[边界复核 mm:ss-mm:ss]`
+     signals and auto-promoting tool visuals with `span_iou` overlap deduplication;
+  4. `@verifier`: runs a zero-pixel, pure-text fast-path when shards agree, or a targeted boundary
+     tie-breaker inspection when shards conflict, streaming the grounded final answer.
 """
 from __future__ import annotations
 
@@ -19,10 +21,12 @@ from contextlib import aclosing
 from dataclasses import dataclass, replace
 import math
 from pathlib import Path
+import re
 import time
 
 from modules.frames import FrameJob, cuts
 from modules.frames import images as picture_sets
+from modules.frames.grabber import PAUSE_WIDTH
 from modules.llm import ChatClient, LLMError, OllamaClient, Usage, assistant_message, create_client, tool_message
 from modules.llm.routing import effective_target
 from modules.llm.vision import VisionRouter
@@ -54,59 +58,48 @@ from .tools import AgentTools, ToolResult, parse_time
 DEFAULT_SWARM_MIN_DURATION = 90.0
 DEFAULT_SWARM_MAX_SHARDS = 4
 DEFAULT_SWARM_CONCURRENCY = 4
-DEFAULT_WORKER_ROUNDS = 2
+DEFAULT_WORKER_ROUNDS = 1
 SHARD_INIT_FRAMES = 4
+SHARD_STATIC_FRAMES = 2
 OVERLAP_PAD = 2.5
-VERIFIER_GLOBAL_FRAMES = 6
 
-WORKER_TOOL_NAMES = frozenset({
-    "pause_at",
-    "crop_and_zoom",
-    "rewind_and_slowmo",
-    "run_perception_calibration",
-    "save_evidence",
-})
+CORE_WORKER_TOOLS = ("pause_at", "crop_and_zoom", "rewind_and_slowmo")
+CALIBRATION_TOOL = "run_perception_calibration"
+SLIM_DROP_PARAMS = frozenset({"observation", "target_uncertainty"})
 
-BOARD_TOOL_DEF = {
-    "type": "function",
-    "function": {
-        "name": "post_board_anchor",
-        "description": (
-            "向蜂群共享看板发布跨分片关键线索（如软件版本、界面全局状态、变量定义、目标外观），"
-            "或登记切分边界处待独立验证代理（@verifier）复核的疑点区间。"
-        ),
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "timestamp": {"type": ["number", "string"], "description": "线索所在时间点（秒数或 mm:ss）"},
-                "anchor": {"type": "string", "description": "可供其他时间片子代理参考的客观全局线索（不超过 100 字）"},
-                "conflict_start": {"type": ["number", "string"], "description": "可选：需 @verifier 跨片复核的起始时间"},
-                "conflict_end": {"type": ["number", "string"], "description": "可选：需 @verifier 跨片复核的结束时间"},
-                "conflict_reason": {"type": "string", "description": "可选：需跨片复核的分歧或边界截断原因"},
-            },
-            "required": ["timestamp"],
-        },
-    },
-}
+ANCHOR_TAG_RE = re.compile(
+    r"\[(?:全局线索|ANCHOR)\s+(\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?)\]\s*(.+)",
+    re.IGNORECASE,
+)
+CONFLICT_TAG_RE = re.compile(
+    r"\[(?:边界复核|CONFLICT)\s+(\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?)"
+    r"(?:\s*[-–—~～至到]\s*(\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?))?\]\s*(.+)",
+    re.IGNORECASE,
+)
 
-WORKER_SYSTEM_PROMPT = """你是帧寻蜂群预览子代理（Swarm Shard Worker）。你只负责并行预览与取证分配给你的视频时间分片，上下文与主协调器物理隔离。
+QUERY_STOPWORDS = (
+    "请问", "视频", "里面", "这个", "那个", "什么", "怎么", "如何", "哪里", "哪一步",
+    "为什么", "多少", "一下", "告诉", "帮我", "看看", "解释", "介绍", "出现", "提到",
+    "讲了", "地方", "时候", "部分", "内容", "问题",
+)
 
-工作纪律：
-1. 先通读当前分片的初始关键帧、同步语音与画面文字，以及共享看板上其他分片已发布的全局线索。
-2. 若初始画面足以确认本分片与用户问题相关的事实，无需多余调用工具，直接输出本分片的客观蒸馏记录；
-3. 若本分片内存在看不清的菜单参数、一闪而过的动作或需要计数的重复运动：
-   - 在本分片时间范围内精准调用 `pause_at`、`crop_and_zoom`、`rewind_and_slowmo` 或 `run_perception_calibration`；
-   - 确认高价值画面事实后调用 `save_evidence` 入池；
-   - 若发现对其他分片有用的全局前提（软件版本、术语定义、角色特征）或分片交界处动作被截断，调用 `post_board_anchor` 贴到共享看板。
-4. 收尾输出规范（仅输出本分片客观事实，严禁猜测其他分片或提前写“答案：X”选项结论）：
-   - 用 1 至 3 条精炼要点总结本分片与问题相关的可核实发现，每条标明 `[画面 mm:ss]`、`[原声 mm:ss]` 或 `[画面文字 mm:ss]`；
-   - 若本分片与问题完全无关，简短说明本分片的主题即可。"""
+WORKER_SYSTEM_PROMPT = """你是帧寻蜂群预览子代理（Swarm Shard Worker）。你只负责并行预览分配给你的视频时间分片，上下文与主协调器隔离。
+
+工作纪律（高信噪比、省流优先）：
+1. 先通读本分片的初始关键帧、同步语音与画面文字，以及看板上其他分片已发布的全局线索。
+2. 若初始画面与字幕已足以回答本分片相关事实，**禁止调用任何工具**，直接输出精炼观察摘要。
+3. 仅当本分片存在与问题直接相关、但初始帧看不清的细节或动作时，才在本分片时间窗内调用一次工具：
+   - 常规画面定格用 `pause_at`；极小菜单文字用 `crop_and_zoom` 局部原画放大；快速连续动作用 `rewind_and_slowmo`。
+4. 收尾输出规范（仅陈述本分片客观事实，严禁猜测其他分片或提前写“答案：X”）：
+   - 用 1 至 3 条要点输出本分片与问题相关的发现，每条标明 `[画面 mm:ss]`、`[原声 mm:ss]` 或 `[画面文字 mm:ss]`；
+   - 若发现可供其他分片复用的全局前提（软件版本、变量定义、目标特征），附加一行 `- [全局线索 mm:ss] 线索内容`；
+   - 若关键动作恰好在分片边界处被截断或存疑，附加一行 `- [边界复核 mm:ss-mm:ss] 待复核原因`。"""
 
 VERIFIER_SYSTEM_PROMPT = """你是帧寻蜂群模式的独立验证与汇总代理（Swarm Verifier & Synthesizer）。
-多个并行子代理已完成各自时间分片的隔离预览，并将客观观察链、精细证据池与全局锚点汇总至共享看板（重叠区已去重）。
+多个并行子代理已完成各自时间分片的隔离预览，并将带时间戳的客观观察链、取证结果与全局线索汇总至共享看板（重叠区已去重）。
 
-请对照全片看板记录、关键取证画面及时间轴文字，完成独立核验并输出最终回答：
-- 严格对齐全局时间先后顺序；涉及重复计数或镜头运动时，优先采信感知校准仪器的量化读数并剔除分片交界处的重复计数；
+请对照全片看板记录完成跨片时间线对齐并输出最终回答：
+- 严格对齐全局时间先后顺序；涉及重复计数或镜头运动时，优先采信感知校准读数并剔除分片交界处的重复记录；
 - 每个关键结论后必须标明依据：`[画面 mm:ss]`、`[画面 mm:ss-mm:ss]`、`[原声 mm:ss]`、`[画面文字 mm:ss]`、`[知识]` 或 `[推断]`（时间统一写 `mm:ss`，不使用 emoji）；
 - 若部分时间片未取到画面或取证失败，明确说明未核实的区间；
 - 若用户问题要求在末尾单独一行写 `答案：X`，必须在回答最后一行严格写出。"""
@@ -177,6 +170,34 @@ def build_worker_client(client):
     return create_client(replace(client.config, model=worker_model)), True
 
 
+def build_worker_tool_defs(*, include_calibration: bool = False) -> list[dict]:
+    """Build a compact worker tool schema without POHUR bookkeeping fields."""
+    allowed = set(CORE_WORKER_TOOLS)
+    if include_calibration:
+        allowed.add(CALIBRATION_TOOL)
+    slimmed: list[dict] = []
+    for item in ACTIVE_VIDEO_DEFINITIONS:
+        fn = item["function"]
+        if fn["name"] not in allowed:
+            continue
+        params = fn.get("parameters") or {}
+        props = {k: v for k, v in (params.get("properties") or {}).items() if k not in SLIM_DROP_PARAMS}
+        req = [k for k in (params.get("required") or []) if k not in SLIM_DROP_PARAMS]
+        slimmed.append({
+            "type": "function",
+            "function": {
+                "name": fn["name"],
+                "description": fn["description"],
+                "parameters": {
+                    "type": "object",
+                    "properties": props,
+                    **({"required": req} if req else {}),
+                },
+            },
+        })
+    return slimmed
+
+
 def plan_shards(job: FrameJob, duration: float, *, max_shards: int | None = None) -> list[ShardSpec]:
     """Slice `duration` along chapter or shot-cut boundaries with overlap padding."""
     from modules.chapters import load as load_chapters
@@ -204,7 +225,6 @@ def plan_shards(job: FrameJob, duration: float, *, max_shards: int | None = None
             if float(c.get("end", 0.0)) > float(c.get("start", 0.0)) + 1.0
         ]
         if len(valid) >= 2:
-            # Group chapters evenly into at most `target_n` shards
             group_n = min(target_n, len(valid))
             for i in range(group_n):
                 lo = i * len(valid) // group_n
@@ -240,6 +260,88 @@ def plan_shards(job: FrameJob, duration: float, *, max_shards: int | None = None
     return shards
 
 
+def _query_terms(question: str) -> tuple[list[str], list[str]]:
+    """Extract ASCII tokens and CJK phrases/bigrams for zero-cost local shard pre-filtering."""
+    cleaned = question.lower()
+    for sw in QUERY_STOPWORDS:
+        cleaned = cleaned.replace(sw, " ")
+    ascii_terms = list(dict.fromkeys(
+        tok for tok in re.findall(r"[a-z0-9_.\-+]{2,}", cleaned)
+        if not tok.isdigit()
+    ))
+    cjk_phrases: list[str] = []
+    for chunk in re.findall(r"[\u4e00-\u9fff]{2,}", cleaned):
+        if len(chunk) <= 4:
+            cjk_phrases.append(chunk)
+        for i in range(len(chunk) - 1):
+            cjk_phrases.append(chunk[i:i + 2])
+    return ascii_terms, list(dict.fromkeys(cjk_phrases))
+
+
+def select_active_shards(
+    job: FrameJob,
+    shards: list[ShardSpec],
+    question: str,
+    *,
+    command: str | None = None,
+    has_images: bool = False,
+) -> tuple[list[ShardSpec], list[tuple[ShardSpec, str]]]:
+    """Skip text-rich irrelevant shards on localized queries while preserving silent visual segments."""
+    from . import response_plan
+
+    if (
+        len(shards) < 2
+        or has_images
+        or command in ("总结", "时间线", "卡点", "科普核查")
+        or response_plan.is_summary(question)
+        or requires_full_video_pass(question)
+        or "答案：" in question
+        or "答案:" in question
+    ):
+        return shards, []
+
+    ascii_terms, cjk_terms = _query_terms(question)
+    if not ascii_terms and not cjk_terms:
+        return shards, []
+
+    base = AgentTools(job)
+    all_texts = base._texts()
+    scored: list[tuple[ShardSpec, float, int, str]] = []
+    for shard in shards:
+        lines = [x[2] for x in all_texts if x[1] >= shard.start_sec - 0.3 and x[0] <= shard.end_sec + 0.3]
+        raw_blob = " ".join(lines).strip()
+        title_low = shard.title.lower()
+        hay_low = f"{title_low} {raw_blob.lower()}"
+
+        score = 0.0
+        for tok in ascii_terms:
+            if tok in hay_low:
+                score += 2.6 + (0.8 if tok in title_low else 0.0)
+        for phrase in cjk_terms:
+            if phrase in hay_low:
+                weight = 2.4 if len(phrase) >= 3 else 1.2
+                score += weight + (0.6 if phrase in title_low else 0.0)
+
+        preview = sanitize_objective_text(shard.title or (lines[0] if lines else ""), limit=80)
+        scored.append((shard, score, len(raw_blob), preview))
+
+    best_score = max((s for _, s, _, _ in scored), default=0.0)
+    if best_score < 2.2:
+        return shards, []
+
+    threshold = max(1.2, best_score * 0.35)
+    active: list[ShardSpec] = []
+    skipped: list[tuple[ShardSpec, str]] = []
+    for shard, score, char_len, preview in scored:
+        # Never skip a silent/captionless shard (< 24 chars): visual-only demos have no text to match.
+        if score >= threshold or char_len < 24:
+            active.append(shard)
+        else:
+            skipped.append((shard, preview))
+
+    return (active, skipped) if active else (shards, [])
+
+
 class SwarmBoard:
     """Append-only shared message board across isolated shard workers and `@verifier`."""
 
@@ -249,6 +351,7 @@ class SwarmBoard:
         self.conflicts: list[tuple[int, float, float, str]] = []
         self.shard_notes: dict[int, str] = {}
         self.shard_choices: dict[int, str] = {}
+        self.skipped_notes: list[tuple[ShardSpec, str]] = []
         self.failed_shards: list[ShardSpec] = []
         self.deduped_count = 0
 
@@ -269,7 +372,35 @@ class SwarmBoard:
             return
         a = round(max(0.0, min(start_sec, end_sec)), 2)
         b = round(min(self.state.video_duration, max(a + 1.0, max(start_sec, end_sec))), 2)
-        self.conflicts.append((shard_idx, a, b, cleaned))
+        if not any(abs(a - pa) <= 2.0 and abs(b - pb) <= 2.0 for _, pa, pb, _ in self.conflicts):
+            self.conflicts.append((shard_idx, a, b, cleaned))
+
+    def ingest_signals(self, shard: ShardSpec, text: str) -> str:
+        """Extract `[全局线索 mm:ss]` and `[边界复核 mm:ss-mm:ss]` lines without extra tool turns."""
+        if not text:
+            return ""
+        kept_lines: list[str] = []
+        for raw_line in text.splitlines():
+            stripped = raw_line.lstrip("-*• \t").strip()
+            m_anchor = ANCHOR_TAG_RE.match(stripped)
+            if m_anchor:
+                t_val = parse_time(m_anchor.group(1))
+                self.post_anchor(shard.index, t_val if t_val is not None else shard.core_start, m_anchor.group(2))
+                continue
+            m_conf = CONFLICT_TAG_RE.match(stripped)
+            if m_conf:
+                ca = parse_time(m_conf.group(1))
+                cb = parse_time(m_conf.group(2)) if m_conf.group(2) else None
+                base_t = ca if ca is not None else shard.core_end
+                self.flag_conflict(
+                    shard.index,
+                    ca if ca is not None else max(shard.start_sec, base_t - 1.5),
+                    cb if cb is not None else min(shard.end_sec, base_t + 2.0),
+                    m_conf.group(3),
+                )
+                continue
+            kept_lines.append(raw_line)
+        return "\n".join(kept_lines).strip()
 
     def format_anchors(self, *, exclude_shard: int | None = None) -> str:
         visible = [
@@ -281,8 +412,24 @@ class SwarmBoard:
             return ""
         return "【共享看板全局线索（其他分片已确认）】\n" + "\n".join(visible)
 
-    def merge_shard(self, shard: ShardSpec, shard_state: VideoAgentState, digest_text: str) -> str:
-        """Merge one worker's distilled observations & evidence into the board with overlap deduplication."""
+    def format_shard_digests(self) -> str:
+        lines: list[str] = []
+        for idx in sorted(self.shard_notes):
+            lines.append(f"- 分片 {idx}：{self.shard_notes[idx]}")
+        for shard, preview in self.skipped_notes:
+            hint = f"（字幕主题：{preview}）" if preview else ""
+            lines.append(f"- 分片 {shard.index}（{clock(shard.core_start)}–{clock(shard.core_end)}）：本地文本预筛与当前局部问题无关，已跳过视觉取证{hint}")
+        return "【各时间片蒸馏纪要】\n" + "\n".join(lines) if lines else ""
+
+    def merge_shard(
+        self,
+        shard: ShardSpec,
+        shard_state: VideoAgentState,
+        digest_text: str,
+        *,
+        initial_visual_count: int = 0,
+    ) -> str:
+        """Merge one worker's distilled observations & inspected visuals into the board with deduplication."""
         for s, e in shard_state.seen_spans:
             self.state.record_seen_span(s, e)
         self.state.cursor_sec = max(self.state.cursor_sec, shard_state.cursor_sec)
@@ -294,15 +441,15 @@ class SwarmBoard:
         if choice:
             self.shard_choices[shard.index] = choice
 
-        cleaned_digest = sanitize_objective_text(digest_text, limit=320)
+        body_text = self.ingest_signals(shard, digest_text)
+        cleaned_digest = sanitize_objective_text(body_text, limit=320)
         if cleaned_digest:
             self.shard_notes[shard.index] = cleaned_digest
 
-        # Merge tool-committed memory_chain nodes + timestamp-anchored digest bullets, coalescing overlap duplicates
         from .evidence import parse as parse_citations
 
         nodes = list(shard_state.memory_chain)
-        bullet_lines = [ln.lstrip("-*• \t").strip() for ln in (digest_text or "").splitlines() if ln.strip()]
+        bullet_lines = [ln.lstrip("-*• \t").strip() for ln in (body_text or "").splitlines() if ln.strip()]
         for raw_line in bullet_lines:
             line_clean = sanitize_objective_text(raw_line, limit=280)
             if not line_clean:
@@ -333,10 +480,22 @@ class SwarmBoard:
                 start_sec=round(a, 2),
                 end_sec=round(max(a, b), 2),
                 observation=line_clean,
-                confidence=0.8,
+                confidence=0.82,
                 source_tool="swarm_worker",
                 frames=frames,
             ))
+
+        # Auto-promote tool-inspected visuals (`pause_at`, `crop_and_zoom`, `rewind_and_slowmo`) without a `save_evidence` round
+        for read in shard_state.recent_visuals[initial_visual_count:]:
+            v_a, v_b = read.start_sec, read.end_sec
+            if any(span_iou(v_a, v_b, ev.start_sec, ev.end_sec) >= 0.5 or abs(v_a - ev.start_sec) <= 1.0
+                   for ev in shard_state.evidence_pool):
+                continue
+            matched_note = next(
+                (n.observation for n in nodes if n.start_sec - 2.0 <= v_b and n.end_sec + 2.0 >= v_a),
+                cleaned_digest or f"分片 {shard.index} 精细取证画面（{clock(v_a)}）",
+            )
+            shard_state.add_evidence(v_a, v_b, matched_note, confidence=0.86)
 
         for node in nodes:
             dup = next(
@@ -369,7 +528,6 @@ class SwarmBoard:
                 frames=list(node.frames),
             ))
 
-        # Merge evidence_pool with overlap deduplication
         for ev in shard_state.evidence_pool:
             dup_ev = next(
                 (
@@ -425,8 +583,7 @@ class _AdaptiveThrottle:
             while True:
                 now = time.monotonic()
                 if now < self._cooldown_until:
-                    wait_s = self._cooldown_until - now
-                    await asyncio.sleep(min(wait_s, 0.5))
+                    await asyncio.sleep(min(self._cooldown_until - now, 0.5))
                     continue
                 if self._active < self.limit:
                     self._active += 1
@@ -461,7 +618,8 @@ async def run_swarm_agent(
     command: str | None = None,
     routing_usage: dict | None = None,
 ) -> AsyncGenerator[dict, None]:
-    """Execute parallel shard preview + shared board deduplication + independent `@verifier` synthesis."""
+    """Execute parallel shard preview + shared board deduplication + zero-pixel/tie-breaker `@verifier`."""
+    from .response_plan import balanced_lines, rows
     from .run import (
         CONTINUE,
         CONTINUATIONS,
@@ -475,18 +633,15 @@ async def run_swarm_agent(
         locate_shots,
         located_text,
         max_output,
-        max_screen_chars,
         max_transcript_chars,
         speech_warning,
         spread,
         wait_for_material,
     )
-    from .response_plan import balanced_lines, rows
 
     vid_dur = float(job.video.duration or 0.0)
     shards = plan_shards(job, vid_dur)
     if len(shards) < 2:
-        # Short videos incur zero multi-agent overhead: run direct sequential perception.
         fallback_events = run_active_agent(
             job, client, question, mode="sequential", frames=frames, history=history,
             decider=decider, web=web, papers=papers, framed=framed, images=images,
@@ -585,20 +740,31 @@ async def run_swarm_agent(
         if m.get("role") in ("user", "assistant") and m.get("content")
     ]
 
-    concurrency_limit, is_local = resolve_swarm_concurrency(client, len(shards))
+    active_shards, skipped_shards = select_active_shards(
+        job, shards, question, command=command, has_images=bool(images),
+    )
+    concurrency_limit, is_local = resolve_swarm_concurrency(client, len(active_shards))
     worker_client, owns_worker_client = build_worker_client(client)
     worker_model_name = worker_client.config.model
     worker_rounds = swarm_worker_rounds()
 
     board = SwarmBoard(video_id=job.id, video_duration=vid_dur)
+    board.skipped_notes = list(skipped_shards)
     throttle = _AdaptiveThrottle(concurrency_limit)
 
-    # ── Phase 1: @coordinator emits shard plan ─────────────────────────────────────────────
+    # ── Phase 1: @coordinator emits shard plan & pre-filter status ─────────────────────────
     steps += 1
-    yield {"type": "progress.update", "step": f"蜂群切分 {len(shards)} 个时间片并行预览", "percent": 14}
+    skip_Set = {s.index for s, _ in skipped_shards}
+    plan_step_msg = (
+        f"蜂群切分 {len(shards)} 片（本地预筛唤醒 {len(active_shards)} 片）"
+        if skipped_shards else f"蜂群切分 {len(shards)} 个时间片并行预览"
+    )
+    yield {"type": "progress.update", "step": plan_step_msg, "percent": 14}
     yield tool_ev("swarm_plan", "started", tool_name="swarm.plan")
     yield tool_ev("swarm_plan", "input", input={"kind": "params", "params": {
         "shards": len(shards),
+        "active_shards": len(active_shards),
+        "skipped_shards": len(skipped_shards),
         "concurrency": concurrency_limit,
         "worker_model": worker_model_name,
         "local_guard": is_local,
@@ -609,35 +775,42 @@ async def run_swarm_agent(
         stdout="\n".join(
             f"分片 {s.index}/{s.total}：{fine_clock(s.start_sec)}–{fine_clock(s.end_sec)}"
             + (f"（{s.title}）" if s.title else "")
+            + (" · 预筛跳过视觉取证" if s.index in skip_Set else "")
             for s in shards
         ),
         data={
             "shards": [
                 {"index": s.index, "start": s.start_sec, "end": s.end_sec,
-                 "core_start": s.core_start, "core_end": s.core_end, "title": s.title}
+                 "core_start": s.core_start, "core_end": s.core_end, "title": s.title,
+                 "skipped": s.index in skip_Set}
                 for s in shards
             ],
+            "active_shards": len(active_shards),
+            "skipped_shards": len(skipped_shards),
             "concurrency": concurrency_limit,
             "worker_model": worker_model_name,
         },
         exit_code=0,
     )
-    yield tool_ev("swarm_plan", "completed", result_count=len(shards))
+    yield tool_ev("swarm_plan", "completed", result_count=len(active_shards))
 
-    # ── Phase 2: Parallel isolated @worker_1..N execution ─────────────────────────────────
+    # ── Phase 2: Parallel isolated @worker execution (1-round + prefix-cached summary) ─────
     event_queue: asyncio.Queue[dict | None] = asyncio.Queue()
     completed_observations: dict[int, tuple[str, str, list[dict]]] = {}
     worker_errors: dict[int, LLMError] = {}
 
-    worker_tool_defs = [
-        *[d for d in ACTIVE_VIDEO_DEFINITIONS if d["function"]["name"] in WORKER_TOOL_NAMES],
-        BOARD_TOOL_DEF,
-    ]
+    worker_tool_defs = build_worker_tool_defs(include_calibration=is_global_q)
     ctx_terms = getattr(job, "context_terms", None)
     ctx_block = ctx_terms.prompt_block() if ctx_terms is not None and hasattr(ctx_terms, "prompt_block") else ""
     worker_sys = f"{WORKER_SYSTEM_PROMPT}\n\n{ctx_block}" if ctx_block else WORKER_SYSTEM_PROMPT
 
-    async def _call_worker_llm(messages: list[dict], call_id: str, *, tools: list[dict] | None) -> tuple[str, Usage]:
+    async def _call_worker_llm(
+        messages: list[dict],
+        call_id: str,
+        *,
+        tools: list[dict] | None,
+        tool_choice: str | None = None,
+    ) -> tuple[str, Usage]:
         for attempt in range(2):
             await throttle.acquire()
             usage = Usage()
@@ -646,7 +819,7 @@ async def run_swarm_agent(
                 stream_id = call_id if attempt == 0 else f"{call_id}-retry"
                 async with aclosing(stream_with_model_steps(
                     worker_client, messages, usage, call_id=stream_id,
-                    max_tokens=min(1200, output_limit), tools=tools,
+                    max_tokens=min(900, output_limit), tools=tools, tool_choice=tool_choice,
                 )) as stream:
                     async for item in stream:
                         if isinstance(item, str):
@@ -691,22 +864,32 @@ async def run_swarm_agent(
             cursor_sec=shard.end_sec,
             watched_until_sec=shard.end_sec,
         )
-        shard_state.budget.max_inspect_calls = 4
+        shard_state.budget.max_inspect_calls = 3
         shard_tools = ActiveVideoTools(
             shard_base,
             shard_state,
             allow_unwatched=True,
             window_bounds=(shard.start_sec, shard.end_sec),
+            pause_width=PAUSE_WIDTH,
         )
 
-        # Gather initial spread keyframes inside [shard.start_sec, shard.end_sec]
+        shard_texts = _window_text_slice(shard_base, shard.start_sec, shard.end_sec, max_chars=2000)
+        shard_cuts = _shot_cuts_in_window(job.root, shard.start_sec, shard.end_sec)
+        text_chars = sum(len(line) for line in shard_texts)
+
         ok_slots = [
             s for s in job.in_time_order()
             if s.status == "ok"
             and shard.start_sec - 0.5 <= s.time <= shard.end_sec + 0.5
             and job.frame_path(s.index).is_file()
         ]
-        init_slots = spread(ok_slots, SHARD_INIT_FRAMES)
+        # Static speech-rich shards with zero shot cuts need only 2 overview frames instead of 4
+        frame_budget = (
+            SHARD_STATIC_FRAMES
+            if not is_global_q and not shard_cuts and text_chars >= 180
+            else SHARD_INIT_FRAMES
+        )
+        init_slots = spread(ok_slots, frame_budget)
         init_pairs: list[tuple[str, Path]] = []
         init_urls: list[str] = []
         init_secs: list[float] = []
@@ -719,11 +902,9 @@ async def run_swarm_agent(
             init_urls.append(url)
             init_secs.append(t_s)
             shard_state.remember_visuals(t_s, t_s, [pair], [url], [t_s])
+        initial_visual_count = len(shard_state.recent_visuals)
         if init_pairs:
             shard_state.record_seen_span(shard.start_sec, shard.end_sec)
-
-        shard_texts = _window_text_slice(shard_base, shard.start_sec, shard.end_sec, max_chars=2400)
-        shard_cuts = _shot_cuts_in_window(job.root, shard.start_sec, shard.end_sec)
 
         header_lines = [
             f"视频标题：{job.video.title}（全长 {clock(vid_dur)}）",
@@ -747,7 +928,7 @@ async def run_swarm_agent(
             user_parts.extend(img_msg["content"])
         if attachments:
             user_parts.extend(attachments)
-        user_parts.append({"type": "text", "text": f"用户问题：{question}\n请预览本分片并在需要时调用本分片内的精细工具取证。"})
+        user_parts.append({"type": "text", "text": f"用户问题：{question}\n请预览本分片；仅当初始帧与字幕无法确认关键画面细节时才调用一次工具。"})
 
         messages: list[dict] = [
             {"role": "system", "content": worker_sys},
@@ -757,24 +938,25 @@ async def run_swarm_agent(
         digest = ""
         try:
             for r_idx in range(worker_rounds + 1):
-                allow_tools = worker_tool_defs if r_idx < worker_rounds else None
+                # Keep `tools=worker_tool_defs` constant across all rounds so cloud Prompt Prefix Cache hits!
+                choice_mode = None if r_idx < worker_rounds else "none"
                 reply_text, usage = await _call_worker_llm(
-                    messages, f"{w_cid}_m{r_idx}", tools=allow_tools,
+                    messages, f"{w_cid}_m{r_idx}", tools=worker_tool_defs, tool_choice=choice_mode,
                 )
-                asked = usage.tool_calls if allow_tools else []
+                asked = usage.tool_calls if choice_mode is None else []
                 if not asked:
                     digest = sanitize_live_cot(reply_text, TOOL_MARKUP)
                     break
 
+                # Capture any early `[全局线索 mm:ss]` emitted alongside the tool call so peer workers see it
+                board.ingest_signals(shard, reply_text)
                 messages.append(assistant_message(reply_text, asked, usage.reasoning))
                 round_images: list[tuple[str, Path]] = []
                 for call in asked:
                     c_args = dict(call.arguments or {})
                     if call.name == "post_board_anchor":
                         t_val = parse_time(c_args.get("timestamp")) or shard.core_start
-                        posted = False
-                        if c_args.get("anchor"):
-                            posted = board.post_anchor(shard.index, t_val, str(c_args["anchor"]))
+                        posted = bool(c_args.get("anchor")) and board.post_anchor(shard.index, t_val, str(c_args["anchor"]))
                         if c_args.get("conflict_reason"):
                             ca = parse_time(c_args.get("conflict_start"))
                             cb = parse_time(c_args.get("conflict_end"))
@@ -784,11 +966,7 @@ async def run_swarm_agent(
                                 cb if cb is not None else min(shard.end_sec, t_val + 2.0),
                                 str(c_args["conflict_reason"]),
                             )
-                        res = ToolResult(
-                            "已同步至蜂群共享看板。" if posted or c_args.get("conflict_reason") else "看板已有同类线索，无需重复提交。",
-                            "看板更新",
-                            1,
-                        )
+                        res = ToolResult("已同步至蜂群共享看板。" if posted or c_args.get("conflict_reason") else "看板已有同类线索。", "看板更新", 1)
                     else:
                         tool_calls += 1
                         steps += 1
@@ -814,10 +992,12 @@ async def run_swarm_agent(
                 if r_idx == worker_rounds - 1:
                     messages.append({
                         "role": "user",
-                        "content": "本分片工具取证结束。请直接输出 1–3 条本分片的客观发现摘要（带 [画面 mm:ss] / [原声 mm:ss] 引用，不要调用工具）。",
+                        "content": "本分片取证结束。请直接输出 1–3 条本分片客观发现摘要（带 [画面 mm:ss] / [原声 mm:ss] 引用）。",
                     })
 
-            cleaned_digest = board.merge_shard(shard, shard_state, digest)
+            cleaned_digest = board.merge_shard(
+                shard, shard_state, digest, initial_visual_count=initial_visual_count,
+            )
             obs_frames = shard_state.observation_frames(shard.start_sec, shard.end_sec, shard_state.recent_visuals)
             if cleaned_digest:
                 title = f"分片 {shard.index}/{shard.total} 预览 · {clock(shard.start_sec)}–{clock(shard.end_sec)}"
@@ -846,12 +1026,11 @@ async def run_swarm_agent(
             event_queue.put_nowait(tool_ev(w_cid, "output", stderr=err.message, exit_code=1))
             event_queue.put_nowait(tool_ev(w_cid, "completed", result_count=0))
         finally:
-            # Drop isolated multimodal message list immediately to release raw Base64 image memory.
             messages.clear()
 
     async def _drive_workers() -> None:
         try:
-            await asyncio.gather(*(_run_shard_worker(s) for s in shards))
+            await asyncio.gather(*(_run_shard_worker(s) for s in active_shards))
         finally:
             event_queue.put_nowait(None)
 
@@ -861,16 +1040,16 @@ async def run_swarm_agent(
         while (ev := await event_queue.get()) is not None:
             if ev.get("type") == "tool_call.completed" and str(ev.get("call_id", "")).startswith("swarm_w"):
                 finished_workers += 1
-                pct = min(72, 18 + round(finished_workers / len(shards) * 52))
+                pct = min(72, 18 + round(finished_workers / max(1, len(active_shards)) * 52))
                 yield {
                     "type": "progress.update",
-                    "step": f"蜂群并行预览已完成 {finished_workers}/{len(shards)} 个时间片",
+                    "step": f"蜂群并行预览已完成 {finished_workers}/{len(active_shards)} 个活跃分片",
                     "percent": pct,
                 }
             yield ev
         await driver
 
-        if len(worker_errors) == len(shards):
+        if len(worker_errors) == len(active_shards):
             first_err = next(iter(worker_errors.values()))
             yield {
                 "type": "run.error",
@@ -882,9 +1061,8 @@ async def run_swarm_agent(
             }
             return
 
-        # Emit shard observations in chronological shard order so the chat stream reads 00:00 → end
         if live_observations:
-            for shard in shards:
+            for shard in active_shards:
                 if shard.index in completed_observations:
                     obs_title, obs_note, obs_frames = completed_observations[shard.index]
                     obs_id = f"swarm-observe-{shard.index}"
@@ -894,31 +1072,35 @@ async def run_swarm_agent(
                         done_ev["frames"] = obs_frames
                     yield done_ev
 
-        # ── Phase 3: Shared Board Consolidation & Independent @verifier ───────────────────
+        # ── Phase 3: Shared Board Consolidation & Zero-Pixel / Tie-Breaker @verifier ──────
         steps += 1
         yield {"type": "progress.update", "step": "汇总共享证据看板并去重重叠区间", "percent": 78}
         yield tool_ev("swarm_board", "started", tool_name="swarm.board")
-        yield tool_ev("swarm_board", "input", input={"kind": "params", "params": {"shards": len(shards)}})
+        yield tool_ev("swarm_board", "input", input={"kind": "params", "params": {
+            "shards": len(shards),
+            "active_shards": len(active_shards),
+        }})
         board_stdout = (
             f"归档观察 {len(board.state.memory_chain)} 条 · 精细证据 {len(board.state.evidence_pool)} 条"
             f" · 全局锚点 {len(board.anchors)} 条 · 重叠区去重 {board.deduped_count} 项"
         )
+        if skipped_shards:
+            board_stdout += f" · 预筛跳过 {len(skipped_shards)} 片"
         yield tool_ev("swarm_board", "output", stdout=board_stdout, data={
             "memories": len(board.state.memory_chain),
             "evidences": len(board.state.evidence_pool),
             "anchors": len(board.anchors),
             "deduped": board.deduped_count,
+            "skipped": len(skipped_shards),
         }, exit_code=0)
         yield tool_ev("swarm_board", "completed", result_count=len(board.state.memory_chain))
 
-        # Detect whether `@verifier` needs a targeted boundary tie-breaker inspection
         distinct_choices = set(board.shard_choices.values())
         conflict_target: tuple[float, float, str] | None = None
         if board.conflicts:
             _, ca, cb, creason = board.conflicts[0]
             conflict_target = (ca, cb, creason)
         elif len(distinct_choices) >= 2:
-            # Two shards emitted conflicting choices: inspect the boundary between them
             ordered_c = sorted(board.shard_choices)
             s_idx = ordered_c[0]
             boundary_t = shards[min(s_idx - 1, len(shards) - 1)].core_end
@@ -938,7 +1120,13 @@ async def run_swarm_agent(
         tie_images: list[tuple[str, Path]] = []
         if conflict_target is None:
             board.state.stages_agreed = True
-            yield tool_ev("swarm_verify", "output", stdout="各分片时间线与重叠区证据一致，核验通过", data={"agree": True}, exit_code=0)
+            yield tool_ev(
+                "swarm_verify",
+                "output",
+                stdout="各分片时间线与重叠区证据一致，启用纯文本快速汇总（零重复发图）",
+                data={"agree": True, "zero_pixel": True},
+                exit_code=0,
+            )
             yield tool_ev("swarm_verify", "completed", result_count=1)
         else:
             c_start, c_end, c_reason = conflict_target
@@ -957,7 +1145,10 @@ async def run_swarm_agent(
             yield tool_ev("swarm_verify", "completed", result_count=1)
 
             tie_state = VideoAgentState(video_id=job.id, video_duration=vid_dur, cursor_sec=vid_dur, watched_until_sec=vid_dur)
-            tie_tools = ActiveVideoTools(AgentTools(job, decider=decider, llm=client), tie_state, allow_unwatched=True)
+            tie_tools = ActiveVideoTools(
+                AgentTools(job, decider=decider, llm=client), tie_state,
+                allow_unwatched=True, pause_width=PAUSE_WIDTH,
+            )
             tool_calls += 1
             steps += 1
             vcid = f"tool_verify_{tool_calls}"
@@ -975,17 +1166,19 @@ async def run_swarm_agent(
             yield tool_ev(vcid, "completed", result_count=vres.count)
             if not vres.error:
                 tie_texts.append(vres.text)
-                tie_images.extend(vres.images[:8])
+                tie_images.extend(vres.images[:6])
                 board.state.record_seen_span(c_start, c_end)
 
-        # Build `@verifier` synthesis payload: clean-room timeline + anchors + pruned evidence images
+        # Build `@verifier` synthesis payload:
+        #   - Zero-pixel & zero-full-transcript fast-path when `conflict_target is None`;
+        #   - Targeted conflict-window frames + local 30s text slice only when a conflict exists.
         coverage = job.coverage()
         meta = [
             f"视频标题：{job.video.title}",
-            f"视频总时长：{clock(vid_dur)}（{vid_dur:.1f}s） · 蜂群切片：{len(shards)} 片",
+            f"视频总时长：{clock(vid_dur)}（{vid_dur:.1f}s） · 蜂群切片：{len(shards)} 片（活跃预览 {len(active_shards)} 片）",
         ]
         if job.video.description:
-            meta.append(f"简介：{job.video.description[:600]}")
+            meta.append(f"简介：{job.video.description[:400]}")
         if coverage["missing_ranges"]:
             gaps = "、".join(f"{clock(a)}–{clock(b)}" for a, b in coverage["missing_ranges"])
             meta.append(f"未取到画面的时段：{gaps}")
@@ -998,51 +1191,53 @@ async def run_swarm_agent(
         all_anchors = board.format_anchors()
         if all_anchors:
             meta.append(all_anchors)
+        shard_digests = board.format_shard_digests()
+        if shard_digests:
+            meta.append(shard_digests)
 
-        pruned = board.state.pruned_evidence(max_items=6, max_images=8)
+        pruned = board.state.pruned_evidence(max_items=6, max_images=6)
         timeline_sheet = board.state.format_blind_timeline(pruned)
 
-        seen_paths: set[Path] = set()
-        detail_pairs: list[tuple[str, Path]] = []
-        for ev in pruned:
-            for lbl, p in ev.images:
-                if p.is_file() and p not in seen_paths:
-                    seen_paths.add(p)
-                    detail_pairs.append((f"证据池 [{ev.evidence_id}] {lbl}", p))
-        for lbl, p in tie_images:
-            if p.is_file() and p not in seen_paths:
-                seen_paths.add(p)
-                detail_pairs.append((f"独立复核画面 · {lbl}", p))
-
-        global_pairs: list[tuple[str, Path]] = []
-        if len(detail_pairs) < 4:
-            ok_all = [s for s in job.in_time_order() if s.status == "ok" and job.frame_path(s.index).is_file()]
-            for s in spread(ok_all, VERIFIER_GLOBAL_FRAMES):
-                p = job.frame_path(s.index)
-                if p not in seen_paths:
-                    seen_paths.add(p)
-                    global_pairs.append((f"全局代表帧 {frame_no(s.index)} · {clock(s.time)}", p))
-
         synth_content: list[dict] = [{"type": "text", "text": "\n".join(meta)}]
-        for material, title, budget in (
-            (job.transcript, "全片语音转写时间轴", min(12000, max_transcript_chars())),
-            (job.screentext, "全片画面文字时间轴", min(8000, max_screen_chars())),
-        ):
-            t_lines = [f"[{fine_clock(st)}] {txt}" for st, _, txt in rows(material)]
+        if not board.state.memory_chain and not board.shard_notes:
+            # Safety fallback only when every active worker returned empty text
+            t_lines = [f"[{fine_clock(st)}] {txt}" for st, _, txt in rows(job.transcript)]
             if t_lines:
-                sampled = balanced_lines(t_lines, budget)
-                note = f"共 {len(t_lines)} 条" if sampled == t_lines else f"共 {len(t_lines)} 条，均匀摘取 {len(sampled)} 条"
-                synth_content.append({"type": "text", "text": f"{title}（{note}）：\n" + "\n".join(sampled)})
+                sampled = balanced_lines(t_lines, min(2400, max_transcript_chars()))
+                synth_content.append({"type": "text", "text": "语音转写摘录：\n" + "\n".join(sampled)})
+        elif conflict_target is not None:
+            c_start, c_end, _ = conflict_target
+            local_texts = _window_text_slice(
+                AgentTools(job), max(0.0, c_start - 15.0), min(vid_dur, c_end + 15.0), max_chars=2400,
+            )
+            if local_texts:
+                synth_content.append({"type": "text", "text": "争议边界前后同步语音与画面文字：\n" + "\n".join(local_texts)})
+
         synth_content.append({"type": "text", "text": timeline_sheet})
         if tie_texts:
             synth_content.append({"type": "text", "text": "【独立验证代理定点复核结果】：\n" + "\n\n".join(tie_texts)})
-        if global_pairs:
-            synth_content.extend((await asyncio.to_thread(image_message, global_pairs))["content"])
-        if detail_pairs:
-            synth_content.extend((await asyncio.to_thread(image_message, detail_pairs))["content"])
+
+        if conflict_target is not None:
+            c_start, c_end, _ = conflict_target
+            seen_paths: set[Path] = set()
+            conflict_pairs: list[tuple[str, Path]] = []
+            for lbl, p in tie_images:
+                if p.is_file() and p not in seen_paths:
+                    seen_paths.add(p)
+                    conflict_pairs.append((f"独立复核画面 · {lbl}", p))
+            for ev in pruned:
+                if ev.end_sec < c_start - 5.0 or ev.start_sec > c_end + 5.0:
+                    continue
+                for lbl, p in ev.images[:1]:
+                    if p.is_file() and p not in seen_paths and len(conflict_pairs) < 6:
+                        seen_paths.add(p)
+                        conflict_pairs.append((f"争议区证据 [{ev.evidence_id}] {lbl}", p))
+            if conflict_pairs:
+                synth_content.extend((await asyncio.to_thread(image_message, conflict_pairs))["content"])
+
         if attachments:
             synth_content.extend(attachments)
-        synth_content.append({"type": "text", "text": f"请综合核验以上全部蜂群分片证据并回答用户问题：\n{question}"})
+        synth_content.append({"type": "text", "text": f"请综合核验以上蜂群看板证据并回答用户问题：\n{question}"})
 
         synth_messages: list[dict] = [
             {"role": "system", "content": VERIFIER_SYSTEM_PROMPT},
@@ -1138,8 +1333,14 @@ async def run_swarm_agent(
             model_label = f"{model_label}（子代理 {worker_model_name}）"
         verdict_note = (
             f"冲突复核（{fine_clock(board.state.conflict_window[0])}–{fine_clock(board.state.conflict_window[1])}）"
-            if board.state.conflict_window else "独立核验一致"
+            if board.state.conflict_window else "纯文本核验一致"
         )
+        completed_shards = len(active_shards) - len(board.failed_shards)
+        shard_note = (
+            f"蜂群并行 {completed_shards}/{len(active_shards)} 活跃片（总 {len(shards)} 片，预筛跳过 {len(skipped_shards)} 片，并发 {concurrency_limit}）"
+            if skipped_shards else f"蜂群并行 {completed_shards}/{len(shards)} 片（并发 {concurrency_limit}）"
+        )
+        cache_note = f"（命中缓存 {cached_tokens}）" if cached_tokens else ""
         completed = {
             "type": "run.completed",
             "steps": steps,
@@ -1149,9 +1350,8 @@ async def run_swarm_agent(
             "tool_calls": tool_calls,
             "agent_state": board.state.as_summary_dict(),
             "summary": (
-                f"蜂群并行 {len(shards) - len(board.failed_shards)}/{len(shards)} 片（并发 {concurrency_limit}）"
-                f" · 看板观察 {len(board.state.memory_chain)} 条 · 证据池 {len(board.state.evidence_pool)} 条"
-                f" · {verdict_note} · {model_label} · 输入 {shown_p} · 输出 {shown_c} tokens"
+                f"{shard_note} · 看板观察 {len(board.state.memory_chain)} 条 · 证据池 {len(board.state.evidence_pool)} 条"
+                f" · {verdict_note} · {model_label} · 输入 {shown_p}{cache_note} · 输出 {shown_c} tokens"
             ),
         }
         if fallback_to:
