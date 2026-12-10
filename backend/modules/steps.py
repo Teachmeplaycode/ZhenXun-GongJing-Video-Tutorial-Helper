@@ -325,6 +325,13 @@ async def _swarm_ask(job, complete: Completer, transcript, screentext, duration:
 
 async def build(job, complete: Completer, sharp: Sharp | None = None, recognize=None, *, visual: bool = True) -> dict:
     """Build cards from available video evidence, attach the supporting frames, and cache."""
+    from .llm.vision import use_vision_cache
+
+    with use_vision_cache(getattr(job, "root", None)):
+        return await _build_inner(job, complete, sharp, recognize, visual=visual)
+
+
+async def _build_inner(job, complete: Completer, sharp: Sharp | None = None, recognize=None, *, visual: bool = True) -> dict:
     transcript = job.transcript.segments if job.transcript else []
     screentext = job.screentext.segments if job.screentext else []
     material = {"transcript": len(transcript), "screentext": len(screentext)}

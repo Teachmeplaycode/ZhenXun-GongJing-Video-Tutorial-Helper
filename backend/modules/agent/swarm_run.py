@@ -164,7 +164,7 @@ def build_worker_client(client):
         if client.text.config.model == worker_model:
             return client, False
         text_copy = create_client(replace(client.text.config, model=worker_model))
-        return VisionRouter(text_copy, client.vision), True
+        return VisionRouter(text_copy, client.vision, cache=client.cache, cache_dir=client.cache_dir), True
     if client.config.model == worker_model:
         return client, False
     return create_client(replace(client.config, model=worker_model)), True
@@ -652,6 +652,8 @@ async def run_swarm_agent(
                 yield ev
         return
 
+    if isinstance(client, VisionRouter) and getattr(job, "root", None) is not None:
+        client.cache_dir = Path(job.root)
     started = time.perf_counter()
     steps = 0
     tool_calls = 0
