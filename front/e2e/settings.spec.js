@@ -458,3 +458,37 @@ test('千问 AI 平台支持一键切换 DeepSeek 文本与 Qwen3-VL 视觉并�
     VISION_REUSE_KEY: 'on',
   })
 })
+
+test('华为云 ModelArts Studio（MaaS）预设支持快捷配置、测试连接并持久化保存', async ({ page }) => {
+  const mock = await start(page)
+  await openSettings(page)
+  const dialog = page.getByRole('dialog', { name: '设置', exact: true })
+  const text = dialog.getByRole('region', { name: '文本模型' })
+  await text.getByRole('button', { name: '华为云 ModelArts Studio（MaaS）', exact: true }).click()
+  await expect(text.locator('#set-LLM_BASE_URL')).toHaveValue('https://api.modelarts-maas.com/openai/v1')
+  await expect(text.locator('#set-LLM_MODEL')).toHaveValue('DeepSeek-V3')
+  const suite = dialog.getByRole('region', { name: '华为云 MaaS 快捷配置' })
+  await expect(suite).toBeVisible()
+  await suite.getByRole('button', { name: 'DeepSeek-V3 文本 + Qwen2.5-VL 视觉（复用密钥）', exact: true }).click()
+  const vision = dialog.getByRole('region', { name: '视觉模型' })
+  await expect(vision.locator('#set-VISION_MODE')).toHaveValue('separate')
+  await expect(vision.locator('#set-VISION_MODEL')).toHaveValue('Qwen2.5-VL-72B-Instruct')
+  await expect(vision.locator('#set-VISION_REUSE_KEY')).toHaveValue('on')
+  await dialog.locator('#set-LLM_API_KEY').fill('test-maas-key')
+  await text.getByRole('button', { name: '测试连接' }).click()
+  await expect(text.getByLabel('文本模型测试结果')).toContainText('连接正常')
+  await dialog.getByRole('button', { name: '保存', exact: true }).click()
+  await expect(dialog.locator('.settings-saved')).toBeVisible()
+  const save = mock.requests.find((entry) => entry.method === 'PUT' && entry.path === '/api/settings')
+  expect(save.body.values).toMatchObject({
+    LLM_PROVIDER: 'openai',
+    LLM_PRESET: 'huawei-maas',
+    LLM_BASE_URL: 'https://api.modelarts-maas.com/openai/v1',
+    LLM_MODEL: 'DeepSeek-V3',
+    LLM_API_KEY: 'test-maas-key',
+    VISION_MODE: 'separate',
+    VISION_PRESET: 'huawei-maas',
+    VISION_MODEL: 'Qwen2.5-VL-72B-Instruct',
+    VISION_REUSE_KEY: 'on',
+  })
+})

@@ -5,6 +5,7 @@ PRESETS = {
     "qwen": ("千问 AI 平台（qianwenai.com）", "https://maas.qianwenaiapi.com/compatible-mode/v1", "qwen3-vl-plus"),
     "qwen-token-plan": ("千问 Token Plan", "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1", "qwen3.8-max"),
     "deepseek": ("DeepSeek", "https://api.deepseek.com", "deepseek-flash"),
+    "huawei-maas": ("华为云 ModelArts Studio（MaaS）", "https://api.modelarts-maas.com/openai/v1", "DeepSeek-V3"),
     "openai": ("OpenAI", "https://api.openai.com/v1", "gpt-4.1-mini"),
     "dashscope": ("阿里百炼（中国内地）", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus"),
     "zhipu": ("智谱", "https://open.bigmodel.cn/api/paas/v4", "glm-4-flash"),

@@ -127,7 +127,7 @@ class LLMConfig:
             raise LLMError("invalid_provider", "请选择有效的模型协议和服务预设")
         _, default_url, default_model = PRESETS[preset]
         # Default presets (Qwen AI Platform and legacy DeepSeek) provide a default model when omitted.
-        model = value("MODEL", default_model if preset in ("qwen", "qwen-token-plan", "deepseek") else "")
+        model = value("MODEL", default_model if preset in ("qwen", "qwen-token-plan", "deepseek", "huawei-maas") else "")
         if require_model and not model:
             raise LLMError("no_model", "请填写模型名，或从服务的模型列表选择")
         try:
@@ -367,7 +367,7 @@ class ChatClient:
             if self.config.deepseek_protocol or mode in {"on", "off"}:
                 body["thinking"] = {"type": "enabled" if think else "disabled"}
             elif not think:
-                if self.config.preset in {"qwen", "qwen-token-plan", "dashscope"} or host.endswith(("qianwenaiapi.com", "aliyuncs.com")):
+                if self.config.preset in {"qwen", "qwen-token-plan", "dashscope", "huawei-maas"} or host.endswith(("qianwenaiapi.com", "aliyuncs.com", "modelarts-maas.com")):
                     body["enable_thinking"] = False
                 elif self.config.preset == "vllm":
                     body["chat_template_kwargs"] = {"enable_thinking": False}

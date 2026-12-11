@@ -38,6 +38,9 @@ const QWEN_KEYS_URL = 'https://platform.qianwenai.com/home/api-keys'
 const QWEN_VISION_MODEL = 'qwen3-vl-plus'
 const QWEN_FLAGSHIP_MODEL = 'qwen4-max'
 const QWEN_DEEPSEEK_MODEL = 'deepseek-v3'
+const HUAWEI_MAAS_BASE_URL = 'https://api.modelarts-maas.com/openai/v1'
+const HUAWEI_MAAS_TEXT_MODEL = 'DeepSeek-V3'
+const HUAWEI_MAAS_VISION_MODEL = 'Qwen2.5-VL-72B-Instruct'
 const ASR_FIELDS = {
   QWEN_LOCAL_RUNTIME: 'qwen-local',
   QWEN_LOCAL_MODEL: 'qwen-local',
@@ -435,8 +438,10 @@ export default function SettingsPage({
     if (!touched) return
     const nextProvider = (form.LLM_PROVIDER || values.LLM_PROVIDER?.value || 'openai').toLowerCase()
     const nextPreset = (form.LLM_PRESET || values.LLM_PRESET?.value || 'qwen').toLowerCase()
-    const nextBaseUrl = (changed.LLM_BASE_URL ?? form.LLM_BASE_URL ?? values.LLM_BASE_URL?.value ?? (nextPreset === 'qwen' ? QWEN_BASE_URL : '')).trim()
-    const nextModel = (changed.LLM_MODEL ?? form.LLM_MODEL ?? values.LLM_MODEL?.value ?? (nextPreset === 'qwen' ? QWEN_VISION_MODEL : '')).trim()
+    const fallbackUrl = nextPreset === 'qwen' ? QWEN_BASE_URL : nextPreset === 'huawei-maas' ? HUAWEI_MAAS_BASE_URL : ''
+    const fallbackModel = nextPreset === 'qwen' ? QWEN_VISION_MODEL : nextPreset === 'huawei-maas' ? HUAWEI_MAAS_TEXT_MODEL : ''
+    const nextBaseUrl = (changed.LLM_BASE_URL ?? form.LLM_BASE_URL ?? values.LLM_BASE_URL?.value ?? fallbackUrl).trim()
+    const nextModel = (changed.LLM_MODEL ?? form.LLM_MODEL ?? values.LLM_MODEL?.value ?? fallbackModel).trim()
     const nextLocalModel = (changed.LOCAL_LLM_MODEL ?? form.LOCAL_LLM_MODEL ?? values.LOCAL_LLM_MODEL?.value ?? '').trim()
 
     fetch(apiUrl('/api/study/recall/api/ai/settings'))
@@ -544,6 +549,7 @@ export default function SettingsPage({
     const native = service.id === 'ollama'
     const isQwen = service.id === 'qwen'
     const isQwenTokenPlan = service.id === 'qwen-token-plan'
+    const isHuaweiMaaS = service.id === 'huawei-maas'
     const currentModel = form.LLM_MODEL || service.profile?.model
     const qwenUnifiedActive = isQwen && visionMode === 'same' && currentModel === QWEN_VISION_MODEL
     const qwenFlagshipActive = isQwen && visionMode === 'same' && currentModel === QWEN_FLAGSHIP_MODEL
@@ -614,6 +620,41 @@ export default function SettingsPage({
               千问 Token Plan（<code>{QWEN_TOKEN_PLAN_BASE_URL}</code>）请填写 <code>sk-sp-</code> 专属套餐 Key；如需同时复用千问云端语音转写（ASR）与联网搜索，建议选择上方「千问 AI 平台（qianwenai.com）」按量预设。{' '}
               <a href={QWEN_KEYS_URL} target="_blank" rel="noopener noreferrer">管理 API Keys ↗</a>
             </p>
+          </div>
+        ) : isHuaweiMaaS ? (
+          <div className="qwen-suite-card" role="region" aria-label="华为云 MaaS 快捷配置">
+            <p className="qwen-suite-card__desc">
+              华为云 ModelArts Studio（MaaS）基于昇腾算力提供 OpenAI 兼容接口（默认 <code>{HUAWEI_MAAS_BASE_URL}</code>，可按控制台地域替换为对应端点）。填写 API Key 后点击「测试连接」验证连通性与模型权限。
+            </p>
+            <div className="qwen-suite-card__actions">
+              <button type="button" className="settings-chip" disabled={disabled}
+                aria-pressed={visionMode === 'same' && currentModel === HUAWEI_MAAS_TEXT_MODEL}
+                onClick={() => onBatchFields({
+                  LLM_PROVIDER: 'openai',
+                  LLM_PRESET: 'huawei-maas',
+                  LLM_BASE_URL: HUAWEI_MAAS_BASE_URL,
+                  LLM_MODEL: HUAWEI_MAAS_TEXT_MODEL,
+                  VISION_MODE: 'same',
+                })}>
+                DeepSeek-V3 文本（默认）
+              </button>
+              <button type="button" className="settings-chip" disabled={disabled}
+                aria-pressed={visionMode === 'separate' && form.VISION_REUSE_KEY === 'on' && form.VISION_PRESET === 'huawei-maas'}
+                onClick={() => onBatchFields({
+                  LLM_PROVIDER: 'openai',
+                  LLM_PRESET: 'huawei-maas',
+                  LLM_BASE_URL: HUAWEI_MAAS_BASE_URL,
+                  LLM_MODEL: HUAWEI_MAAS_TEXT_MODEL,
+                  VISION_MODE: 'separate',
+                  VISION_PROVIDER: 'openai',
+                  VISION_PRESET: 'huawei-maas',
+                  VISION_BASE_URL: HUAWEI_MAAS_BASE_URL,
+                  VISION_MODEL: HUAWEI_MAAS_VISION_MODEL,
+                  VISION_REUSE_KEY: 'on',
+                })}>
+                DeepSeek-V3 文本 + Qwen2.5-VL 视觉（复用密钥）
+              </button>
+            </div>
           </div>
         ) : null}
         {drawStackedField(field('BASE_URL'), {

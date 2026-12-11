@@ -144,12 +144,14 @@ export function lectureNote() {
 
 const QWEN_PROVIDER = { value: 'qwen', label: '千问 AI 平台（按量）' }
 const QWEN_PROFILE = { url: 'https://maas.qianwenaiapi.com/compatible-mode/v1', model: 'qwen3-vl-plus' }
+const HUAWEI_MAAS_PROVIDER = { value: 'huawei-maas', label: '华为云 ModelArts Studio（MaaS）' }
+const HUAWEI_MAAS_PROFILE = { url: 'https://api.modelarts-maas.com/openai/v1', model: 'DeepSeek-V3' }
 const SETTINGS_GROUPS = [
   { id: 'model', label: '模型与 API', fields: [
     { name: 'LLM_PROVIDER', label: '模型服务', type: 'select', options: [{ value: 'deepseek', label: 'DeepSeek / OpenAI 兼容' }, { value: 'openai', label: 'OpenAI 兼容' }, { value: 'ollama', label: '本地 Ollama' }], default: 'deepseek', hint: 'OpenAI 兼容的云端服务，或本机的 Ollama。' },
     { name: 'LLM_PRESET', label: '文本模型服务预设', type: 'select', default: 'deepseek',
-      options: [{ value: 'deepseek', label: 'DeepSeek' }, QWEN_PROVIDER, { value: 'openai', label: 'OpenAI' }],
-      presets: { deepseek: { url: 'https://api.deepseek.com', model: 'deepseek-flash' }, qwen: QWEN_PROFILE, openai: { url: 'https://api.openai.com/v1', model: 'gpt-4.1-mini' } } },
+      options: [{ value: 'deepseek', label: 'DeepSeek' }, HUAWEI_MAAS_PROVIDER, QWEN_PROVIDER, { value: 'openai', label: 'OpenAI' }],
+      presets: { deepseek: { url: 'https://api.deepseek.com', model: 'deepseek-flash' }, 'huawei-maas': HUAWEI_MAAS_PROFILE, qwen: QWEN_PROFILE, openai: { url: 'https://api.openai.com/v1', model: 'gpt-4.1-mini' } } },
     { name: 'LLM_BASE_URL', label: '服务地址', type: 'url', hint: 'DeepSeek 默认 https://api.deepseek.com；Ollama 默认 http://localhost:11434。' },
     { name: 'LLM_MODEL', label: '模型名', type: 'text', hint: 'DeepSeek 用 deepseek-flash；Ollama 用 qwen3.5:9b（需支持图片）。' },
     { name: 'LLM_API_KEY', label: 'API Key', type: 'secret', aliases: ['DEEPSEEK_API_KEY'], hint: 'Ollama 不需要。留空保留原值，点「清除」删除。' },
@@ -158,8 +160,8 @@ const SETTINGS_GROUPS = [
     { name: 'VISION_PROVIDER', label: '视觉模型协议', type: 'select', default: 'openai',
       options: [{ value: 'openai', label: 'OpenAI 兼容' }, { value: 'ollama', label: '本地 Ollama' }] },
     { name: 'VISION_PRESET', label: '视觉模型服务预设', type: 'select', default: 'custom',
-      options: [{ value: 'custom', label: '自定义' }, QWEN_PROVIDER, { value: 'openai', label: 'OpenAI' }],
-      presets: { custom: { url: '', model: '' }, qwen: QWEN_PROFILE, openai: { url: 'https://api.openai.com/v1', model: 'gpt-4.1-mini' } } },
+      options: [{ value: 'custom', label: '自定义' }, HUAWEI_MAAS_PROVIDER, QWEN_PROVIDER, { value: 'openai', label: 'OpenAI' }],
+      presets: { custom: { url: '', model: '' }, 'huawei-maas': HUAWEI_MAAS_PROFILE, qwen: QWEN_PROFILE, openai: { url: 'https://api.openai.com/v1', model: 'gpt-4.1-mini' } } },
     { name: 'VISION_BASE_URL', label: '视觉服务地址', type: 'url' },
     { name: 'VISION_MODEL', label: '视觉模型名', type: 'text' },
     { name: 'VISION_API_KEY', label: '视觉 API Key', type: 'secret' },
