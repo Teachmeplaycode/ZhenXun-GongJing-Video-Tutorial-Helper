@@ -338,12 +338,14 @@ class ActiveVideoTools:
     """Stateful wrapper binding `AgentTools` to a `VideoAgentState` instance."""
 
     def __init__(self, base: "AgentTools", state: VideoAgentState, *,
-                 allow_unwatched: bool = False, window_bounds: tuple[float, float] | None = None):
+                 allow_unwatched: bool = False, window_bounds: tuple[float, float] | None = None,
+                 pause_width: int = DETAIL_WIDTH):
         self.base = base
         self.job = base.job
         self.state = state
         self.allow_unwatched = allow_unwatched
         self.window_bounds = window_bounds
+        self.pause_width = pause_width
         self._stream_unreachable = False
 
     def _window_end(self) -> float:
@@ -627,11 +629,11 @@ class ActiveVideoTools:
             },
         )
 
-    async def _cached_sharp(self, timestamp: float, path: Path) -> bool:
+    async def _cached_sharp(self, timestamp: float, path: Path, width: int = DETAIL_WIDTH) -> bool:
         if path.is_file():
             return True
         async with self.job.detail_lock:
-            return path.is_file() or await self.base.sharp(timestamp, path, DETAIL_WIDTH)
+            return path.is_file() or await self.base.sharp(timestamp, path, width)
 
     async def pause_at(self, timestamp=0, run_ocr: bool = False, observation: str = "",
                        target_uncertainty: str = "") -> "ToolResult":
@@ -659,13 +661,18 @@ class ActiveVideoTools:
 
         extra_dir = self.job.root / "extra"
         extra_dir.mkdir(parents=True, exist_ok=True)
-        hd_name = f"{int(round(t * 100)):08d}-hd.jpg"
+        full_hd_name = f"{int(round(t * 100)):08d}-hd.jpg"
+        full_hd_path = extra_dir / full_hd_name
+        if self.pause_width < DETAIL_WIDTH and not full_hd_path.is_file():
+            hd_name = f"{int(round(t * 100)):08d}-md.jpg"
+        else:
+            hd_name = full_hd_name
         hd_path = extra_dir / hd_name
         public_url = f"/api/link-jobs/{self.job.id}/extra/{hd_name}"
         frame_time = t
         cached_frame = False
 
-        got_frame = await self._cached_sharp(t, hd_path)
+        got_frame = await self._cached_sharp(t, hd_path, self.pause_width)
         if not got_frame:
             reg_name = f"{int(round(t * 100)):08d}.jpg"
             reg_path = extra_dir / reg_name
@@ -713,7 +720,10 @@ class ActiveVideoTools:
             lines.append(f"当前画面识别到 {len(ocr_lines)} 处文字（可据此直接读取或用 bbox 调 crop_and_zoom 放大）：\n" + "\n".join(ocr_lines[:18]))
         if nearby_speech:
             lines.append("暂停点前后 1.5 秒同步语音/字幕：\n" + "\n".join(nearby_speech))
-        lines.append("提示：确认关键信息后请调用 save_evidence 入池并消解对应盲点 U。")
+        if self.pause_width < DETAIL_WIDTH:
+            lines.append("提示：若局部小字仍需看清，可调用 crop_and_zoom 按原画分辨率放大指定区域。")
+        else:
+            lines.append("提示：确认关键信息后请调用 save_evidence 入池并消解对应盲点 U。")
 
         return ToolResult(
             "\n".join(lines),

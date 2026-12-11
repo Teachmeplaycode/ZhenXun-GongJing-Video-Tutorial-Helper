@@ -346,7 +346,8 @@ class ChatClient:
     async def aclose(self) -> None:
         await self.http.aclose()
 
-    def body(self, messages: list[dict], max_tokens: int, tools: list[dict] | None = None) -> dict:
+    def body(self, messages: list[dict], max_tokens: int, tools: list[dict] | None = None,
+             tool_choice: str | dict | None = None) -> dict:
         body = {
             "model": self.config.model, "messages": messages, "stream": True,
             self.config.max_tokens_param: max_tokens,
@@ -357,13 +358,16 @@ class ChatClient:
             body["temperature"] = temperature()
         if tools and self.config.tools_supported:
             body["tools"] = tools
+            if tool_choice is not None:
+                body["tool_choice"] = tool_choice
         mode = self.config.thinking_mode
         if mode in {"on", "off"} or (mode == "auto" and self.config.deepseek_protocol):
             body["thinking"] = {"type": "enabled" if mode == "on" or (mode == "auto" and self.config.thinking) else "disabled"}
         return body
 
     async def stream(self, messages: list[dict], usage: Usage, max_tokens: int = 2048,
-                     tools: list[dict] | None = None) -> AsyncIterator[str]:
+                     tools: list[dict] | None = None,
+                     tool_choice: str | dict | None = None) -> AsyncIterator[str]:
         """Yield content deltas; fills `usage` (incl. requested tool calls) as the stream reports it.
 
         Each read is bounded by the time left before the deadline (never held across a `yield`):
@@ -375,7 +379,9 @@ class ChatClient:
         partial: dict[int, dict] = {}  # tool calls arrive in pieces, keyed by index
         inline = InlineReasoning()
         try:
-            request = self.http.build_request("POST", "/chat/completions", json=self.body(messages, max_tokens, tools))
+            request = self.http.build_request(
+                "POST", "/chat/completions", json=self.body(messages, max_tokens, tools, tool_choice=tool_choice),
+            )
             try:
                 response = await before_deadline(self.http.send(request, stream=True))
             except httpx.TransportError:
@@ -496,23 +502,27 @@ class OllamaClient:
                     current["images"].append(part["image_url"]["url"].split(",", 1)[-1])
         return out
 
-    def body(self, messages: list[dict], max_tokens: int, tools: list[dict] | None = None) -> dict:
+    def body(self, messages: list[dict], max_tokens: int, tools: list[dict] | None = None,
+             tool_choice: str | dict | None = None) -> dict:
         body = {
             "model": self.config.model, "messages": self.native_messages(messages), "stream": True,
             "think": False,  # thinking would delay the first word by minutes on a local model
             "keep_alive": "30m",
             "options": {"num_ctx": self.config.num_ctx, "num_predict": max_tokens, "temperature": temperature()},
         }
-        if tools and self.config.tools_supported:
+        if tools and self.config.tools_supported and tool_choice != "none":
             body["tools"] = tools
         return body
 
     async def stream(self, messages: list[dict], usage: Usage, max_tokens: int = 2048,
-                     tools: list[dict] | None = None) -> AsyncIterator[str]:
+                     tools: list[dict] | None = None,
+                     tool_choice: str | dict | None = None) -> AsyncIterator[str]:
         deadline = Deadline(self.first_token_timeout, self.answer_timeout)
         response = None
         try:
-            request = self.http.build_request("POST", "/api/chat", json=self.body(messages, max_tokens, tools))
+            request = self.http.build_request(
+                "POST", "/api/chat", json=self.body(messages, max_tokens, tools, tool_choice=tool_choice),
+            )
             response = await deadline.wait(self.http.send(request, stream=True))
             if response.status_code == 404:
                 raise LLMError("model_not_found", f"Ollama 里没有模型 {self.config.model}，请先 ollama pull {self.config.model}")

@@ -28,6 +28,7 @@ from ..frames import images as picture_sets
 from ..settings import settings, settings_int
 from ..llm.vision import VisionRouter
 from .model_steps import stream_with_model_steps
+from .state import requires_full_video_pass
 from .tools import TRACE_NAMES, AgentTools, ToolResult, definitions, fine_clock, parse_time
 
 HISTORY_MESSAGES = 8      # earlier turns sent back as plain text (frames only go with the current turn)
@@ -537,6 +538,10 @@ async def wait_for_material(job: FrameJob, sleep=None, *, requested=None, images
     yield tool("completed", result_count=int(waited))
 
 
+IMPORT_OVERVIEW_PROMPT = "请按时间顺序观看视频，分段记录重要发现，最后总结主要内容。"
+CLASSIC_ADAPTIVE_FIRST_PASS = 20
+
+
 async def run_agent(job: FrameJob, client: ChatClient | OllamaClient, question: str, *,
                     frames: list[int] | None = None, history: list[dict] | None = None, decider=None,
                     web: bool = True, papers: bool = True, swarm: bool | None = None,
@@ -544,12 +549,18 @@ async def run_agent(job: FrameJob, client: ChatClient | OllamaClient, question: 
                     images: list | None = None, command: str | None = None) -> AsyncGenerator[dict, None]:
     """`web` / `papers` / `swarm`: the composer's switches for this question (web/papers subject to LLM_WEB).
     `framed`: stretches the user replayed by hand on the timeline right before asking (oldest first)."""
-    """Yield §9.2 events. Errors end the stream with `run.error` instead of raising."""
     from .active_run import active_mode, run_active_agent
+
+    if isinstance(client, VisionRouter) and getattr(job, "root", None) is not None:
+        client.cache_dir = Path(job.root)
 
     started = time.perf_counter()
     base_mode = active_mode()
     mode = "swarm" if swarm is True else ("two_stage" if swarm is False and base_mode == "swarm" else base_mode)
+    is_auto_overview = question.strip() == IMPORT_OVERVIEW_PROMPT
+    # Auto-triggered import overview skips Stage 2A/2B dual blind review (~25k+ extra tokens) unless Swarm is selected.
+    if mode == "two_stage" and is_auto_overview:
+        mode = "sequential"
     text_only = isinstance(client, VisionRouter) and client.vision is None
     rounds = tool_rounds() if getattr(client.config, "tools_supported", True) else 0
     pictures = picture_sets.is_images(job.video)
@@ -667,10 +678,22 @@ async def run_agent(job: FrameJob, client: ChatClient | OllamaClient, question: 
     steps += 1
     image_limit = min(max_images(), response_plan.summary_images(job)) if summary else max_images()
     split_vision = isinstance(client, VisionRouter) and client.vision is not None
-    first_pass_limited = (split_vision and rounds and whole_video
-                          and not settings().get("LLM_MAX_IMAGES") and image_limit > SPLIT_VISION_FIRST_PASS)
-    if first_pass_limited:
-        image_limit = SPLIT_VISION_FIRST_PASS
+    speech_chars = sum(len(seg.text or "") for seg in (job.transcript.segments if job.transcript else []))
+    first_pass_limited = False
+    if rounds and whole_video and not settings().get("LLM_MAX_IMAGES"):
+        if split_vision and image_limit > SPLIT_VISION_FIRST_PASS:
+            image_limit = SPLIT_VISION_FIRST_PASS
+            first_pass_limited = True
+        elif (
+            not split_vision
+            and speech_chars >= 240
+            and not response_plan.DETAIL.search(question)
+            and not needs_research
+            and not requires_full_video_pass(question)
+            and image_limit > CLASSIC_ADAPTIVE_FIRST_PASS
+        ):
+            image_limit = CLASSIC_ADAPTIVE_FIRST_PASS
+            first_pass_limited = True
     chosen, notes = pick_frames(job, frames, image_limit)
     if first_pass_limited and job.coverage()["ok"] > len(chosen):
         notes.append("首轮选择覆盖全片的代表帧，细节可按时间段补看。")
@@ -943,10 +966,11 @@ async def run_agent(job: FrameJob, client: ChatClient | OllamaClient, question: 
         leaked = False
         text_guard = response_plan.SummaryText() if summary else None
         holding_all = must_research and not researched and not last  # an answer now would be unresearched
+        call_tools = allowed_tools(job, web, papers, audience) if not last and rounds else None
         try:
             async with aclosing(stream_with_model_steps(
                 client, messages, usage, call_id=call_id, max_tokens=output_limit,
-                tools=None if last else allowed_tools(job, web, papers, audience),
+                tools=call_tools,
             )) as events:
                 async for item in events:
                     if isinstance(item, dict):
