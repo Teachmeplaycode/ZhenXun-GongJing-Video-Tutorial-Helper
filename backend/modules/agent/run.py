@@ -25,7 +25,7 @@ from modules import recipe, stuck
 from . import commands, experience, intent, locate, progressive, response_plan, skills
 
 from ..frames import images as picture_sets
-from ..settings import settings, settings_int
+from ..settings import DEFAULT_AGENT_MODE, settings, settings_int
 from ..llm.vision import VisionRouter
 from .model_steps import stream_with_model_steps
 from .state import requires_full_video_pass
@@ -556,7 +556,7 @@ async def run_agent(job: FrameJob, client: ChatClient | OllamaClient, question: 
 
     started = time.perf_counter()
     base_mode = active_mode()
-    mode = "swarm" if swarm is True else ("two_stage" if swarm is False and base_mode == "swarm" else base_mode)
+    mode = "swarm" if swarm is True else (DEFAULT_AGENT_MODE if swarm is False and base_mode == "swarm" else base_mode)
     is_auto_overview = question.strip() == IMPORT_OVERVIEW_PROMPT
     # Auto-triggered import overview skips Stage 2A/2B dual blind review (~25k+ extra tokens) unless Swarm is selected.
     if mode == "two_stage" and is_auto_overview:

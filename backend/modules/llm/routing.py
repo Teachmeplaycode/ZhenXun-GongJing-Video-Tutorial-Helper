@@ -146,8 +146,14 @@ class FallbackClient:
         max_tokens: int = 2048,
         tools: list[dict] | None = None,
         tool_choice: str | dict | None = None,
+        *,
+        think: bool | None = None,
     ) -> AsyncIterator[str]:
-        extra = {"tool_choice": tool_choice} if tool_choice is not None else {}
+        extra: dict[str, object] = {}
+        if tool_choice is not None:
+            extra["tool_choice"] = tool_choice
+        if think is not None:
+            extra["think"] = think
         emitted = False
         try:
             async with aclosing(
