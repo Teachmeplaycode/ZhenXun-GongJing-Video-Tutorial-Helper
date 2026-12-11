@@ -14,6 +14,7 @@ export const BENCH_TABS = [
   { key: 'steps', label: '步骤' },
   { key: 'compare', label: '对照' },
   { key: 'chapters', label: '章节' },
+  { key: 'transcript', label: '转写' },
   { key: 'notes', label: '笔记' },
   // 反诈 and 科普 are no longer tabs: they are skills the agent runs in an answer (modules/agent/skills.py).
 ]

@@ -16,6 +16,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from modules import archive, concurrency, cv_compat as cv_io, log
+from modules.context_terms import imported_payload
 from modules.frames import images, sampling
 from modules.screentext import ScreenText
 from modules.transcript import Transcript
@@ -73,6 +74,14 @@ def create_router(
 ) -> APIRouter:
     """Build the import, frame streaming, retry, and attachment router with late-bound getters."""
     router = APIRouter()
+
+    def seed_context(job) -> None:
+        """Feed import metadata into the job's glossary before transcription starts (issue #168)."""
+        ctx = getattr(job, "context_terms", None)
+        if ctx is None:
+            return
+        ctx.apply_event("imported", imported_payload(job.video))
+        get_store().save_context_terms(job)
 
     async def process_images(job) -> None:
         """An image post's import (modules/frames/images.py), saved like a video's."""
@@ -156,6 +165,7 @@ def create_router(
             job.transcript, job.screentext = Transcript(), ScreenText()
             jobs[job_id] = job
             store.create(job, body.url, body.task, visitors.owner(), parent_id=parent_id, source_order=body.source_order)
+            seed_context(job)
             spawn(process_images(job))
             return {**snapshot(job), "session_id": parent_id or job_id}
         plan = sampling.plan(body.sampling, video.duration or 0)
@@ -167,6 +177,7 @@ def create_router(
         frames_run = get_start_sampling()(job, plan)
         jobs[job_id] = job
         store.create(job, body.url, body.task, owner, parent_id=parent_id, source_order=body.source_order)
+        seed_context(job)  # before get_transcribe() starts: its ASR request can use the title's terms
         spawn(frames_run)
         spawn(get_transcribe()(job))
         if plan.ocr_fps:
@@ -230,6 +241,7 @@ def create_router(
         job.transcript, job.screentext = Transcript(), ScreenText()
         get_jobs()[job_id] = job
         get_store().create(job, f"上传：{title}", task, visitors.owner())
+        seed_context(job)
         log.event("upload.images", job_id=job_id, count=len(saved))
         get_spawn()(process_images(job))
         return get_snapshot()(job)
@@ -277,6 +289,7 @@ def create_router(
         frames_run = get_start_sampling()(job, plan)
         get_jobs()[job_id] = job
         get_store().create(job, f"上传：{name}", task, owner)
+        seed_context(job)  # the uploaded file's title, before its transcription starts
 
         transcribe_coro = get_transcribe()(job)
         find_cuts_coro = get_find_cuts()(job)

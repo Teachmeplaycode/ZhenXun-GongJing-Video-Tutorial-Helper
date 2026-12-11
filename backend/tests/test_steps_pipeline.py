@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 
 from modules import steps, steps_pipeline, steps_review
 from modules.screentext.merge import Caption
+from modules.store.sessions import SessionStore
 from tests.test_steps import ANSWER, tutorial
 
 REVIEW = "缺参数|00:40|2|来源要写 A1:D1"
@@ -103,6 +104,7 @@ def test_endpoints_start_once_follow_along_and_charge_only_for_new_cards(tmp_pat
 
     job = tutorial(tmp_path)
     monkeypatch.setitem(app.jobs, "job1", job)
+    monkeypatch.setattr(app, "store", SessionStore(tmp_path / "db.sqlite3"))
     answers = iter([ANSWER, REVIEW])
     charged = []
 

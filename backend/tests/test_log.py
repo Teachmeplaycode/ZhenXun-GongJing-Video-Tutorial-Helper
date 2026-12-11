@@ -186,7 +186,10 @@ def test_upload_video_succeeds_when_stderr_write_fails(tmp_path, monkeypatch):
     monkeypatch.setattr(app, "find_cuts", noop)
     monkeypatch.setattr(app, "read_screen", noop)
     monkeypatch.setattr(app.chapter_service, "start", lambda _job: None)
-    monkeypatch.setattr(app.store, "create", lambda *_args, **_kwargs: None)
+    from modules.store.sessions import SessionStore
+    store = SessionStore(tmp_path / "db.sqlite3")
+    monkeypatch.setattr(store, "create", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(app, "store", store)
 
     class BrokenStderr:
         closed = False

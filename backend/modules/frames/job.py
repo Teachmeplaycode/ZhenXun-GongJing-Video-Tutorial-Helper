@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Awaitable, Callable
 
 from .. import concurrency
+from ..context_terms import ContextTerms
 from ..video_source import ResolveError, ResolvedVideo, Resolver, Stream
 from .grabber import GrabResult, grab_batch, grab_frame
 
@@ -135,7 +136,7 @@ class FrameJob:
         self.audience: dict = {}  # comments and danmaku read for this video, kept while the job is in memory
         self.transcript = None  # modules.transcript.Transcript, attached by the app
         self.screentext = None  # modules.screentext.ScreenText, attached by the app
-        self.context_terms = None  # modules.context_terms.ContextTerms, attached by the app
+        self.context_terms = ContextTerms()  # filled by each stage: import metadata, screen text, transcript, steps (#168)
         self.created = time.time()
 
     # ---- events -------------------------------------------------------------------------
