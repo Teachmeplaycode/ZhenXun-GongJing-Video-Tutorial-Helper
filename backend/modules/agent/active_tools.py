@@ -104,133 +104,108 @@ ACTIVE_ARGS = {
 ACTIVE_VIDEO_DEFINITIONS = [
     {"type": "function", "function": {
         "name": "step_forward",
-        "description": (
-            "按时间轴从当前观看游标向后顺序推进一段视频（低帧率浏览画面与对应时段的语音/字幕），并同步提交 POHUR 状态更新："
-            "把上一段客观画面事实写入 observation（O），更新全局印象 impression（H），登记尚未看清或待核实的盲点列表 uncertainties（U），"
-            "并说明下一步观察意图 next_reason（R）。切勿在观察或印象中提前写选项字母结论。"
-        ),
+        "description": "从当前游标向后顺序观看一段视频（返回低帧率画面与同步语音/字幕），并提交上一段观察 O、全局印象 H、待确认盲点 U 与下一步意图 R（勿提前写选项字母）。",
         "parameters": {
             "type": "object",
             "properties": {
-                "duration": {"type": "number", "description": "本次向后推进的秒数（如 2.5 或 8.0）；不填则按视频长度自动选择合适步长"},
-                "fps": {"type": "number", "description": f"本次推进每秒抽取几帧（低帧率浏览，最高 {MAX_STEP_FPS:g}，每步最多 {MAX_STEP_FRAMES} 帧）"},
-                "observation": {"type": "string", "description": "O（Observation）：对上一段已看画面的客观事实蒸馏归档（首步可留空；严禁写选项 A/B/C/D）"},
-                "confidence": {"type": "number", "description": "对上一段观察的确定度（0.0 到 1.0，看不清或动作太快时填低置信度如 0.4）"},
-                "impression": {"type": "string", "description": "H（Hypothesis）：截至目前串联已看证据的滚动全局印象摘要"},
+                "duration": {"type": "number", "description": "推进秒数（不填按时长自动选步长）"},
+                "fps": {"type": "number", "description": f"每秒抽帧数（最高 {MAX_STEP_FPS:g}，每步最多 {MAX_STEP_FRAMES} 帧）"},
+                "observation": {"type": "string", "description": "O：上一段已看画面的客观事实归档（首步留空，禁写选项字母）"},
+                "confidence": {"type": "number", "description": "观察确定度 0.0–1.0"},
+                "impression": {"type": "string", "description": "H：串联已看证据的全局印象摘要"},
                 "uncertainties": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "U（Uncertainties）：当前尚未看清、被遮挡或待后续确认的具体疑问列表；若所有疑问均已核实清零，传空数组 []",
+                    "description": "U：待确认盲点列表；全部清零传 []",
                 },
-                "next_reason": {"type": "string", "description": "R（Reason）：继续向后推进观看要寻找或验证什么线索"},
+                "next_reason": {"type": "string", "description": "R：下一步要验证的线索"},
             },
         },
     }},
     {"type": "function", "function": {
         "name": "pause_at",
-        "description": (
-            "像人看视频按下暂停键一样，在已观看范围内的精确时间点定格画面：自动拉取该时刻的高清完整原帧（最高 1080p/4K）"
-            "并可选运行单帧高精度文字检测（带归一化坐标 bbox），用于消解当前待确认盲点 U。"
-        ),
+        "description": "在已看进度内的精确时刻暂停定格，拉取高清原帧并可选单帧文字与 bbox 检测。",
         "parameters": {
             "type": "object",
             "properties": {
-                "timestamp": {"type": ["number", "string"], "description": "暂停定格的时间点（秒数如 4.2 或 mm:ss，须在当前已看进度内）"},
-                "run_ocr": {"type": "boolean", "description": "需要定位文字时可对该定格帧做本机文字与文本框识别，默认 false"},
-                "observation": {"type": "string", "description": "可选：顺带把上一段未归档的客观画面观察蒸馏入链"},
-                "target_uncertainty": {"type": "string", "description": "R/U：本次暂停定格拟核实的具体盲点或疑问"},
+                "timestamp": {"type": ["number", "string"], "description": "定格时间（秒数或 mm:ss，须在已看范围内）"},
+                "run_ocr": {"type": "boolean", "description": "是否做本机文字与 bbox 识别，默认 false"},
+                "observation": {"type": "string", "description": "可选：顺带归档上一段客观观察"},
+                "target_uncertainty": {"type": "string", "description": "本次定格拟核实的盲点"},
             },
             "required": ["timestamp"],
         },
     }},
     {"type": "function", "function": {
         "name": "fast_forward",
-        "description": (
-            f"快进跳过明显无关的片头寒暄、纯等待画面或与问题无关的章节（单次最多快进 {int(MAX_FAST_FORWARD_SPAN)} 秒）。"
-            "快进期间会自动返回被跳过区间的章节/切镜提示与稀疏语音速览摘要，并在落地时刻截取最新画面。"
-        ),
+        "description": f"快进跳过无关片段（单次最多 {int(MAX_FAST_FORWARD_SPAN)} 秒），返回跳过区间的章节/切镜/语音速览与落地帧。",
         "parameters": {
             "type": "object",
             "properties": {
-                "to_sec": {"type": ["number", "string"], "description": "快进目标时间点（秒数或 mm:ss，必须大于当前游标）"},
-                "skip_seconds": {"type": "number", "description": "或者指定从当前游标向后快进跳过的秒数（如 30.0）"},
-                "reason": {"type": "string", "description": "快进原因（如：'跳过片头口播介绍直达实操演示'）"},
-                "observation": {"type": "string", "description": "快进前对上一已看窗口的客观观察蒸馏归档（O）"},
-                "impression": {"type": "string", "description": "更新后的滚动全局印象摘要（H）"},
+                "to_sec": {"type": ["number", "string"], "description": "目标时间（秒数或 mm:ss，须大于当前游标）"},
+                "skip_seconds": {"type": "number", "description": "或向后跳过的秒数"},
+                "reason": {"type": "string", "description": "快进原因"},
+                "observation": {"type": "string", "description": "O：快进前对上一段的客观观察归档"},
+                "impression": {"type": "string", "description": "H：更新后的全局印象"},
                 "uncertainties": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "当前待确认盲点列表（U）；全部清零则传 []",
+                    "description": "U：待确认盲点列表；清零传 []",
                 },
-                "next_reason": {"type": "string", "description": "快进落地后拟重点核实的线索（R）"},
+                "next_reason": {"type": "string", "description": "R：快进落地后拟核实的线索"},
             },
         },
     }},
     {"type": "function", "function": {
         "name": "scout_timeline",
-        "description": (
-            "零图像开销的语音/字幕/章节/切镜时间轴探路工具（参考 OmniAgent 声文主动探路）："
-            "无需解码任何视频画面，直接在全片或指定时段的语音转写（ASR）、屏幕文字时间轴（OCR）、章节目录与镜头切换点中检索关键词或生成全片结构路标，"
-            "返回高相关候选时间窗，供下一步调用 fast_forward 或 step_forward 精准前往看图核实。"
-        ),
+        "description": "零图像开销在全片或指定时段的语音转写、屏幕文字、章节与切镜点中检索关键词或概览路标，返回高相关时间窗。",
         "parameters": {
             "type": "object",
             "properties": {
-                "query": {"type": "string", "description": "要定位的关键词或短语（多个词用空格分隔；留空则返回全片章节、切镜密集区与语音路标概览）"},
-                "start_sec": {"type": ["number", "string"], "description": "可选：限定检索起始时间（默认 00:00，支持跨未来全片探路）"},
-                "end_sec": {"type": ["number", "string"], "description": "可选：限定检索结束时间（默认视频结尾）"},
-                "top_k": {"type": "integer", "description": "最多返回几个候选时间锚点（1–12，默认 8）"},
-                "target_uncertainty": {"type": "string", "description": "本次时间轴探路拟定位的具体盲点 U"},
+                "query": {"type": "string", "description": "关键词或原话短语（留空返回章节、切镜与语音路标概览）"},
+                "start_sec": {"type": ["number", "string"], "description": "起始时间（默认 00:00，支持跨未来探路）"},
+                "end_sec": {"type": ["number", "string"], "description": "结束时间（默认片尾）"},
+                "top_k": {"type": "integer", "description": "返回候选锚点数（1–12，默认 8）"},
+                "target_uncertainty": {"type": "string", "description": "拟定位的盲点 U"},
             },
         },
     }},
     {"type": "function", "function": {
         "name": "rewind_and_slowmo",
-        "description": (
-            f"对已观看过的模糊、快速动作或低置信度片段回溯并提高帧率慢放（最长 {int(slowmo.MAX_SPAN)} 秒，最高 {int(slowmo.MAX_FPS)} fps，"
-            f"最多 {slowmo.MAX_FRAMES} 帧），用于消解动作顺序或细微接触等盲点 U。"
-        ),
+        "description": f"对已看片段提高帧率慢放回看（最长 {int(slowmo.MAX_SPAN)} 秒、最高 {int(slowmo.MAX_FPS)} fps、最多 {slowmo.MAX_FRAMES} 帧，按时间升序标精确秒数），核实快速动作先后与细节。",
         "parameters": {
             "type": "object",
             "properties": {
-                "start_sec": {"type": ["number", "string"], "description": "回溯起始时间（秒数如 2.5 或 mm:ss）"},
-                "end_sec": {"type": ["number", "string"], "description": "回溯结束时间（秒数如 4.5 或 mm:ss）"},
-                "fps": {"type": "number", "description": "慢放抽帧帧率（如 6.0 或 12.0，默认自动加密）"},
-                "target_uncertainty": {"type": "string", "description": "本次慢放回看拟消解的具体盲点"},
+                "start_sec": {"type": ["number", "string"], "description": "起始时间（秒数或 mm:ss）"},
+                "end_sec": {"type": ["number", "string"], "description": "结束时间（秒数或 mm:ss）"},
+                "fps": {"type": "number", "description": "慢放帧率（默认自动加密）"},
+                "target_uncertainty": {"type": "string", "description": "拟消解的盲点"},
             },
             "required": ["start_sec", "end_sec"],
         },
     }},
     {"type": "function", "function": {
         "name": "crop_and_zoom",
-        "description": (
-            "对已观看时刻的画面局部区域做高清裁剪放大（自动尝试读取原片最高分辨率轨道），用来确认小字参数、按钮图标、手部接触物体或局部细节。"
-        ),
+        "description": "对已看时刻的局部区域高清裁剪放大，确认小字参数、图标或接触细节。",
         "parameters": {
             "type": "object",
             "properties": {
-                "timestamp": {"type": ["number", "string"], "description": "要放大的时间点（秒数如 3.2 或 mm:ss）"},
+                "timestamp": {"type": ["number", "string"], "description": "时间点（秒数或 mm:ss）"},
                 "bbox": {
                     "type": "array",
                     "items": {"type": "number"},
                     "minItems": 4,
                     "maxItems": 4,
-                    "description": "裁剪框 [x1, y1, x2, y2]，支持 0.0–1.0 归一化坐标（左上角为 [0,0]，右下角为 [1,1]）",
+                    "description": "归一化裁剪框 [x1, y1, x2, y2]（0.0–1.0）",
                 },
-                "target_uncertainty": {"type": "string", "description": "本次局部放大拟确认的具体细节盲点"},
+                "target_uncertainty": {"type": "string", "description": "拟确认的局部盲点"},
             },
             "required": ["timestamp", "bbox"],
         },
     }},
     {"type": "function", "function": {
         "name": "run_perception_calibration",
-        "description": (
-            "按需在指定时间段运行底层感知校准仪器（密集解码测量 + 训练集统计可靠度校准）："
-            "mode='auto' 完整测量镜头运动、运动强度曲线、峰值与重复次数估计（附热力图与轨迹叠影）；"
-            "mode='motion_count' 专注重复动作峰值与半峰校准计数；"
-            "mode='camera_motion' 专注光流仿射运镜估计；"
-            "mode='screen_ocr' 对该时段高清帧运行本机文字检测识别（带坐标与置信度）。"
-        ),
+        "description": "对已看时段运行感知校准仪器：auto 完整运镜+峰值计数（附热力图与轨迹图）；motion_count 重复动作计数；camera_motion 镜头运动；screen_ocr 本机文字检测。",
         "parameters": {
             "type": "object",
             "properties": {
@@ -239,32 +214,29 @@ ACTIVE_VIDEO_DEFINITIONS = [
                 "mode": {
                     "type": "string",
                     "enum": ["auto", "motion_count", "camera_motion", "screen_ocr"],
-                    "description": "校准模式：auto | motion_count | camera_motion | screen_ocr",
+                    "description": "auto | motion_count | camera_motion | screen_ocr",
                 },
-                "target_uncertainty": {"type": "string", "description": "本次仪器校准拟消解的计数/运镜/文字盲点"},
+                "target_uncertainty": {"type": "string", "description": "拟校准的计数/运镜/文字盲点"},
             },
             "required": ["start_sec", "end_sec"],
         },
     }},
     {"type": "function", "function": {
         "name": "save_evidence",
-        "description": (
-            "将当前已确认的高价值画面事实、关键帧/定格帧/局部放大图及同区间的感知校准读数存入结构化证据池（evidence_pool），"
-            "并同步消解已确认的 POHUR 盲点（resolved_uncertainty / remaining_uncertainties）。note 仅写客观事实，不要写选项字母。"
-        ),
+        "description": "将已确认的客观画面事实、关键帧/放大图及校准读数存入 evidence_pool，并更新盲点 U（note 禁写选项字母）。",
         "parameters": {
             "type": "object",
             "properties": {
-                "start_sec": {"type": ["number", "string"], "description": "证据起始时间（秒数或 mm:ss）"},
-                "end_sec": {"type": ["number", "string"], "description": "证据结束时间（秒数或 mm:ss）"},
-                "note": {"type": "string", "description": "确凿客观证据描述（如：'02.10s 右手拿起蓝色杯子移至嘴边，仪器测得 4 个运动峰约 2 次往复'）"},
-                "confidence": {"type": "number", "description": "证据可靠度（0.0–1.0，默认 0.9）"},
-                "attach_visual": {"type": "boolean", "description": "是否自动关联该时段最近查看的关键帧/放大图，默认 true"},
-                "resolved_uncertainty": {"type": "string", "description": "本条证据已解决的具体盲点（若全部解决可填 '全部'）"},
+                "start_sec": {"type": ["number", "string"], "description": "起始时间（秒数或 mm:ss）"},
+                "end_sec": {"type": ["number", "string"], "description": "结束时间（秒数或 mm:ss）"},
+                "note": {"type": "string", "description": "客观证据描述（带时间与量化读数）"},
+                "confidence": {"type": "number", "description": "可靠度 0.0–1.0，默认 0.9"},
+                "attach_visual": {"type": "boolean", "description": "是否关联该时段最近查看画面，默认 true"},
+                "resolved_uncertainty": {"type": "string", "description": "已解决的盲点（全部解决可填 '全部'）"},
                 "remaining_uncertainties": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "保存本条证据后剩余的待确认盲点列表 U（若已无任何剩余疑问，传空数组 []）",
+                    "description": "剩余待确认盲点 U（全部清零传 []）",
                 },
             },
             "required": ["start_sec", "end_sec", "note"],
@@ -356,34 +328,45 @@ class ActiveVideoTools:
 
     def definitions(self, *, include_transcript_search: bool = False, include_web: bool = False,
                     papers: bool = False, audience: tuple[str, ...] = ()) -> list[dict]:
+        from modules.screentext import ocr
         from . import tools as base_tools
+        from .run import job_has_chapters_tool, job_mentions_blender
 
         defs = list(ACTIVE_VIDEO_DEFINITIONS)
         if not base_tools.instruments_enabled():
-            defs = [
-                d if d["function"]["name"] != "run_perception_calibration" else {
-                    "type": "function",
-                    "function": {
-                        **d["function"],
-                        "description": "对指定时间段高清帧运行本机文字检测识别（mode='screen_ocr'）。",
-                        "parameters": {
-                            **d["function"]["parameters"],
-                            "properties": {
-                                **d["function"]["parameters"]["properties"],
-                                "mode": {"type": "string", "enum": ["screen_ocr"]},
+            if not ocr.available():
+                defs = [d for d in defs if d["function"]["name"] != "run_perception_calibration"]
+            else:
+                defs = [
+                    d if d["function"]["name"] != "run_perception_calibration" else {
+                        "type": "function",
+                        "function": {
+                            **d["function"],
+                            "description": "对指定时间段高清帧运行本机文字检测识别（mode='screen_ocr'）。",
+                            "parameters": {
+                                **d["function"]["parameters"],
+                                "properties": {
+                                    **d["function"]["parameters"]["properties"],
+                                    "mode": {"type": "string", "enum": ["screen_ocr"]},
+                                },
                             },
                         },
-                    },
-                }
-                for d in defs
-            ]
+                    }
+                    for d in defs
+                ]
         if include_transcript_search:
-            defs += [d for d in base_tools.DEFINITIONS if d["function"]["name"] in ("lookup_software", "read_chapters")]
+            extra_names: set[str] = set()
+            if job_mentions_blender(self.job):
+                extra_names.add("lookup_software")
+            if job_has_chapters_tool(self.job):
+                extra_names.add("read_chapters")
+            if extra_names:
+                defs += [d for d in base_tools.DEFINITIONS if d["function"]["name"] in extra_names]
         if audience:
             defs += [base_tools.AUDIENCE_DEFINITIONS[a] for a in audience if a in base_tools.AUDIENCE_DEFINITIONS]
-        if include_web and base_tools.web_enabled():
+        if (include_web or papers) and base_tools.web_enabled():
             defs += [d for d in base_tools.WEB_DEFINITIONS
-                     if (papers if d["function"]["name"] in base_tools.PAPER_TOOLS else True)]
+                     if (papers if d["function"]["name"] in base_tools.PAPER_TOOLS else include_web)]
         return defs
 
     async def run(self, name: str, args: dict) -> "ToolResult":
@@ -516,7 +499,7 @@ class ActiveVideoTools:
         chosen_urls: list[str] = []
         chosen_secs: list[float] = []
         seen_paths: set[Path] = set()
-        for t_actual, path, url in fetched:
+        for t_actual, path, url in sorted(fetched, key=lambda item: item[0]):
             if path is not None and path.is_file() and path not in seen_paths:
                 seen_paths.add(path)
                 stamp_lbl = clock(t_actual) if prefer_keyframes else fine_clock(t_actual)
