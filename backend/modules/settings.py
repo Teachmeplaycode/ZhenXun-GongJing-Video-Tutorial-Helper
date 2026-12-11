@@ -67,7 +67,7 @@ def settings() -> dict[str, str]:
             **os.environ, **(overlay.get() or {})}
 
 
-DEFAULT_AGENT_MODE = "two_stage"
+DEFAULT_AGENT_MODE = "classic"
 
 
 def video_agent_mode(config: dict[str, str] | None = None) -> str:
@@ -238,9 +238,9 @@ SETTINGS_GROUPS: list[dict] = [
          "hint": "默认 0.3；基准测试用 0 让两次结果更接近。"},
         {"name": "AGENT_MODE", "label": "视频推理架构", "type": "select", "default": DEFAULT_AGENT_MODE,
          "options": [
-             {"value": "classic", "label": "渐进观看"},
+             {"value": "classic", "label": "渐进观看（默认）"},
              {"value": "sequential", "label": "顺序增量观看"},
-             {"value": "two_stage", "label": "顺序增量观看 + 独立复核（默认）"},
+             {"value": "two_stage", "label": "顺序增量观看 + 独立复核"},
              {"value": "swarm", "label": "蜂群并行观看"},
          ],
          "hint": "保存后对下一次问答生效。顺序模式沿时间轴分段看，独立复核会再核对一遍全片，蜂群模式派出多个子代理并行预览各时间片并由独立验证代理汇总。"

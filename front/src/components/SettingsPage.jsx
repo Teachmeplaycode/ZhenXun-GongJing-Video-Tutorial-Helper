@@ -386,7 +386,7 @@ export default function SettingsPage({
     clearProbe()
   }
 
-  const agentMode = form.AGENT_MODE || values.AGENT_MODE?.value || 'two_stage'
+  const agentMode = form.AGENT_MODE || values.AGENT_MODE?.value || 'classic'
   const recipeEnabled = (form.RECIPE_ENABLED || values.RECIPE_ENABLED?.value || '0') === '1'
   const fieldApplies = ({ name }) => {
     if (name.startsWith('VISION_') && name !== 'VISION_MODE') return visionMode === 'separate'
@@ -496,7 +496,7 @@ export default function SettingsPage({
         if (!alive.current) return
         apply(data)
         if (Object.hasOwn(changed, 'AGENT_MODE')) setComposerSwitch('swarm', changed.AGENT_MODE === 'swarm')
-        else if (clear.includes('AGENT_MODE')) setComposerSwitch('swarm', (data?.values?.AGENT_MODE?.value || 'two_stage') === 'swarm')
+        else if (clear.includes('AGENT_MODE')) setComposerSwitch('swarm', (data?.values?.AGENT_MODE?.value || 'classic') === 'swarm')
         onModelChange?.(data.vision !== false)
       }
       if (effectiveTab === 'routing') {
