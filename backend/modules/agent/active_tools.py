@@ -836,8 +836,8 @@ class ActiveVideoTools:
     async def scout_timeline(self, query: str = "", start_sec=None, end_sec=None,
                              top_k: int = 8, target_uncertainty: str = "") -> "ToolResult":
         """Zero-image-cost timeline scout across ASR speech, screen OCR captions, chapters, and shot cuts."""
-        import re as _re
         from modules.chapters import load as load_chapters
+        from . import text_search
         from .tools import ToolResult, clamp, parse_time
 
         vid_dur = float(self.job.video.duration or 0.0)
@@ -871,15 +871,9 @@ class ActiveVideoTools:
                     return str(ch.get("title", "")).strip()
             return ""
 
-        raw_terms = [t for t in _re.split(r"[\s,，、。;；:：/]+", q_clean) if t]
-        cjk_subterms: list[str] = []
-        for tok in raw_terms:
-            if len(tok) >= 3 and any("\u4e00" <= ch <= "\u9fff" for ch in tok):
-                cjk_subterms.extend(tok[i:i + 2] for i in range(len(tok) - 1))
-
         self.state.budget.record_scout(scout_key)
 
-        if not raw_terms:
+        if not text_search.has_query_terms(q_clean):
             lines = [f"【零图像开销 · 时间轴结构探路】区间 {fine_clock(a)}–{fine_clock(b)}（消耗图像 0 帧）："]
             candidates: list[dict] = []
             if chapters:
@@ -915,44 +909,48 @@ class ActiveVideoTools:
                 data={"query": "", "start": a, "end": b, "candidates": candidates},
             )
 
-        def _score_text(txt: str) -> float:
-            low = txt.lower()
-            exact_hits = sum(3.0 for t in raw_terms if t.lower() in low)
-            sub_hits = sum(0.8 for bg in cjk_subterms if bg.lower() in low)
-            return exact_hits + sub_hits
-
-        scored_events: list[tuple[float, float, float, str]] = []
+        corpus: list[tuple[float, float, str, str, str]] = []
         for s_t, e_t, txt, src in texts:
-            sc = _score_text(txt)
-            if sc > 0:
-                tag = "〔画面字〕" if src == "screen" else "〔原声〕"
-                scored_events.append((float(s_t), float(e_t), sc, f"[{fine_clock(s_t)}] {tag}{txt}"))
+            tag = "〔画面字〕" if src == "screen" else "〔原声〕"
+            corpus.append((float(s_t), float(e_t), txt, src, f"[{fine_clock(float(s_t))}] {tag}{txt}"))
         for ch in chapters:
-            ch_blob = f"{ch.get('title', '')} {ch.get('summary', '')}"
-            sc = _score_text(ch_blob)
-            if sc > 0:
-                cs, ce = float(ch.get("start", 0)), float(ch.get("end", 0))
-                scored_events.append((cs, min(ce, cs + 4.0), sc + 0.5, f"[{clock(cs)}–{clock(ce)}] 〔章节〕{ch.get('title', '')}"))
+            cs, ce = float(ch.get("start", 0)), float(ch.get("end", 0))
+            ch_blob = f"{ch.get('title', '')} {ch.get('summary', '')}".strip()
+            if ch_blob:
+                corpus.append((cs, min(ce, cs + 4.0), ch_blob, "chapter", f"[{clock(cs)}–{clock(ce)}] 〔章节〕{ch.get('title', '')}"))
 
-        if not scored_events:
+        ranked_hits = text_search.rank_timed_texts(
+            corpus,
+            q_clean,
+            top_k=k,
+            apart=text_search.DEFAULT_APART,
+            source_boost={"chapter": 1.08},
+        )
+        if not ranked_hits:
             msg = (
                 f"【零图像开销 · 时间轴探路】在 {fine_clock(a)}–{fine_clock(b)} 的语音转写、屏幕文字与章节中未找到「{q_clean}」。"
                 f"（ASR/OCR 可能有同音异字，可换同义词重试，或直接用 step_forward 浏览画面。）"
             )
             return ToolResult(msg, f"探路「{q_clean[:12]}」· 0 处", 0, images=[], data={"query": q_clean, "start": a, "end": b, "candidates": []})
 
-        scored_events.sort(key=lambda x: x[0])
-        clusters: list[dict] = []
-        for s_t, e_t, sc, snippet in scored_events:
-            if clusters and s_t <= clusters[-1]["end"] + 1.8:
-                clusters[-1]["end"] = max(clusters[-1]["end"], e_t)
-                clusters[-1]["score"] = round(clusters[-1]["score"] + sc, 2)
-                if len(clusters[-1]["snippets"]) < 4 and snippet not in clusters[-1]["snippets"]:
-                    clusters[-1]["snippets"].append(snippet)
-            else:
-                clusters.append({"start": round(s_t, 2), "end": round(max(s_t, e_t), 2), "score": round(sc, 2), "snippets": [snippet]})
+        ranked_clusters: list[dict] = []
+        for hit in ranked_hits:
+            snippets = [str(hit.payload)]
+            w_start, w_end = hit.start, max(hit.start, hit.end)
+            for nb in hit.suppressed_neighbors:
+                if abs(nb.start - hit.start) <= 3.0 and len(snippets) < 4:
+                    nb_snip = str(nb.payload)
+                    if nb_snip not in snippets:
+                        snippets.append(nb_snip)
+                    w_start = min(w_start, nb.start)
+                    w_end = max(w_end, nb.end)
+            ranked_clusters.append({
+                "start": round(w_start, 2),
+                "end": round(w_end, 2),
+                "score": round(hit.score, 2),
+                "snippets": snippets,
+            })
 
-        ranked_clusters = sorted(clusters, key=lambda c: (-c["score"], c["start"]))[:k]
         top_clusters = sorted(ranked_clusters, key=lambda c: c["start"])
 
         out_lines = [f"【零图像开销 · 时间轴探路】检索「{q_clean}」命中 {len(top_clusters)} 个候选时间窗（消耗图像 0 帧）："]

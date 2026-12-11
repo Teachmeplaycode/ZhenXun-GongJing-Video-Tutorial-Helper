@@ -362,3 +362,74 @@ def test_sharp_reads_at_once_share_one_refresh(tmp_path, monkeypatch):
     async def go():
         return await asyncio.gather(*(tools.sharp(t, tmp_path / f"{t}.jpg", 1600) for t in (5, 9, 13, 17)))
     assert asyncio.run(go()) == [True] * 4 and job.resolver.calls == 1
+
+
+def test_natural_chinese_questions_retrieve_without_ocr_and_apply_6s_nms(tmp_path):
+    from modules.agent.active_tools import ActiveVideoTools
+    from modules.agent.state import VideoAgentState
+    from modules.screentext import ScreenText
+
+    base_vid = video()
+    v = ResolvedVideo("local", "BV213", "local://BV213", "综合建模与表格教程", 900.0, base_vid.streams)
+    job = make_job(tmp_path, v=v)
+    job.screentext = ScreenText(status="disabled", segments=[])
+
+    segs = [
+        Segment(12.0, 18.0, "大家好欢迎来到本期的完整项目实战课程，今天我们会串讲几个常见软件高频技巧。"),
+        Segment(48.0, 53.0, "第一步我们先在文件菜单把外部参考的 FBX 模型导入进来，放到世界坐标原点。"),
+        Segment(142.0, 148.0, "选中透视区域后点设计选项卡的报表布局，选择以表格形式显示这个数据透视表。"),
+        Segment(318.0, 323.5, "切到遮罩属性面板，我们把这里的蒙版羽化半径往上拖到十五像素让边缘柔和过渡。"),
+        Segment(512.0, 518.0, "接着先选中下方的底座网格，添加布尔修改器切到差集模式就能在底部挖出定位凹槽。"),
+        Segment(780.0, 782.0, "全部检查好之后准备最后导出 FBX 模型。"),
+        Segment(782.4, 785.2, "最后点文件导出 FBX 模型，在右侧面板把仅选定的物体和应用变换这两个选项勾上。"),
+        Segment(785.4, 787.0, "勾好右侧面板这两个导出选项就可以点确定了。"),
+        Segment(845.0, 850.0, "如果你要单独导出碰撞体 FBX 模型，右侧面板同样勾选仅选定的物体即可。"),
+    ]
+    for idx in range(25):
+        t0 = 560.0 + idx * 8.0
+        segs.append(Segment(t0, t0 + 5.5, f"第{idx + 1}段常规过渡讲解：调整视图角度并检查布线均匀度与法线朝向。"))
+    segs.sort(key=lambda s: s.start)
+    job.transcript = Transcript("done", "", segs)
+
+    classic_tools = AgentTools(job)
+    active_state = VideoAgentState(video_id=job.id, video_duration=900.0)
+    active_tools = ActiveVideoTools(classic_tools, active_state, allow_unwatched=False)
+
+    cases = [
+        ("视频里第几秒把数据透视表改成了表格形式？", 142.0),
+        ("他在哪里调了羽化半径的参数？", 318.0),
+        ("怎么给底座做布尔差集挖出凹槽的？", 512.0),
+        ("最后导出 FBX 模型的时候右侧面板勾选了哪两个选项？", 782.4),
+    ]
+    results_by_q = {}
+    scouts_by_q = {}
+    for question, expected_sec in cases:
+        res = asyncio.run(classic_tools.run("search_transcript", {"query": question}))
+        assert res.count >= 1, f"search_transcript returned empty for: {question}"
+        top3_hits = sorted(res.data["hits"], key=lambda h: -h["score"])[:3]
+        assert any(abs(h["t"] - expected_sec) <= 3.0 for h in top3_hits), (question, top3_hits)
+        results_by_q[question] = res
+
+        scout = asyncio.run(active_tools.scout_timeline(query=question, top_k=5))
+        assert scout.count >= 1, f"scout_timeline returned empty for: {question}"
+        cands = scout.data["candidates"]
+        top3_cands = sorted(cands, key=lambda c: -c["score"])[:3]
+        assert any(c["start"] - 1.0 <= expected_sec <= c["end"] + 1.0 for c in top3_cands), (question, top3_cands)
+        scouts_by_q[question] = scout
+
+    fbx_q = "最后导出 FBX 模型的时候右侧面板勾选了哪两个选项？"
+    fbx_hits = results_by_q[fbx_q].data["hits"]
+    burst_hits = [h for h in fbx_hits if 778.0 <= h["t"] <= 789.0]
+    assert len(burst_hits) == 1 and burst_hits[0]["t"] == 782.4
+    assert any(abs(h["t"] - 845.0) <= 1.0 for h in fbx_hits)
+    ranked_fbx = sorted(fbx_hits, key=lambda h: -h["score"])
+    assert {h["t"] for h in ranked_fbx[:2]} == {782.4, 845.0}
+    import_hit = next((h for h in fbx_hits if h["t"] == 48.0), None)
+    if import_hit is not None:
+        assert burst_hits[0]["score"] > import_hit["score"] * 2.0
+
+    fbx_cands = scouts_by_q[fbx_q].data["candidates"]
+    burst_clusters = [c for c in fbx_cands if 778.0 <= c["start"] <= 789.0]
+    assert len(burst_clusters) == 1
+    assert len(burst_clusters[0]["snippets"]) >= 2
+    assert any(abs(c["start"] - 845.0) <= 1.0 for c in fbx_cands)

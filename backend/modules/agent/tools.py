@@ -515,21 +515,26 @@ class AgentTools:
         return "〔字幕〕" if source == "screen" else ""
 
     async def search_transcript(self, query: str = "") -> ToolResult:
+        from . import text_search
+
         texts = self._texts()
         if not texts:
             return ToolResult("这个视频没有语音转写，也没有识别到画面文字。", "没有转写")
-        terms = [t for t in re.split(r"[\s,，、。;；]+", query.strip()) if t]
-        if not terms:
+        q_clean = str(query or "").strip()
+        if not text_search.has_query_terms(q_clean):
             return ToolResult("请给出要搜索的关键词。", "没有关键词", error=True)
-        score = lambda x: sum(t.lower() in x[2].lower() for t in terms)  # noqa: E731
-        hits = sorted((x for x in texts if score(x)), key=lambda x: -score(x))[:MAX_HITS]
-        if not hits:
+        ranked = text_search.rank_timed_texts(texts, q_clean, top_k=MAX_HITS, apart=text_search.DEFAULT_APART)
+        if not ranked:
+            terms = [t for t in re.split(r"[\s,，、。;；]+", q_clean) if t] or [q_clean]
             return ToolResult(f"语音转写和画面文字里都没有找到「{' '.join(terms)}」。注意识别可能有错字，可以换个说法再搜。", "0 处")
-        hits.sort(key=lambda x: x[0])
-        lines = [f"[{clock(x[0])}] {self._label(x[3])}{x[2]}" for x in hits]
-        return ToolResult("\n".join(lines) + ("\n（〔字幕〕表示画面上的字，其余是语音转写）" if any(x[3] == "screen" for x in hits) else ""),
-                          f"{len(hits)} 处", len(hits),
-                          data={"query": query, "hits": [{"t": x[0], "text": x[2], "source": x[3]} for x in hits]})
+        ranked.sort(key=lambda h: h.start)
+        lines = [f"[{clock(h.start)}] {self._label(h.source)}{h.text}" for h in ranked]
+        return ToolResult(
+            "\n".join(lines) + ("\n（〔字幕〕表示画面上的字，其余是语音转写）" if any(h.source == "screen" for h in ranked) else ""),
+            f"{len(ranked)} 处",
+            len(ranked),
+            data={"query": query, "hits": [{"t": h.start, "text": h.text, "source": h.source, "score": h.score} for h in ranked]},
+        )
 
     async def read_transcript(self, start=0, end=None) -> ToolResult:
         texts = self._texts()
