@@ -56,19 +56,6 @@ describe('review store recent study sets', () => {
     setBrowserOcrAdapter(null)
   })
 
-  it('opens a recent study set and navigates to preview', () => {
-    const store = useReviewStore()
-    const studySet = makeStudySet()
-
-    store.recentSets = [studySet]
-    store.loadStudySet(studySet)
-
-    expect(store.currentSet?.id).toBe(studySet.id)
-    expect(store.slideIndex).toBe(1)
-    expect(store.unlockedIndex).toBe(1)
-    expect(store.quizConfig.count).toBe(1)
-  })
-
   it.each([
     { type: 'choice', destination: 3 },
     { type: 'reading', destination: 1 }, // A reading question with no passage cannot be resumed.
@@ -107,6 +94,19 @@ describe('review store recent study sets', () => {
       read.mockRestore()
       clear.mockRestore()
     }
+  })
+
+  it('opens a recent study set and navigates to preview', () => {
+    const store = useReviewStore()
+    const studySet = makeStudySet()
+
+    store.recentSets = [studySet]
+    store.loadStudySet(studySet)
+
+    expect(store.currentSet?.id).toBe(studySet.id)
+    expect(store.slideIndex).toBe(1)
+    expect(store.unlockedIndex).toBe(1)
+    expect(store.quizConfig.count).toBe(1)
   })
 
   it('keeps conflicting import keys out of practice until explicitly confirmed', async () => {
