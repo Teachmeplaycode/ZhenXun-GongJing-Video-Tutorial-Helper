@@ -144,12 +144,15 @@ export function lectureNote() {
 
 const QWEN_PROVIDER = { value: 'qwen', label: '千问 AI 平台（按量）' }
 const QWEN_PROFILE = { url: 'https://maas.qianwenaiapi.com/compatible-mode/v1', model: 'qwen3-vl-plus' }
+const HUAWEI_MAAS_PROVIDER = { value: 'huawei-maas', label: '华为云 ModelArts Studio（MaaS）' }
+const HUAWEI_MAAS_PROFILE = { url: 'https://api.modelarts-maas.com/openai/v1', model: 'DeepSeek-V3' }
+const HUAWEI_MAAS_VISION_PROFILE = { ...HUAWEI_MAAS_PROFILE, model: 'Qwen2.5-VL-72B-Instruct' }
 const SETTINGS_GROUPS = [
   { id: 'model', label: '模型与 API', fields: [
     { name: 'LLM_PROVIDER', label: '模型服务', type: 'select', options: [{ value: 'deepseek', label: 'DeepSeek / OpenAI 兼容' }, { value: 'openai', label: 'OpenAI 兼容' }, { value: 'ollama', label: '本地 Ollama' }], default: 'deepseek', hint: 'OpenAI 兼容的云端服务，或本机的 Ollama。' },
     { name: 'LLM_PRESET', label: '文本模型服务预设', type: 'select', default: 'deepseek',
-      options: [{ value: 'deepseek', label: 'DeepSeek' }, QWEN_PROVIDER, { value: 'openai', label: 'OpenAI' }],
-      presets: { deepseek: { url: 'https://api.deepseek.com', model: 'deepseek-flash' }, qwen: QWEN_PROFILE, openai: { url: 'https://api.openai.com/v1', model: 'gpt-4.1-mini' } } },
+      options: [{ value: 'deepseek', label: 'DeepSeek' }, HUAWEI_MAAS_PROVIDER, QWEN_PROVIDER, { value: 'openai', label: 'OpenAI' }],
+      presets: { deepseek: { url: 'https://api.deepseek.com', model: 'deepseek-flash' }, 'huawei-maas': HUAWEI_MAAS_PROFILE, qwen: QWEN_PROFILE, openai: { url: 'https://api.openai.com/v1', model: 'gpt-4.1-mini' } } },
     { name: 'LLM_BASE_URL', label: '服务地址', type: 'url', hint: 'DeepSeek 默认 https://api.deepseek.com；Ollama 默认 http://localhost:11434。' },
     { name: 'LLM_MODEL', label: '模型名', type: 'text', hint: 'DeepSeek 用 deepseek-flash；Ollama 用 qwen3.5:9b（需支持图片）。' },
     { name: 'LLM_API_KEY', label: 'API Key', type: 'secret', aliases: ['DEEPSEEK_API_KEY'], hint: 'Ollama 不需要。留空保留原值，点「清除」删除。' },
@@ -158,8 +161,8 @@ const SETTINGS_GROUPS = [
     { name: 'VISION_PROVIDER', label: '视觉模型协议', type: 'select', default: 'openai',
       options: [{ value: 'openai', label: 'OpenAI 兼容' }, { value: 'ollama', label: '本地 Ollama' }] },
     { name: 'VISION_PRESET', label: '视觉模型服务预设', type: 'select', default: 'custom',
-      options: [{ value: 'custom', label: '自定义' }, QWEN_PROVIDER, { value: 'openai', label: 'OpenAI' }],
-      presets: { custom: { url: '', model: '' }, qwen: QWEN_PROFILE, openai: { url: 'https://api.openai.com/v1', model: 'gpt-4.1-mini' } } },
+      options: [{ value: 'custom', label: '自定义' }, HUAWEI_MAAS_PROVIDER, QWEN_PROVIDER, { value: 'openai', label: 'OpenAI' }],
+      presets: { custom: { url: '', model: '' }, 'huawei-maas': HUAWEI_MAAS_VISION_PROFILE, qwen: QWEN_PROFILE, openai: { url: 'https://api.openai.com/v1', model: 'gpt-4.1-mini' } } },
     { name: 'VISION_BASE_URL', label: '视觉服务地址', type: 'url' },
     { name: 'VISION_MODEL', label: '视觉模型名', type: 'text' },
     { name: 'VISION_API_KEY', label: '视觉 API Key', type: 'secret' },
@@ -230,6 +233,7 @@ export class MockApi {
     this.gate = null // when set, the next agent run waits for gate.release()
     this.heldRuns = new Map()
     this.linkError = null // when set, POST /api/link-jobs answers 422 with it
+    this.previewTitle = '' // An untitled preview keeps the platform label until import.
     this.publicDemo = false // the web demo: /api/health says public, accounts are closed
     this.member = null // { name, questions, imports } once signed in
     this.oauth = [] // sign-in providers the server offers
@@ -244,6 +248,14 @@ export class MockApi {
     this.samples = [] // ids of saved sessions offered as samples (public site)
     this.mediaBroken = false // /media answers 502 (an expired platform link)
     this.settingsError = null // when set, the next PUT /api/settings answers 400 with it
+    this.recallSettingsError = null // the next Recall settings PUT returns 503 without updating Recall
+    this.recallSettings = {
+      provider: 'deepseek', baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash',
+      hasApiKey: true, apiKeyPreview: '••••', visionReviewApiModel: '',
+      generator: 'api', codeReviewer: 'api', assistProvider: 'api', visionReviewer: 'api',
+      completionProvider: 'api', typeReviewProvider: 'api', reasoningEffort: 'none',
+      ollamaUrl: 'http://127.0.0.1:11434', ollamaModel: 'qwen3.5:9b',
+    }
     this.settingsValues = {
       LLM_PROVIDER: { value: 'deepseek', source: 'env', overridden_by_env: false },
       LLM_BASE_URL: { value: '', source: null, overridden_by_env: false },
@@ -456,6 +468,13 @@ export class MockApi {
       this.sessions = this.sessions.filter((s) => s.summary.id !== m[1])
       return json({ ok: true })
     }
+    if (path === '/api/links/resolve' && req.method() === 'POST') {
+      // ResolvedVideo.public() only. Previewing a link must not start an import or add a session.
+      return json(video({
+        canonical_url: body.url, part: body.part ?? 1, title: this.previewTitle,
+        ocr_mode: 'server', stats: {}, tags: [], kind: 'video', image_count: 0,
+      }))
+    }
     if (path === '/api/link-jobs' && req.method() === 'POST') {
       if (this.linkError) return json(this.linkError, 422)
       const { url, session_id: sessionId, source_order: order } = body
@@ -517,6 +536,17 @@ export class MockApi {
         return json(answer)
       }
       return json({ ...this.notes, board: this.noteBoard })
+    }
+    if (path === '/api/link-jobs/job1/transcript' && req.method() === 'GET') {
+      if (this.pictures) return json({ status: 'none', message: '图集没有语音', count: 0, segments: [] })
+      const segments = [
+        '今天聊聊柚子与药物。', '先看一个常见的问题。', '画面里有两种水果。', '左边是柚子。',
+        '接下来看代谢示意图。', '这里是 CYP3A4。', '箭头表示代谢过程。', '再看这张对照表。',
+        '第一列是药物名称。', '第二列是注意事项。', '请仔细阅读药品说明书。', '有疑问可以咨询药师。',
+      ].map((text, i) => ({ start: i * 10, end: i * 10 + 8, text }))
+      segments[5].original_text = '这里是 CYP 3A4。'
+      segments[5].corrections = [{ from: 'CYP 3A4', to: 'CYP3A4', source: 'screentext_done' }]
+      return json({ status: 'done', message: `已转写 ${segments.length} 句`, count: segments.length, segments })
     }
     m = path.match(/^\/api\/link-jobs\/(\w+)\/texts$/)
     if (m) return json({ status: 'done', items: [{ index: 0, lines: ['燕麦 50 克', '牛奶 250 毫升'] }, { index: 1, lines: ['热量 320 千卡'] }].slice(0, this.frames) })
@@ -729,7 +759,12 @@ export class MockApi {
         const f = fields[k]
         if (!f) return json({ message: `未知的配置项：${k}` }, 400)
         if (f.type === 'secret') { if (v) this.settingsValues[k] = { configured: true, local_configured: true, source: 'local', overridden_by_env: false } }
-        else this.settingsValues[k] = { value: v, source: 'local', overridden_by_env: false }
+        else {
+          // local_config.validate stores the OpenAI-compatible root even when a completion URL was pasted.
+          const value = ['LLM_BASE_URL', 'VISION_BASE_URL'].includes(k)
+            ? v.trim().replace(/\/+$/, '').replace(/\/chat\/completions$/, '') : v
+          this.settingsValues[k] = { value, source: 'local', overridden_by_env: false }
+        }
       }
       for (const k of (body.clear || [])) {
         const f = fields[k]
@@ -740,6 +775,23 @@ export class MockApi {
       return json({ values: this.settingsValues })
     }
     if (path === '/api/accounts') return json({ accounts: this.accounts })
+    if (path === '/api/study/recall/api/ai/settings' && req.method() === 'GET') return json(this.recallSettings)
+    if (path === '/api/study/recall/api/ai/settings' && req.method() === 'PUT') {
+      if (this.recallSettingsError) {
+        const detail = this.recallSettingsError
+        this.recallSettingsError = null
+        return json({ detail }, 503)
+      }
+      for (const key of Object.keys(this.recallSettings)) {
+        if (key !== 'hasApiKey' && key !== 'apiKeyPreview' && body[key] != null) this.recallSettings[key] = body[key]
+      }
+      if (body.apiKey != null) {
+        // Clearing Recall's own key allows it to inherit the primary provider's configured key.
+        this.recallSettings.hasApiKey = Boolean(body.apiKey || this.settingsValues.LLM_API_KEY?.configured)
+        this.recallSettings.apiKeyPreview = this.recallSettings.hasApiKey ? '••••' : ''
+      }
+      return json(this.recallSettings)
+    }
     if (path === '/api/study/recall/api/ai/ollama') return json({ available: false, url: 'http://127.0.0.1:11434', version: '', models: [] })
     m = path.match(/^\/api\/accounts\/(\w+)\/login$/)
     if (m && req.method() === 'POST') {
