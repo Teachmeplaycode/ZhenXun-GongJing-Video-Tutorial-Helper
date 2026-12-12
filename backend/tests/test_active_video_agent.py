@@ -838,6 +838,7 @@ def test_prefetched_review_streams_progress_and_closes_with_run(tmp_path, monkey
             if call_id == "stage1":
                 await asyncio.wait_for(review_started.wait(), timeout=3)
                 if stop_after == "stage1-error":
+                    usage.prompt_tokens, usage.completion_tokens = 17, 2
                     raise LLMError("upstream", "第一遍失败", True)
                 yield "【初版结论】第一遍观察标记"
                 return
@@ -845,6 +846,7 @@ def test_prefetched_review_streams_progress_and_closes_with_run(tmp_path, monkey
             assert call_id == "stage2a"
             assert "第一遍观察标记" not in str(messages)
             try:
+                usage.prompt_tokens = 31
                 review_started.set()
                 yield {"type": "tool_call.input", "call_id": "stage2a-vision"}
                 await asyncio.Event().wait()
@@ -863,6 +865,10 @@ def test_prefetched_review_streams_progress_and_closes_with_run(tmp_path, monkey
             async for event in events:
                 if (event["type"], event.get("call_id")) == stop_event:
                     assert review_closed.is_set() == (stop_after == "stage1-error")
+                    if stop_after == "stage1-error":
+                        assert event["usage"]["prompt"] == 48
+                        assert event["usage"]["completion"] is None
+                        assert event["usage"]["known_completion"] == 2
                     break
             else:
                 pytest.fail(f"missing event {stop_event}")
@@ -1017,6 +1023,7 @@ def test_end_to_end_pohur_early_stop_on_long_localized_video(tmp_path: Path, mon
     assert events[-1]["type"] == "run.completed"
     st_dict = events[-1]["agent_state"]
     assert st_dict["early_stopped"] is True
+    assert "输入 " in events[-1]["summary"] and "输出 " in events[-1]["summary"]
     assert st_dict["cursor_sec"] < 30.0  # Stopped at 7.5s instead of stepping to 30.0s!
     assert st_dict["pohur"]["open_uncertainties"] == []
     assert st_dict["stages_agreed"] is True
