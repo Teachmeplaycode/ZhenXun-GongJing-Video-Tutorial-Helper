@@ -1,13 +1,15 @@
 """Tests for Huawei Cloud ModelArts Studio (MaaS) preset, secret desensitization, routing, and probe."""
+import asyncio
 import json
+from contextlib import aclosing
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 
 from modules import settings as settings_module
-from modules.llm import ChatClient, LLMConfig, OllamaClient
-from modules.llm import probe as probe_module
+from modules.llm import ChatClient, LLMConfig, OllamaClient, Usage
+from modules.llm import probe as probe_module, routing
 from modules.llm.routing import FallbackClient, client_for_task, routing_summary
 from modules.llm.vision import VisionRouter
 
@@ -49,11 +51,11 @@ def test_huawei_maas_preset_exposed_and_defaults_resolved(isolated_env):
     body = _test_client().get("/api/settings", headers={"Origin": "http://localhost:5173"}).json()
     fields = {field["name"]: field for group in body["groups"] for field in group["fields"]}
 
-    for role in ("LLM", "VISION"):
+    for role, model in (("LLM", MAAS_TEXT_MODEL), ("VISION", MAAS_VISION_MODEL)):
         preset_field = fields[f"{role}_PRESET"]
         option_values = [opt["value"] for opt in preset_field["options"]]
         assert "huawei-maas" in option_values
-        assert preset_field["presets"]["huawei-maas"] == {"url": MAAS_URL, "model": MAAS_TEXT_MODEL}
+        assert preset_field["presets"]["huawei-maas"] == {"url": MAAS_URL, "model": model}
 
     config = LLMConfig.from_env({"LLM_PRESET": "huawei-maas", "LLM_API_KEY": "fixture-maas-token"})
     assert config.provider == "openai"
@@ -62,8 +64,75 @@ def test_huawei_maas_preset_exposed_and_defaults_resolved(isolated_env):
     assert config.model == MAAS_TEXT_MODEL
 
     client = ChatClient(config)
-    body_no_think = client.body([{"role": "user", "content": "hi"}], 64, None, think=False)
-    assert body_no_think.get("enable_thinking") is False
+    try:
+        body_no_think = client.body([{"role": "user", "content": "hi"}], 64, None, think=False)
+        assert body_no_think.get("enable_thinking") is False
+    finally:
+        asyncio.run(client.aclose())
+
+
+@pytest.mark.parametrize("mode", [None, "off", "separate"])
+@pytest.mark.parametrize("route", ["auto", "cloud"])
+def test_maas_routes_images_only_to_the_separate_vision_model(isolated_env, monkeypatch, mode, route):
+    env = {"LLM_PRESET": "huawei-maas", "LLM_API_KEY": "fixture", "ROUTE_VISION": route}
+    if mode:
+        env["VISION_MODE"] = mode
+    if mode == "separate":
+        env.update(VISION_PRESET="huawei-maas", VISION_REUSE_KEY="on")
+    seen = []
+
+    def respond(request):
+        body = json.loads(request.content)
+        assert str(request.url) == MAAS_URL + "/chat/completions"
+        seen.append((body["model"], "image_url" in json.dumps(body["messages"])))
+        return httpx.Response(200, text='data: {"choices":[{"delta":{"content":"OK"}}]}\n\ndata: [DONE]\n\n')
+
+    def create(config):
+        return ChatClient(config, transport=httpx.MockTransport(respond))
+
+    monkeypatch.setattr(routing, "create_client", create)
+    monkeypatch.setattr("modules.llm.client.create_client", create)
+
+    async def ask():
+        parts = [{"type": "text", "text": "画面内容"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}]
+        async with aclosing(client_for_task(env, "quiz")) as client:
+            return [piece async for piece in client.stream([{"role": "user", "content": parts}], Usage())]
+
+    assert asyncio.run(ask()) == ["OK"]
+    expected = [(MAAS_VISION_MODEL, True)] if mode == "separate" else []
+    assert seen == [*expected, (MAAS_TEXT_MODEL, False)]
+    assert routing_summary(env)["vision"] == ("cloud" if mode == "separate" else "off")
+
+
+def test_maas_respects_manual_model_and_vision_route_overrides(isolated_env):
+    env = {"LLM_PRESET": "huawei-maas", "LLM_API_KEY": "fixture", "LLM_MODEL": "custom-vl",
+           "VISION_PRESET": "huawei-maas", "VISION_MODEL": "custom-vision", "VISION_REUSE_KEY": "on"}
+    assert LLMConfig.from_env(env, prefix="VISION").model == "custom-vision"
+    assert routing_summary(env)["vision"] == "cloud"
+    assert routing_summary({**env, "VISION_MODE": "off", "ROUTE_VISION": "local"})["vision"] == "local"
+    assert routing_summary({"LLM_PRESET": "qwen"})["vision"] == "cloud"
+
+
+def test_maas_vision_probe_uses_regional_endpoint_and_role_default(isolated_env, monkeypatch):
+    url = "https://regional.example/openai/v1/chat/completions"
+    calls = []
+
+    def respond(request):
+        assert str(request.url) == url
+        body = json.loads(request.content)
+        image = "image_url" in json.dumps(body["messages"])
+        calls.append((body["model"], image))
+        delta = {"content": "red" if image else "OK"}
+        return httpx.Response(200, text="data: " + json.dumps({"choices": [{"delta": delta}]}) + "\n\ndata: [DONE]\n\n")
+
+    monkeypatch.setattr(probe_module, "create_client", lambda config: ChatClient(config, transport=httpx.MockTransport(respond)))
+    draft = {
+        "LLM_PRESET": "huawei-maas", "LLM_BASE_URL": url, "LLM_API_KEY": "fixture",
+        "VISION_PRESET": "huawei-maas", "VISION_BASE_URL": url, "VISION_MODE": "separate", "VISION_REUSE_KEY": "on",
+    }
+    result = _test_client().post("/api/settings/llm/test?role=vision", json={"values": draft})
+    assert result.status_code == 200 and result.json()["checks"]["vision"]["ok"]
+    assert calls == [(MAAS_VISION_MODEL, False), (MAAS_VISION_MODEL, True)]
 
 
 def test_huawei_maas_settings_write_and_secret_desensitization(isolated_env):
@@ -128,7 +197,6 @@ def test_huawei_maas_feature_routing_and_fallback(isolated_env):
         "VISION_MODE": "separate",
         "VISION_PROVIDER": "openai",
         "VISION_PRESET": "huawei-maas",
-        "VISION_MODEL": MAAS_VISION_MODEL,
         "VISION_REUSE_KEY": "on",
         "ROUTE_CHAT": "cloud",
         "ROUTE_NOTES": "local",
@@ -159,6 +227,8 @@ def test_huawei_maas_feature_routing_and_fallback(isolated_env):
     assert summary["notes"] == "local"
     assert summary["fallback_cloud"] is True
     assert "fixture-maas-route-key" not in json.dumps(summary)
+    asyncio.run(chat.aclose())
+    asyncio.run(notes.aclose())
 
 
 def test_huawei_maas_probe_normal_401_and_timeout(isolated_env, monkeypatch):
@@ -171,7 +241,6 @@ def test_huawei_maas_probe_normal_401_and_timeout(isolated_env, monkeypatch):
             "LLM_BASE_URL": MAAS_URL,
             "LLM_MODEL": MAAS_TEXT_MODEL,
             "LLM_API_KEY": "fixture-maas-probe-key",
-            "VISION_MODE": "separate",
         },
         "clear": [],
     }
